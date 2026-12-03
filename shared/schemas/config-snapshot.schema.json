@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://custom-api-gateway.internal/schemas/config-snapshot.schema.json",
+  "title": "ConfigSnapshot",
+  "description": "Compiled Control Plane -> Data Plane configuration snapshot contract",
+  "type": "object",
+  "required": ["version", "checksum", "generated_at", "global_threat_protection", "routes", "applications"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "minimum": 1 },
+    "checksum": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "global_threat_protection": {
+      "type": "object",
+      "required": ["trust_x_forwarded_for", "max_body_bytes", "max_json_depth", "global_rps_limit", "ip_denylist"],
+      "properties": {
+        "trust_x_forwarded_for": { "type": "boolean" },
+        "max_body_bytes": { "type": "integer", "minimum": 1024 },
+        "max_json_depth": { "type": "integer", "minimum": 1 },
+        "global_rps_limit": { "type": "integer", "minimum": 1 },
+        "ip_denylist": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["route_id", "api_id", "method", "path_pattern", "mock", "effective_policy"],
+        "properties": {
+          "route_id": { "type": "string", "minLength": 1 },
+          "api_id": { "type": "string", "minLength": 1 },
+          "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] },
+          "path_pattern": { "type": "string", "pattern": "^/" },
+          "mock": {
+            "type": "object",
+            "required": ["enabled"],
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "status_code": { "type": "integer", "minimum": 100, "maximum": 599 },
+              "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+              "body": {}
+            }
+          },
+          "effective_policy": {
+            "type": "object",
+            "required": ["transport", "routing", "error_handling"],
+            "properties": {
+              "transport": {
+                "type": "object",
+                "required": ["require_https"],
+                "properties": { "require_https": { "type": "boolean" } }
+              },
+              "identify_and_authorize": {
+                "type": "object",
+                "properties": {
+                  "methods": { "type": "array", "items": { "type": "string", "enum": ["API_KEY", "JWT", "OAUTH2", "BASIC", "IP"] } },
+                  "lookup_mode": { "type": "string", "enum": ["REGISTERED_APPS", "GLOBAL_APPS", "DEFAULT_APP"] },
+                  "api_key_header": { "type": "string" },
+                  "jwks_uri": { "type": "string" },
+                  "allowed_app_ids": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "request_processing": {
+                "type": "object",
+                "properties": {
+                  "set_headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "strip_headers": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "routing": {
+                "type": "object",
+                "required": ["strategy", "connect_timeout_ms", "read_timeout_ms", "upstreams"],
+                "properties": {
+                  "strategy": { "type": "string", "enum": ["STRAIGHT_THROUGH", "LOAD_BALANCER", "CONDITIONAL", "DYNAMIC"] },
+                  "algorithm": { "type": "string", "enum": ["ROUND_ROBIN", "WEIGHTED_ROUND_ROBIN", "LEAST_CONN"] },
+                  "connect_timeout_ms": { "type": "integer", "minimum": 100 },
+                  "read_timeout_ms": { "type": "integer", "minimum": 100 },
+                  "strip_prefix": { "type": "string" },
+                  "upstreams": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": ["url", "weight"],
+                      "properties": {
+                        "url": { "type": "string" },
+                        "weight": { "type": "integer", "minimum": 1 }
+                      }
+                    }
+                  }
+                }
+              },
+              "traffic_monitoring": {
+                "type": "object",
+                "properties": {
+                  "rate_limits": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["key_by", "limit", "window_secs"],
+                      "properties": {
+                        "key_by": { "type": "string", "enum": ["APPLICATION", "IP", "GLOBAL"] },
+                        "limit": { "type": "integer", "minimum": 1 },
+                        "window_secs": { "type": "integer", "minimum": 1 }
+                      }
+                    }
+                  },
+                  "cache": {
+                    "type": "object",
+                    "required": ["enabled", "ttl_secs"],
+                    "properties": {
+                      "enabled": { "type": "boolean" },
+                      "ttl_secs": { "type": "integer", "minimum": 0 }
+                    }
+                  },
+                  "log_invocation": {
+                    "type": "object",
+                    "required": ["enabled"],
+                    "properties": {
+                      "enabled": { "type": "boolean" },
+                      "mask_fields": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                }
+              },
+              "response_processing": {
+                "type": "object",
+                "properties": {
+                  "cors": {
+                    "type": "object",
+                    "properties": {
+                      "allow_origins": { "type": "array", "items": { "type": "string" } },
+                      "allow_methods": { "type": "array", "items": { "type": "string" } }
+                    }
+                  },
+                  "strip_headers": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "error_handling": {
+                "type": "object",
+                "required": ["format", "hide_upstream_details"],
+                "properties": {
+                  "format": { "type": "string", "enum": ["RFC7807"] },
+                  "hide_upstream_details": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "applications": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["api_key_hashes"],
+        "properties": {
+          "api_key_hashes": { "type": "array", "items": { "type": "string" } },
+          "plan_rate_limit_rpm": { "type": "integer", "minimum": 1 },
+          "plan_monthly_quota": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}

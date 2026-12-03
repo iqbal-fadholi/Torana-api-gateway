@@ -1,0 +1,72 @@
+export type PolicyScope = "GLOBAL" | "API" | "RESOURCE" | "METHOD";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "HEAD";
+
+export interface ConfigSnapshot {
+  version: number;
+  checksum: string;
+  generated_at: string;
+  global_threat_protection: {
+    trust_x_forwarded_for: boolean;
+    max_body_bytes: number;
+    max_json_depth: number;
+    global_rps_limit: number;
+    ip_denylist: string[];
+  };
+  routes: RouteSpec[];
+  applications: Record<
+    string,
+    {
+      api_key_hashes: string[];
+      plan_rate_limit_rpm?: number;
+      plan_monthly_quota?: number;
+    }
+  >;
+}
+
+export interface RouteSpec {
+  route_id: string;
+  api_id: string;
+  method: HttpMethod;
+  path_pattern: string;
+  mock: {
+    enabled: boolean;
+    status_code?: number;
+    headers?: Record<string, string>;
+    body?: unknown;
+  };
+  effective_policy: {
+    transport: { require_https: boolean };
+    identify_and_authorize?: {
+      methods: Array<"API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP">;
+      lookup_mode: "REGISTERED_APPS" | "GLOBAL_APPS" | "DEFAULT_APP";
+      api_key_header?: string;
+      jwks_uri?: string;
+      allowed_app_ids: string[];
+    };
+    request_processing?: {
+      set_headers?: Record<string, string>;
+      strip_headers?: string[];
+    };
+    routing: {
+      strategy: "STRAIGHT_THROUGH" | "LOAD_BALANCER" | "CONDITIONAL" | "DYNAMIC";
+      algorithm?: "ROUND_ROBIN" | "WEIGHTED_ROUND_ROBIN" | "LEAST_CONN";
+      connect_timeout_ms: number;
+      read_timeout_ms: number;
+      strip_prefix?: string;
+      upstreams: Array<{ url: string; weight: number }>;
+    };
+    traffic_monitoring?: {
+      rate_limits?: Array<{ key_by: "APPLICATION" | "IP" | "GLOBAL"; limit: number; window_secs: number }>;
+      cache?: { enabled: boolean; ttl_secs: number };
+      log_invocation?: { enabled: boolean; mask_fields?: string[] };
+    };
+    response_processing?: {
+      cors?: { allow_origins: string[]; allow_methods: string[] };
+      strip_headers?: string[];
+    };
+    error_handling: {
+      format: "RFC7807";
+      hide_upstream_details: boolean;
+    };
+  };
+}

@@ -1,0 +1,13 @@
+# Rust
+/data-plane/target/
+**/*.rs.bk
+
+# Node / Next.js
+/control-plane/node_modules/
+/control-plane/.next/
+/control-plane/out/
+
+# Env & OS
+.env
+.env.local
+.DS_Store

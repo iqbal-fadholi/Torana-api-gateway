@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "checksum": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "generated_at": "2026-12-03T08:00:00Z",
+  "global_threat_protection": {
+    "trust_x_forwarded_for": true,
+    "max_body_bytes": 1048576,
+    "max_json_depth": 16,
+    "global_rps_limit": 5000,
+    "ip_denylist": ["203.0.113.45"]
+  },
+  "routes": [
+    {
+      "route_id": "rt_echo_get",
+      "api_id": "api_demo_v1",
+      "method": "GET",
+      "path_pattern": "/v1/echo/{item_id}",
+      "mock": { "enabled": false },
+      "effective_policy": {
+        "transport": { "require_https": false },
+        "request_processing": {
+          "set_headers": { "X-Correlation-Id": "${system.request_id}" },
+          "strip_headers": ["X-Internal-Debug"]
+        },
+        "routing": {
+          "strategy": "STRAIGHT_THROUGH",
+          "connect_timeout_ms": 2000,
+          "read_timeout_ms": 5000,
+          "strip_prefix": "/v1",
+          "upstreams": [{ "url": "http://127.0.0.1:9000", "weight": 1 }]
+        },
+        "response_processing": {
+          "strip_headers": ["Server", "X-Powered-By"]
+        },
+        "error_handling": {
+          "format": "RFC7807",
+          "hide_upstream_details": true
+        }
+      }
+    }
+  ],
+  "applications": {}
+}
