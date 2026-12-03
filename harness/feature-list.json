@@ -21,6 +21,9 @@
       "status": "verified",
       "verified_at": "2026-12-04T00:15:15+07:00",
       "notes": "Verified via ./harness/verify.sh M1 (updated pingora to 0.9 to fix sfv 0.x resolution, added .eslintrc.json and pnpm-workspace.yaml for non-interactive lint & esbuild build)."
+    },
+    {
+      "id": "M1-02",
       "milestone": "M1",
       "title": "Local Docker Compose (PostgreSQL 16, Redis 7, Mock Upstream HTTP)",
       "owner_layer": "infra",
@@ -61,9 +64,9 @@
         "GatewayRuntimeState dibungkus ArcSwap tanpa Mutex/RwLock di hot path"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml config::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T00:18:00+07:00",
+      "notes": "Implemented schema-validated ConfigSnapshot structs, per-method matchit::Router with path parameter extraction, and lock-free ArcSwap<GatewayRuntimeState> with 7 passing unit tests and clean clippy/fmt."
     },
     {
       "id": "M2-02",

@@ -3,8 +3,182 @@ pub mod sync;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+use std::str::FromStr;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Errors returned while loading, validating, or building runtime routing state
+/// from a compiled [`ConfigSnapshot`].
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read config snapshot file: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("failed to parse config snapshot JSON: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("invalid config snapshot: {0}")]
+    Validation(String),
+
+    #[error(
+        "failed to register route '{route_id}' ({method} {path_pattern}) in radix router: {source}"
+    )]
+    RouteInsert {
+        route_id: String,
+        method: HttpMethod,
+        path_pattern: String,
+        #[source]
+        source: matchit::InsertError,
+    },
+}
+
+/// Supported HTTP methods in compiled route definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+    Head,
+}
+
+impl HttpMethod {
+    /// Returns the canonical uppercase HTTP method name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Options => "OPTIONS",
+            Self::Head => "HEAD",
+        }
+    }
+
+    /// Converts an [`http::Method`] into a supported [`HttpMethod`], if valid.
+    pub fn from_http_method(method: &http::Method) -> Option<Self> {
+        match *method {
+            http::Method::GET => Some(Self::Get),
+            http::Method::POST => Some(Self::Post),
+            http::Method::PUT => Some(Self::Put),
+            http::Method::PATCH => Some(Self::Patch),
+            http::Method::DELETE => Some(Self::Delete),
+            http::Method::OPTIONS => Some(Self::Options),
+            http::Method::HEAD => Some(Self::Head),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for HttpMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for HttpMethod {
+    type Err = ConfigError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("GET") {
+            Ok(Self::Get)
+        } else if s.eq_ignore_ascii_case("POST") {
+            Ok(Self::Post)
+        } else if s.eq_ignore_ascii_case("PUT") {
+            Ok(Self::Put)
+        } else if s.eq_ignore_ascii_case("PATCH") {
+            Ok(Self::Patch)
+        } else if s.eq_ignore_ascii_case("DELETE") {
+            Ok(Self::Delete)
+        } else if s.eq_ignore_ascii_case("OPTIONS") {
+            Ok(Self::Options)
+        } else if s.eq_ignore_ascii_case("HEAD") {
+            Ok(Self::Head)
+        } else {
+            Err(ConfigError::Validation(format!(
+                "unsupported HTTP method '{s}'"
+            )))
+        }
+    }
+}
+
+/// Authentication methods supported by Stage 3 Identify & Authorize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthMethod {
+    #[serde(rename = "API_KEY")]
+    ApiKey,
+    #[serde(rename = "JWT")]
+    Jwt,
+    #[serde(rename = "OAUTH2")]
+    Oauth2,
+    #[serde(rename = "BASIC")]
+    Basic,
+    #[serde(rename = "IP")]
+    Ip,
+}
+
+/// Application lookup modes for Stage 3 Identify & Authorize.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LookupMode {
+    #[default]
+    #[serde(rename = "REGISTERED_APPS")]
+    RegisteredApps,
+    #[serde(rename = "GLOBAL_APPS")]
+    GlobalApps,
+    #[serde(rename = "DEFAULT_APP")]
+    DefaultApp,
+}
+
+/// Routing strategies supported by Stage 5 Routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoutingStrategy {
+    #[serde(rename = "STRAIGHT_THROUGH")]
+    StraightThrough,
+    #[serde(rename = "LOAD_BALANCER")]
+    LoadBalancer,
+    #[serde(rename = "CONDITIONAL")]
+    Conditional,
+    #[serde(rename = "DYNAMIC")]
+    Dynamic,
+}
+
+/// Load-balancing algorithms supported by Stage 5 Routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoadBalancerAlgorithm {
+    #[serde(rename = "ROUND_ROBIN")]
+    RoundRobin,
+    #[serde(rename = "WEIGHTED_ROUND_ROBIN")]
+    WeightedRoundRobin,
+    #[serde(rename = "LEAST_CONN")]
+    LeastConn,
+}
+
+/// Keying dimensions for distributed rate limiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RateLimitKeyBy {
+    #[serde(rename = "APPLICATION")]
+    Application,
+    #[serde(rename = "IP")]
+    Ip,
+    #[serde(rename = "GLOBAL")]
+    Global,
+}
+
+/// Error response format supported by Stage 8 Error Handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorFormat {
+    #[serde(rename = "RFC7807")]
+    Rfc7807,
+}
+
+/// Compiled Control Plane -> Data Plane configuration snapshot matching
+/// `shared/schemas/config-snapshot.schema.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigSnapshot {
     pub version: u64,
     pub checksum: String,
@@ -14,7 +188,71 @@ pub struct ConfigSnapshot {
     pub applications: HashMap<String, ApplicationConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl ConfigSnapshot {
+    /// Parses and validates a [`ConfigSnapshot`] from a JSON string.
+    pub fn from_json_str(raw: &str) -> Result<Self, ConfigError> {
+        let snapshot: Self = serde_json::from_str(raw)?;
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+
+    /// Loads, parses, and validates a [`ConfigSnapshot`] from a JSON file on disk.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let raw = std::fs::read_to_string(path)?;
+        Self::from_json_str(&raw)
+    }
+
+    /// Validates schema invariants that serde types alone cannot enforce.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.version < 1 {
+            return Err(ConfigError::Validation(
+                "snapshot version must be >= 1".to_string(),
+            ));
+        }
+
+        if !is_valid_sha256_checksum(&self.checksum) {
+            return Err(ConfigError::Validation(format!(
+                "invalid checksum format '{}'; expected sha256:<64 hex chars>",
+                self.checksum
+            )));
+        }
+
+        if self.generated_at.trim().is_empty() {
+            return Err(ConfigError::Validation(
+                "generated_at must not be empty".to_string(),
+            ));
+        }
+
+        self.global_threat_protection.validate()?;
+
+        for route in &self.routes {
+            route.validate()?;
+        }
+
+        for (app_id, app) in &self.applications {
+            if app_id.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "application id must not be empty".to_string(),
+                ));
+            }
+            app.validate(app_id)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn is_valid_sha256_checksum(checksum: &str) -> bool {
+    let Some(hex_part) = checksum.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex_part.len() == 64
+        && hex_part
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalThreatProtection {
     pub trust_x_forwarded_for: bool,
     pub max_body_bytes: usize,
@@ -23,17 +261,82 @@ pub struct GlobalThreatProtection {
     pub ip_denylist: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl GlobalThreatProtection {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.max_body_bytes < 1024 {
+            return Err(ConfigError::Validation(
+                "global_threat_protection.max_body_bytes must be >= 1024".to_string(),
+            ));
+        }
+        if self.max_json_depth < 1 {
+            return Err(ConfigError::Validation(
+                "global_threat_protection.max_json_depth must be >= 1".to_string(),
+            ));
+        }
+        if self.global_rps_limit < 1 {
+            return Err(ConfigError::Validation(
+                "global_threat_protection.global_rps_limit must be >= 1".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for GlobalThreatProtection {
+    fn default() -> Self {
+        Self {
+            trust_x_forwarded_for: false,
+            max_body_bytes: 1_048_576,
+            max_json_depth: 16,
+            global_rps_limit: 5000,
+            ip_denylist: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouteSpec {
     pub route_id: String,
     pub api_id: String,
-    pub method: String,
+    pub method: HttpMethod,
     pub path_pattern: String,
     pub mock: MockConfig,
     pub effective_policy: EffectivePolicy,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl RouteSpec {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.route_id.trim().is_empty() {
+            return Err(ConfigError::Validation(
+                "route.route_id must not be empty".to_string(),
+            ));
+        }
+        if self.api_id.trim().is_empty() {
+            return Err(ConfigError::Validation(format!(
+                "route '{}' api_id must not be empty",
+                self.route_id
+            )));
+        }
+        if !self.path_pattern.starts_with('/') {
+            return Err(ConfigError::Validation(format!(
+                "route '{}' path_pattern '{}' must start with '/'",
+                self.route_id, self.path_pattern
+            )));
+        }
+        if let Some(status_code) = self.mock.status_code {
+            if !(100..=599).contains(&status_code) {
+                return Err(ConfigError::Validation(format!(
+                    "route '{}' mock.status_code {} must be in 100..=599",
+                    self.route_id, status_code
+                )));
+            }
+        }
+        self.effective_policy.validate(&self.route_id)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MockConfig {
     pub enabled: bool,
     pub status_code: Option<u16>,
@@ -41,7 +344,7 @@ pub struct MockConfig {
     pub body: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectivePolicy {
     pub transport: TransportPolicy,
     pub identify_and_authorize: Option<IdentifyAndAuthorizePolicy>,
@@ -52,89 +355,332 @@ pub struct EffectivePolicy {
     pub error_handling: ErrorHandlingPolicy,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl EffectivePolicy {
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        self.routing.validate(route_id)?;
+        if let Some(tm) = &self.traffic_monitoring {
+            tm.validate(route_id)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportPolicy {
     pub require_https: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentifyAndAuthorizePolicy {
-    pub methods: Vec<String>,
-    pub lookup_mode: String,
+    #[serde(default)]
+    pub methods: Vec<AuthMethod>,
+    #[serde(default)]
+    pub lookup_mode: LookupMode,
     pub api_key_header: Option<String>,
     pub jwks_uri: Option<String>,
+    #[serde(default)]
     pub allowed_app_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestProcessingPolicy {
     pub set_headers: Option<HashMap<String, String>>,
     pub strip_headers: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingPolicy {
-    pub strategy: String,
-    pub algorithm: Option<String>,
+    pub strategy: RoutingStrategy,
+    pub algorithm: Option<LoadBalancerAlgorithm>,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub strip_prefix: Option<String>,
     pub upstreams: Vec<UpstreamTarget>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl RoutingPolicy {
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if self.connect_timeout_ms < 100 {
+            return Err(ConfigError::Validation(format!(
+                "route '{route_id}' routing.connect_timeout_ms must be >= 100"
+            )));
+        }
+        if self.read_timeout_ms < 100 {
+            return Err(ConfigError::Validation(format!(
+                "route '{route_id}' routing.read_timeout_ms must be >= 100"
+            )));
+        }
+        if self.upstreams.is_empty() {
+            return Err(ConfigError::Validation(format!(
+                "route '{route_id}' routing.upstreams must have at least 1 upstream"
+            )));
+        }
+        for upstream in &self.upstreams {
+            if upstream.url.trim().is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' upstream url must not be empty"
+                )));
+            }
+            if upstream.weight < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' upstream '{}' weight must be >= 1",
+                    upstream.url
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamTarget {
     pub url: String,
     pub weight: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficMonitoringPolicy {
     pub rate_limits: Option<Vec<RateLimitRule>>,
     pub cache: Option<CachePolicy>,
     pub log_invocation: Option<LogInvocationPolicy>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl TrafficMonitoringPolicy {
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if let Some(rules) = &self.rate_limits {
+            for rule in rules {
+                if rule.limit < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' rate_limit.limit must be >= 1"
+                    )));
+                }
+                if rule.window_secs < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' rate_limit.window_secs must be >= 1"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimitRule {
-    pub key_by: String,
+    pub key_by: RateLimitKeyBy,
     pub limit: u64,
     pub window_secs: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachePolicy {
     pub enabled: bool,
     pub ttl_secs: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogInvocationPolicy {
     pub enabled: bool,
     pub mask_fields: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseProcessingPolicy {
     pub cors: Option<CorsPolicy>,
     pub strip_headers: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorsPolicy {
+    #[serde(default)]
     pub allow_origins: Vec<String>,
+    #[serde(default)]
     pub allow_methods: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorHandlingPolicy {
-    pub format: String,
+    pub format: ErrorFormat,
     pub hide_upstream_details: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplicationConfig {
     pub api_key_hashes: Vec<String>,
     pub plan_rate_limit_rpm: Option<u64>,
     pub plan_monthly_quota: Option<u64>,
+}
+
+impl ApplicationConfig {
+    fn validate(&self, app_id: &str) -> Result<(), ConfigError> {
+        if let Some(rpm) = self.plan_rate_limit_rpm {
+            if rpm < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "application '{app_id}' plan_rate_limit_rpm must be >= 1"
+                )));
+            }
+        }
+        if let Some(quota) = self.plan_monthly_quota {
+            if quota < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "application '{app_id}' plan_monthly_quota must be >= 1"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_SNAPSHOT: &str = include_str!("../../../shared/schemas/sample-snapshot.json");
+
+    #[test]
+    fn parses_and_validates_sample_snapshot() {
+        let snapshot =
+            ConfigSnapshot::from_json_str(SAMPLE_SNAPSHOT).expect("sample snapshot should parse");
+        assert_eq!(snapshot.version, 1);
+        assert_eq!(snapshot.routes.len(), 1);
+        assert_eq!(snapshot.routes[0].route_id, "rt_echo_get");
+        assert_eq!(snapshot.routes[0].method, HttpMethod::Get);
+        assert_eq!(snapshot.routes[0].path_pattern, "/v1/echo/{item_id}");
+        assert_eq!(
+            snapshot.routes[0].effective_policy.routing.strategy,
+            RoutingStrategy::StraightThrough
+        );
+        assert_eq!(
+            snapshot.routes[0].effective_policy.error_handling.format,
+            ErrorFormat::Rfc7807
+        );
+    }
+
+    #[test]
+    fn parses_full_knowledge_base_snapshot_with_all_stages() {
+        let raw = r#"{
+          "version": 42,
+          "checksum": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "generated_at": "2026-12-03T08:00:00Z",
+          "global_threat_protection": {
+            "trust_x_forwarded_for": true,
+            "max_body_bytes": 1048576,
+            "max_json_depth": 16,
+            "global_rps_limit": 5000,
+            "ip_denylist": ["203.0.113.45"]
+          },
+          "routes": [
+            {
+              "route_id": "rt_orders_create",
+              "api_id": "api_orders_v1",
+              "method": "POST",
+              "path_pattern": "/v1/orders/{order_id}",
+              "mock": { "enabled": false },
+              "effective_policy": {
+                "transport": { "require_https": true },
+                "identify_and_authorize": {
+                  "methods": ["API_KEY", "JWT"],
+                  "lookup_mode": "REGISTERED_APPS",
+                  "api_key_header": "X-API-Key",
+                  "jwks_uri": "https://auth.internal/.well-known/jwks.json",
+                  "allowed_app_ids": ["app_mobile_id"]
+                },
+                "request_processing": {
+                  "set_headers": { "X-Consumer-Id": "${auth.application_id}" },
+                  "strip_headers": ["X-Internal-Debug"]
+                },
+                "routing": {
+                  "strategy": "LOAD_BALANCER",
+                  "algorithm": "ROUND_ROBIN",
+                  "connect_timeout_ms": 2000,
+                  "read_timeout_ms": 10000,
+                  "upstreams": [
+                    { "url": "http://orders-svc-1:8080", "weight": 1 },
+                    { "url": "http://orders-svc-2:8080", "weight": 2 }
+                  ],
+                  "strip_prefix": "/v1"
+                },
+                "traffic_monitoring": {
+                  "rate_limits": [
+                    { "key_by": "APPLICATION", "limit": 120, "window_secs": 60 }
+                  ],
+                  "cache": { "enabled": false, "ttl_secs": 0 },
+                  "log_invocation": { "enabled": true, "mask_fields": ["card_number"] }
+                },
+                "response_processing": {
+                  "cors": {
+                    "allow_origins": ["https://app.example.com"],
+                    "allow_methods": ["GET", "POST", "OPTIONS"]
+                  },
+                  "strip_headers": ["Server", "X-Powered-By"]
+                },
+                "error_handling": {
+                  "format": "RFC7807",
+                  "hide_upstream_details": true
+                }
+              }
+            }
+          ],
+          "applications": {
+            "app_mobile_id": {
+              "api_key_hashes": ["sha256:abc"],
+              "plan_rate_limit_rpm": 300,
+              "plan_monthly_quota": 100000
+            }
+          }
+        }"#;
+
+        let snapshot = ConfigSnapshot::from_json_str(raw).expect("full snapshot should parse");
+        assert_eq!(snapshot.version, 42);
+        let route = &snapshot.routes[0];
+        let auth = route
+            .effective_policy
+            .identify_and_authorize
+            .as_ref()
+            .expect("auth policy present");
+        assert_eq!(auth.methods, vec![AuthMethod::ApiKey, AuthMethod::Jwt]);
+        assert_eq!(auth.lookup_mode, LookupMode::RegisteredApps);
+        assert_eq!(
+            route.effective_policy.routing.algorithm,
+            Some(LoadBalancerAlgorithm::RoundRobin)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_checksum_and_empty_upstreams() {
+        let bad_checksum = SAMPLE_SNAPSHOT.replace(
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "sha256:not-hex",
+        );
+        assert!(matches!(
+            ConfigSnapshot::from_json_str(&bad_checksum),
+            Err(ConfigError::Validation(_))
+        ));
+
+        let empty_upstreams =
+            SAMPLE_SNAPSHOT.replace(r#"[{ "url": "http://127.0.0.1:9000", "weight": 1 }]"#, "[]");
+        assert!(matches!(
+            ConfigSnapshot::from_json_str(&empty_upstreams),
+            Err(ConfigError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_top_level_field_and_invalid_method() {
+        let extra_field = SAMPLE_SNAPSHOT.replacen(
+            r#""version": 1,"#,
+            r#""version": 1, "unexpected": true,"#,
+            1,
+        );
+        assert!(matches!(
+            ConfigSnapshot::from_json_str(&extra_field),
+            Err(ConfigError::Json(_))
+        ));
+
+        let bad_method = SAMPLE_SNAPSHOT.replacen(r#""method": "GET""#, r#""method": "TRACE""#, 1);
+        assert!(matches!(
+            ConfigSnapshot::from_json_str(&bad_method),
+            Err(ConfigError::Json(_))
+        ));
+    }
 }
