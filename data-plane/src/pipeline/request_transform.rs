@@ -1,0 +1,391 @@
+use crate::config::{MockConfig, RequestProcessingPolicy};
+use crate::variables::{resolve_template, VariableContext};
+use bytes::Bytes;
+use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::proxy::Session;
+use pingora::Result;
+use serde_json::Value;
+
+/// Builds the mocked response header and body bytes synchronously using `ctx`
+/// so no immutable borrow of `session` crosses an `.await` point.
+pub fn build_mock_response(
+    mock: &MockConfig,
+    ctx: &VariableContext<'_>,
+) -> Result<(ResponseHeader, Vec<u8>)> {
+    let status = mock.status_code.unwrap_or(200);
+    let body_bytes = match &mock.body {
+        Some(Value::String(text)) => resolve_template(text, ctx).into_bytes(),
+        Some(other) => serde_json::to_vec(other).unwrap_or_default(),
+        None => Vec::new(),
+    };
+
+    let custom_count = mock.headers.as_ref().map_or(0, |h| h.len());
+    let mut header = ResponseHeader::build(status, Some(custom_count + 3))?;
+
+    let mut has_content_type = false;
+    if let Some(headers) = &mock.headers {
+        for (name, val_template) in headers {
+            if name.eq_ignore_ascii_case("content-type") {
+                has_content_type = true;
+            }
+            let resolved = resolve_template(val_template, ctx);
+            header.insert_header(name.clone(), resolved)?;
+        }
+    }
+
+    if !has_content_type && !body_bytes.is_empty() {
+        header.insert_header("Content-Type", "application/json")?;
+    }
+    header.insert_header("Content-Length", body_bytes.len().to_string())?;
+    header.insert_header("X-Request-ID", ctx.request_id)?;
+    Ok((header, body_bytes))
+}
+
+/// Writes a mocked HTTP response directly to `session`, short-circuiting
+/// upstream execution.
+pub async fn send_mock_response(
+    session: &mut Session,
+    header: ResponseHeader,
+    body_bytes: Vec<u8>,
+) -> Result<()> {
+    session
+        .write_response_header(Box::new(header), false)
+        .await?;
+    let payload = if body_bytes.is_empty() {
+        None
+    } else {
+        Some(Bytes::from(body_bytes))
+    };
+    session.write_response_body(payload, true).await?;
+    Ok(())
+}
+
+/// Applies Stage 4 Request Processing rules (`strip_headers` and `set_headers`
+/// with Variable Framework resolution) onto the outgoing upstream request.
+pub fn apply_request_processing(
+    upstream_request: &mut RequestHeader,
+    policy: &RequestProcessingPolicy,
+    ctx: &VariableContext<'_>,
+) -> Result<()> {
+    if let Some(strip_headers) = &policy.strip_headers {
+        for name in strip_headers {
+            upstream_request.remove_header(name);
+        }
+    }
+
+    if let Some(set_headers) = &policy.set_headers {
+        for (name, value_template) in set_headers {
+            let resolved = resolve_template(value_template, ctx);
+            upstream_request.insert_header(name.clone(), resolved)?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::state::{new_shared_state, GatewayRuntimeState};
+    use crate::config::{
+        ApplicationConfig, AuthMethod, ConfigSnapshot, EffectivePolicy, ErrorFormat,
+        ErrorHandlingPolicy, GlobalThreatProtection, HttpMethod, IdentifyAndAuthorizePolicy,
+        LookupMode, RouteSpec, RoutingPolicy, RoutingStrategy, TransportPolicy, UpstreamTarget,
+    };
+    use crate::pipeline::auth::hash_api_key;
+    use crate::pipeline::GatewayProxy;
+    use pingora::protocols::http::ServerSession;
+    use pingora::protocols::l4::stream::Stream as L4Stream;
+    use pingora::proxy::http_proxy;
+    use pingora::server::configuration::ServerConf;
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::watch;
+
+    async fn spawn_header_echo_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind upstream");
+        let addr = listener.local_addr().expect("upstream addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_req = Arc::clone(&hits_clone);
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    hits_req.fetch_add(1, Ordering::SeqCst);
+                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let body = serde_json::to_string(&serde_json::json!({
+                        "raw_request": raw
+                    }))
+                    .expect("json");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        (addr, hits)
+    }
+
+    async fn spawn_proxy(snapshot: ConfigSnapshot) -> (SocketAddr, watch::Sender<bool>) {
+        let state = GatewayRuntimeState::from_snapshot(snapshot).expect("valid snapshot");
+        let shared = new_shared_state(state);
+        let conf = Arc::new(ServerConf::default());
+        let proxy = Arc::new(http_proxy(&conf, GatewayProxy::new(shared)));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let addr = listener.local_addr().expect("proxy addr");
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            use pingora::apps::HttpServerApp;
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let proxy = Arc::clone(&proxy);
+                let shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    let l4 = L4Stream::from(stream);
+                    let session = ServerSession::new_http1(Box::new(l4));
+                    let _ = proxy.process_new_http(session, &shutdown).await;
+                });
+            }
+        });
+
+        (addr, shutdown_tx)
+    }
+
+    async fn send_raw(addr: SocketAddr, raw_req: &str) -> (u16, String, String) {
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect proxy");
+        stream.write_all(raw_req.as_bytes()).await.expect("write");
+        let mut raw_resp = Vec::new();
+        stream.read_to_end(&mut raw_resp).await.expect("read");
+        let text = String::from_utf8_lossy(&raw_resp).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").expect("http separator");
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .expect("status");
+        (status, head.to_string(), body.to_string())
+    }
+
+    #[tokio::test]
+    async fn transforms_headers_resolves_variables_and_strips_prefix() {
+        let (upstream_addr, hits) = spawn_header_echo_upstream().await;
+
+        let mut applications = HashMap::new();
+        applications.insert(
+            "app_mobile_id".to_string(),
+            ApplicationConfig {
+                api_key_hashes: vec![hash_api_key("mobile-key")],
+                plan_rate_limit_rpm: None,
+                plan_monthly_quota: None,
+            },
+        );
+
+        let mut set_headers = HashMap::new();
+        set_headers.insert(
+            "X-Consumer-Id".to_string(),
+            "${auth.application_id}".to_string(),
+        );
+        set_headers.insert(
+            "X-Order-Param".to_string(),
+            "${request.path.order_id}".to_string(),
+        );
+        set_headers.insert(
+            "X-Query-Mode".to_string(),
+            "${request.query.mode}".to_string(),
+        );
+        set_headers.insert(
+            "X-Correlation-Id".to_string(),
+            "${system.request_id}".to_string(),
+        );
+        set_headers.insert(
+            "X-Forwarded-Client".to_string(),
+            "${request.client_ip}".to_string(),
+        );
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "a".repeat(64)),
+            generated_at: "2026-12-04T22:45:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection {
+                trust_x_forwarded_for: true,
+                max_body_bytes: 1024 * 1024,
+                max_json_depth: 16,
+                global_rps_limit: 5000,
+                ip_denylist: vec![],
+            },
+            routes: vec![RouteSpec {
+                route_id: "rt_orders".to_string(),
+                api_id: "api_orders_v1".to_string(),
+                method: HttpMethod::Get,
+                path_pattern: "/v1/orders/{order_id}".to_string(),
+                mock: MockConfig {
+                    enabled: false,
+                    status_code: None,
+                    headers: None,
+                    body: None,
+                },
+                effective_policy: EffectivePolicy {
+                    transport: TransportPolicy {
+                        require_https: false,
+                    },
+                    identify_and_authorize: Some(IdentifyAndAuthorizePolicy {
+                        methods: vec![AuthMethod::ApiKey],
+                        lookup_mode: LookupMode::RegisteredApps,
+                        api_key_header: Some("X-API-Key".to_string()),
+                        jwks_uri: None,
+                        jwt_issuer: None,
+                        jwt_audience: None,
+                        allowed_app_ids: vec!["app_mobile_id".to_string()],
+                    }),
+                    request_processing: Some(RequestProcessingPolicy {
+                        set_headers: Some(set_headers),
+                        strip_headers: Some(vec!["X-Internal-Debug".to_string()]),
+                    }),
+                    routing: RoutingPolicy {
+                        strategy: RoutingStrategy::StraightThrough,
+                        algorithm: None,
+                        connect_timeout_ms: 1000,
+                        read_timeout_ms: 2000,
+                        strip_prefix: Some("/v1".to_string()),
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{upstream_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                    traffic_monitoring: None,
+                    response_processing: None,
+                    error_handling: ErrorHandlingPolicy {
+                        format: ErrorFormat::Rfc7807,
+                        hide_upstream_details: true,
+                    },
+                },
+            }],
+            applications,
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        let req = "GET /v1/orders/ord-99?mode=fast HTTP/1.1\r\nHost: localhost\r\nX-API-Key: mobile-key\r\nX-Forwarded-For: 198.51.100.77\r\nX-Internal-Debug: secret-flag\r\nConnection: close\r\n\r\n";
+        let (status, head, body) = send_raw(proxy_addr, req).await;
+        assert_eq!(status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let parsed: Value = serde_json::from_str(&body).expect("json body");
+        let raw_upstream_req = parsed["raw_request"].as_str().expect("raw_request");
+        let lower_req = raw_upstream_req.to_ascii_lowercase();
+
+        assert!(raw_upstream_req.starts_with("GET /orders/ord-99?mode=fast HTTP/1.1"));
+        assert!(!lower_req.contains("x-internal-debug"));
+        assert!(lower_req.contains("x-consumer-id: app_mobile_id"));
+        assert!(lower_req.contains("x-order-param: ord-99"));
+        assert!(lower_req.contains("x-query-mode: fast"));
+        assert!(lower_req.contains("x-forwarded-client: 198.51.100.77"));
+        assert!(lower_req.contains("x-correlation-id:"));
+        assert!(head.to_ascii_lowercase().contains("x-request-id:"));
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn mock_route_short_circuits_without_touching_upstream() {
+        let (upstream_addr, hits) = spawn_header_echo_upstream().await;
+
+        let mut mock_headers = HashMap::new();
+        mock_headers.insert("X-Mock-Source".to_string(), "gateway-openapi".to_string());
+        mock_headers.insert("X-Mock-Item".to_string(), "${request.path.id}".to_string());
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "b".repeat(64)),
+            generated_at: "2026-12-04T22:45:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![RouteSpec {
+                route_id: "rt_mock".to_string(),
+                api_id: "api_mock_v1".to_string(),
+                method: HttpMethod::Get,
+                path_pattern: "/v1/mock/{id}".to_string(),
+                mock: MockConfig {
+                    enabled: true,
+                    status_code: Some(201),
+                    headers: Some(mock_headers),
+                    body: Some(serde_json::json!({
+                        "mocked": true,
+                        "status": "preview"
+                    })),
+                },
+                effective_policy: EffectivePolicy {
+                    transport: TransportPolicy {
+                        require_https: false,
+                    },
+                    identify_and_authorize: None,
+                    request_processing: None,
+                    routing: RoutingPolicy {
+                        strategy: RoutingStrategy::StraightThrough,
+                        algorithm: None,
+                        connect_timeout_ms: 1000,
+                        read_timeout_ms: 2000,
+                        strip_prefix: None,
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{upstream_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                    traffic_monitoring: None,
+                    response_processing: None,
+                    error_handling: ErrorHandlingPolicy {
+                        format: ErrorFormat::Rfc7807,
+                        hide_upstream_details: true,
+                    },
+                },
+            }],
+            applications: HashMap::new(),
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        let (status, head, body) = send_raw(
+            proxy_addr,
+            "GET /v1/mock/42 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(status, 201);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let lower_head = head.to_ascii_lowercase();
+        assert!(lower_head.contains("x-mock-source: gateway-openapi"));
+        assert!(lower_head.contains("x-mock-item: 42"));
+        assert!(lower_head.contains("x-request-id:"));
+        assert!(lower_head.contains("content-type: application/json"));
+
+        let parsed: Value = serde_json::from_str(&body).expect("mock json");
+        assert_eq!(parsed["mocked"], serde_json::json!(true));
+        assert_eq!(parsed["status"], serde_json::json!("preview"));
+
+        let _ = shutdown_tx.send(true);
+    }
+}

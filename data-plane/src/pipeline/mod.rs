@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod error_handler;
+pub mod request_transform;
 pub mod routing;
 pub mod threat_guard;
 
@@ -9,10 +10,14 @@ use crate::pipeline::auth::{authenticate_request, AuthIdentity, JwksCache};
 use crate::pipeline::error_handler::{
     handle_fail_to_proxy, sanitize_response_headers, write_problem_response, ProblemSpec,
 };
+use crate::pipeline::request_transform::{
+    apply_request_processing, build_mock_response, send_mock_response,
+};
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
 };
+use crate::variables::VariableContext;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::Uri;
@@ -170,6 +175,27 @@ impl ProxyHttp for GatewayProxy {
 
         ctx.matched_route = Some(route);
         ctx.path_params = path_params;
+
+        // Stage 4 (Short-Circuit): API Mocking
+        if let Some(active_route) = &ctx.matched_route {
+            if active_route.mock.enabled {
+                let (header, body_bytes) = {
+                    let req_header = session.req_header();
+                    let var_ctx = VariableContext::new(
+                        &ctx.request_id,
+                        ctx.client_ip,
+                        &req_header.headers,
+                        req_header.uri.query(),
+                        &ctx.path_params,
+                        ctx.auth_identity.as_ref(),
+                    );
+                    build_mock_response(&active_route.mock, &var_ctx)?
+                };
+                send_mock_response(session, header, body_bytes).await?;
+                return Ok(true);
+            }
+        }
+
         Ok(false)
     }
 
@@ -225,11 +251,25 @@ impl ProxyHttp for GatewayProxy {
 
     async fn upstream_request_filter(
         &self,
-        _session: &mut Session,
+        session: &mut Session,
         upstream_request: &mut RequestHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         if let Some(route) = &ctx.matched_route {
+            // Stage 4: Request Processing (header injection & stripping)
+            if let Some(req_proc) = &route.effective_policy.request_processing {
+                let orig_req = session.req_header();
+                let var_ctx = VariableContext::new(
+                    &ctx.request_id,
+                    ctx.client_ip,
+                    &orig_req.headers,
+                    orig_req.uri.query(),
+                    &ctx.path_params,
+                    ctx.auth_identity.as_ref(),
+                );
+                apply_request_processing(upstream_request, req_proc, &var_ctx)?;
+            }
+
             let strip_prefix = route.effective_policy.routing.strip_prefix.as_deref();
             let base_path = ctx
                 .selected_endpoint

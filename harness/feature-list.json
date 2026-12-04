@@ -158,9 +158,9 @@
         "Route dengan mock.enabled=true langsung mengembalikan payload mock tanpa menyentuh upstream"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml request_transform::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:42:40+07:00",
+      "notes": "Implemented Variable Framework (${request.*}, ${auth.*}, ${system.request_id}, ${system.timestamp}) in variables/mod.rs, Stage 4 request header injection/stripping and API Mocking short-circuit in pipeline/request_transform.rs. Verified with 27 passing tests via ./harness/verify.sh M4."
     },
     {
       "id": "M4-02",
