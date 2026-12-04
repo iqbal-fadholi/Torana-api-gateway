@@ -138,6 +138,18 @@ pub async fn write_problem_response(
     instance: &str,
     request_id: &str,
 ) -> Result<()> {
+    write_problem_response_with_headers(session, spec, instance, request_id, &[]).await
+}
+
+/// Writes an RFC 7807 `application/problem+json` response with optional extra
+/// headers (e.g. `Retry-After` and `X-RateLimit-Remaining` on 429).
+pub async fn write_problem_response_with_headers(
+    session: &mut Session,
+    spec: ProblemSpec,
+    instance: &str,
+    request_id: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<()> {
     let payload = ProblemDetails {
         problem_type: spec.problem_type,
         title: spec.title,
@@ -149,11 +161,14 @@ pub async fn write_problem_response(
         br#"{"type":"about:blank","title":"Internal Server Error","status":500,"detail":"Internal error","instance":"/"}"#.to_vec()
     });
 
-    let mut header = ResponseHeader::build(spec.status, Some(4))?;
+    let mut header = ResponseHeader::build(spec.status, Some(4 + extra_headers.len()))?;
     header.insert_header("Content-Type", "application/problem+json")?;
     header.insert_header("Content-Length", body.len().to_string())?;
     header.insert_header("X-Request-ID", request_id)?;
     header.insert_header("Cache-Control", "no-store")?;
+    for &(name, value) in extra_headers {
+        header.insert_header(name.to_string(), value)?;
+    }
 
     session
         .write_response_header(Box::new(header), false)

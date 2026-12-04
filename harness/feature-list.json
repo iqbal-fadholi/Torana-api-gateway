@@ -173,9 +173,9 @@
         "Service Result Cache menyimpan respons GET sesuai TTL dan melewati upstream saat cache hit"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml traffic::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:44:35+07:00",
+      "notes": "Implemented Stage 6 Traffic Monitoring in pipeline/traffic.rs (atomic Redis Lua Token Bucket rate limiter returning 429 + Retry-After + X-RateLimit-Remaining, plan RPM & monthly quota enforcement, and Redis GET Service Result Cache). Verified with 29 passing tests via ./harness/verify.sh M4."
     },
     {
       "id": "M4-03",

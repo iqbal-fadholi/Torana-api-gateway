@@ -3,12 +3,14 @@ pub mod error_handler;
 pub mod request_transform;
 pub mod routing;
 pub mod threat_guard;
+pub mod traffic;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
-use crate::config::{RouteSpec, UpstreamTarget};
+use crate::config::{HttpMethod, RouteSpec, UpstreamTarget};
 use crate::pipeline::auth::{authenticate_request, AuthIdentity, JwksCache};
 use crate::pipeline::error_handler::{
-    handle_fail_to_proxy, sanitize_response_headers, write_problem_response, ProblemSpec,
+    handle_fail_to_proxy, sanitize_response_headers, write_problem_response,
+    write_problem_response_with_headers, ProblemSpec,
 };
 use crate::pipeline::request_transform::{
     apply_request_processing, build_mock_response, send_mock_response,
@@ -16,6 +18,10 @@ use crate::pipeline::request_transform::{
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
+};
+use crate::pipeline::traffic::{
+    build_cache_key, enforce_rate_limits, send_cached_response, CachedHttpResponse,
+    RedisTrafficClient,
 };
 use crate::variables::VariableContext;
 use async_trait::async_trait;
@@ -28,6 +34,7 @@ use pingora::{Error, ErrorType, Result};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Per-request context pinned to the active `GatewayRuntimeState` snapshot at
@@ -42,6 +49,12 @@ pub struct RequestCtx {
     pub matched_route: Option<RouteSpec>,
     pub path_params: HashMap<String, String>,
     pub auth_identity: Option<AuthIdentity>,
+    pub rate_limit_remaining: Option<u64>,
+    pub cache_write_key: Option<(String, u64)>,
+    pub pending_cache_status: Option<u16>,
+    pub pending_cache_headers: Vec<(String, String)>,
+    pub pending_cache_body: Vec<u8>,
+    pub cache_body_overflow: bool,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
 }
@@ -50,14 +63,33 @@ pub struct RequestCtx {
 pub struct GatewayProxy {
     state: SharedGatewayState,
     jwks_cache: Arc<JwksCache>,
+    redis: Arc<RedisTrafficClient>,
+    redis_key_prefix: String,
 }
 
 impl GatewayProxy {
-    /// Creates a new [`GatewayProxy`] backed by a lock-free [`SharedGatewayState`].
+    /// Creates a new [`GatewayProxy`] backed by a lock-free [`SharedGatewayState`]
+    /// and default Redis URL (`REDIS_URL` env or `redis://127.0.0.1:6379`).
     pub fn new(state: SharedGatewayState) -> Self {
+        let redis_url = std::env::var("REDIS_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "redis://127.0.0.1:6379".to_string());
+        Self::with_redis(state, redis_url, "gw")
+    }
+
+    /// Creates a [`GatewayProxy`] with an explicit Redis URL and key prefix.
+    pub fn with_redis(
+        state: SharedGatewayState,
+        redis_url: impl Into<String>,
+        redis_key_prefix: impl Into<String>,
+    ) -> Self {
         Self {
             state,
             jwks_cache: Arc::new(JwksCache::default()),
+            redis: Arc::new(RedisTrafficClient::new(redis_url)),
+            redis_key_prefix: redis_key_prefix.into(),
         }
     }
 }
@@ -79,6 +111,12 @@ impl ProxyHttp for GatewayProxy {
             matched_route: None,
             path_params: HashMap::new(),
             auth_identity: None,
+            rate_limit_remaining: None,
+            cache_write_key: None,
+            pending_cache_status: None,
+            pending_cache_headers: Vec::new(),
+            pending_cache_body: Vec::new(),
+            cache_body_overflow: false,
             selected_upstream: None,
             selected_endpoint: None,
         }
@@ -86,6 +124,11 @@ impl ProxyHttp for GatewayProxy {
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
         let path = session.req_header().uri.path().to_string();
+        let path_and_query = session
+            .req_header()
+            .uri
+            .path_and_query()
+            .map_or_else(|| path.clone(), |pq| pq.as_str().to_string());
         let method = session.req_header().method.clone();
 
         // Stage 1: Threat Protection (runs earliest for all incoming traffic)
@@ -173,26 +216,89 @@ impl ProxyHttp for GatewayProxy {
             }
         }
 
-        ctx.matched_route = Some(route);
+        ctx.matched_route = Some(route.clone());
         ctx.path_params = path_params;
 
-        // Stage 4 (Short-Circuit): API Mocking
-        if let Some(active_route) = &ctx.matched_route {
-            if active_route.mock.enabled {
-                let (header, body_bytes) = {
-                    let req_header = session.req_header();
-                    let var_ctx = VariableContext::new(
+        // Stage 6 (Pre-Upstream): Rate Limiting & Plan Quota via Redis Lua Token Bucket
+        let app_config = ctx
+            .auth_identity
+            .as_ref()
+            .and_then(|id| ctx.runtime.snapshot.applications.get(&id.application_id));
+        if route.effective_policy.traffic_monitoring.is_some() || app_config.is_some() {
+            match enforce_rate_limits(
+                &self.redis,
+                &self.redis_key_prefix,
+                &route.route_id,
+                route.effective_policy.traffic_monitoring.as_ref(),
+                ctx.auth_identity.as_ref(),
+                app_config,
+                ctx.client_ip,
+            )
+            .await
+            {
+                Ok(remaining) => {
+                    ctx.rate_limit_remaining = remaining;
+                }
+                Err(outcome) => {
+                    let retry_str = outcome.retry_after_secs.to_string();
+                    session.set_keepalive(None);
+                    write_problem_response_with_headers(
+                        session,
+                        ProblemSpec::for_status(429),
+                        &path,
                         &ctx.request_id,
-                        ctx.client_ip,
-                        &req_header.headers,
-                        req_header.uri.query(),
-                        &ctx.path_params,
-                        ctx.auth_identity.as_ref(),
-                    );
-                    build_mock_response(&active_route.mock, &var_ctx)?
-                };
-                send_mock_response(session, header, body_bytes).await?;
-                return Ok(true);
+                        &[
+                            ("Retry-After", retry_str.as_str()),
+                            ("X-RateLimit-Remaining", "0"),
+                        ],
+                    )
+                    .await?;
+                    return Ok(true);
+                }
+            }
+        }
+
+        // Stage 4 (Short-Circuit): API Mocking
+        if route.mock.enabled {
+            let (header, body_bytes) = {
+                let req_header = session.req_header();
+                let var_ctx = VariableContext::new(
+                    &ctx.request_id,
+                    ctx.client_ip,
+                    &req_header.headers,
+                    req_header.uri.query(),
+                    &ctx.path_params,
+                    ctx.auth_identity.as_ref(),
+                );
+                build_mock_response(&route.mock, &var_ctx)?
+            };
+            send_mock_response(session, header, body_bytes).await?;
+            return Ok(true);
+        }
+
+        // Stage 6 (Pre-Upstream): Service Result Cache lookup for GET
+        if route.method == HttpMethod::Get {
+            if let Some(cache_cfg) = route
+                .effective_policy
+                .traffic_monitoring
+                .as_ref()
+                .and_then(|tm| tm.cache.as_ref())
+            {
+                if cache_cfg.enabled && cache_cfg.ttl_secs > 0 {
+                    let cache_key =
+                        build_cache_key(&self.redis_key_prefix, &route.route_id, &path_and_query);
+                    if let Some(cached) = self.redis.get_cached_response(&cache_key).await {
+                        send_cached_response(
+                            session,
+                            &cached,
+                            &ctx.request_id,
+                            ctx.rate_limit_remaining,
+                        )
+                        .await?;
+                        return Ok(true);
+                    }
+                    ctx.cache_write_key = Some((cache_key, cache_cfg.ttl_secs));
+                }
             }
         }
 
@@ -321,7 +427,71 @@ impl ProxyHttp for GatewayProxy {
 
         // Always strip internal leakage headers (Server, X-Powered-By) and inject X-Request-ID.
         sanitize_response_headers(upstream_response, &ctx.request_id, true)?;
+
+        if let Some(remaining) = ctx.rate_limit_remaining {
+            upstream_response.insert_header("X-RateLimit-Remaining", remaining.to_string())?;
+        }
+
+        if ctx.cache_write_key.is_some() {
+            upstream_response.insert_header("X-Cache", "MISS")?;
+            if (200..=299).contains(&status) {
+                let captured_headers = upstream_response
+                    .headers
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        v.to_str()
+                            .ok()
+                            .map(|s| (k.as_str().to_string(), s.to_string()))
+                    })
+                    .collect();
+                ctx.pending_cache_status = Some(status);
+                ctx.pending_cache_headers = captured_headers;
+            } else {
+                ctx.cache_write_key = None;
+            }
+        }
+
         Ok(())
+    }
+
+    fn response_body_filter(
+        &self,
+        _session: &mut Session,
+        body: &mut Option<Bytes>,
+        _end_of_stream: bool,
+        ctx: &mut Self::CTX,
+    ) -> Result<Option<Duration>> {
+        if ctx.cache_write_key.is_some()
+            && ctx.pending_cache_status.is_some()
+            && !ctx.cache_body_overflow
+        {
+            if let Some(chunk) = body.as_ref() {
+                if ctx.pending_cache_body.len().saturating_add(chunk.len()) <= 1_048_576 {
+                    ctx.pending_cache_body.extend_from_slice(chunk);
+                } else {
+                    ctx.cache_body_overflow = true;
+                    ctx.pending_cache_body.clear();
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn logging(&self, _session: &mut Session, e: Option<&Error>, ctx: &mut Self::CTX) {
+        if e.is_none() && !ctx.cache_body_overflow {
+            if let (Some((cache_key, ttl_secs)), Some(status)) =
+                (ctx.cache_write_key.take(), ctx.pending_cache_status.take())
+            {
+                let entry = CachedHttpResponse {
+                    status,
+                    headers: std::mem::take(&mut ctx.pending_cache_headers),
+                    body: std::mem::take(&mut ctx.pending_cache_body),
+                };
+                self.redis
+                    .set_cached_response(&cache_key, ttl_secs, &entry)
+                    .await;
+            }
+        }
     }
 
     async fn fail_to_proxy(
