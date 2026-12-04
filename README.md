@@ -4,9 +4,12 @@ Starter monorepo untuk Milestone 1 (M1) berbasis `docs/api-gateway-knowledge-bas
 
 ## Quick Start (Lokal / Antigravity IDE)
 
-1. Jalankan infrastruktur lokal (PostgreSQL 16, Redis 7, Mock Upstream):
+1. Jalankan infrastruktur lokal menggunakan Docker atau Podman (PostgreSQL 16, Redis 7, Mock Upstream):
    ```bash
+   # Docker:
    docker compose -f infra/docker-compose.yml up -d
+   # atau Podman:
+   podman compose -f infra/docker-compose.yml up -d
    ```
 2. Install dependency Control Plane & cek build:
    ```bash

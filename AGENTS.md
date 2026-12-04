@@ -51,7 +51,7 @@ Setiap sesi agen harus mengikuti siklus ketat ini:
 
 - Jika sebuah build atau test gagal dengan error yang sama **2 kali berturut-turut**, berhenti mencoba tambal sulam acak.
 - Analisis akar masalah (dependency mismatch, schema drift, port conflict, atau bug logika).
-- Jika tetap terblokir oleh faktor lingkungan (mis. Docker daemon mati atau kredensial eksternal tidak tersedia), ubah status fitur di `harness/feature-list.json` menjadi `"blocked"`, catat error persisnya di `notes`, dan minta bantuan pengguna.
+- Jika tetap terblokir oleh faktor lingkungan (mis. Docker daemon / Podman machine mati atau kredensial eksternal tidak tersedia), ubah status fitur di `harness/feature-list.json` menjadi `"blocked"`, catat error persisnya di `notes`, dan minta bantuan pengguna.
 
 ## 5. Standar Kode & Konvensi
 
@@ -62,5 +62,7 @@ Setiap sesi agen harus mengikuti siklus ketat ini:
   - Gunakan TypeScript `strict: true`, hindari `any`.
   - Gunakan `pnpm` sebagai package manager standar.
   - Jalankan `pnpm lint`, `pnpm test`, dan `pnpm build`.
+- **Container Runtime (`infra/`):**
+  - Gunakan `docker compose` atau `podman compose` sesuai runtime yang tersedia di environment (pada shell non-interaktif tanpa alias `docker=podman`, gunakan `podman compose -f infra/docker-compose.yml ...` jika Podman yang terpasang).
 - **Shared Contract (`shared/schemas/`):**
   - Setiap perubahan pada `config-snapshot.schema.json` wajib disinkronkan secara bersamaan pada struct Rust (`data-plane/src/config/mod.rs`) dan tipe TypeScript (`control-plane/src/compiler/types.ts`).

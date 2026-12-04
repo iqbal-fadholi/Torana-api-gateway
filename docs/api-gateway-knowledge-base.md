@@ -35,6 +35,7 @@ Agen pengembang **wajib** mematuhi seluruh aturan berikut selama proses implemen
 | **Distributed State** | Redis (Lua Script Token Bucket + Pub/Sub) | Distributed rate limiting, quota counter, IP denylist, cache respons, dan notifikasi config reload | 
 | **Control Plane & UI** | Next.js (App Router) + TypeScript + Tailwind CSS + Shadcn UI | Admin dashboard, Visual Policy Editor, OpenAPI 3.0 importer, Policy Compiler API | 
 | **Primary Database** | PostgreSQL + Drizzle ORM / Prisma | Penyimpanan konfigurasi API, policies, aliases, applications, packages/plans, audit log, dan snapshots | 
+| **Local Infra / Containers** | Docker atau Podman (`docker compose` / `podman compose`) | Menjalankan PostgreSQL 16, Redis 7, dan Mock Upstream HTTP di `infra/docker-compose.yml` |
 | **Observability** | OpenTelemetry (`tracing` + OTLP) | Structured access log, latency histogram, distributed tracing (`traceparent`), SLA alerting | 
 
 ### Struktur Direktori Monorepo
@@ -258,7 +259,7 @@ Agen eksekutor harus mengerjakan proyek secara berurutan dari **M1 hingga M6**. 
 
 * **Verification Gates:**
 
-  * `docker compose -f infra/docker-compose.yml up -d` berjalan sehat (*healthy*).
+  * `docker compose -f infra/docker-compose.yml up -d` atau `podman compose -f infra/docker-compose.yml up -d` berjalan sehat (*healthy*). (Mendukung **Docker** maupun **Podman**.)
 
   * `cargo check` di `data-plane/` dan `pnpm lint` / `pnpm build` di `control-plane/` lulus tanpa error.
 

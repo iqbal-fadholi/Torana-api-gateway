@@ -25,14 +25,14 @@
     {
       "id": "M1-02",
       "milestone": "M1",
-      "title": "Local Docker Compose (PostgreSQL 16, Redis 7, Mock Upstream HTTP)",
+      "title": "Local Docker / Podman Compose (PostgreSQL 16, Redis 7, Mock Upstream HTTP)",
       "owner_layer": "infra",
       "dependencies": ["M1-01"],
       "acceptance_criteria": [
         "infra/docker-compose.yml menjalankan postgres:16, redis:7, dan mock-upstream dengan healthcheck",
         "Mock upstream dapat mengembalikan echo headers/path/body serta simulasi delay & status 500/502"
       ],
-      "verification_command": "docker compose -f infra/docker-compose.yml config",
+      "verification_command": "if command -v docker >/dev/null 2>&1; then docker compose -f infra/docker-compose.yml config; else podman compose -f infra/docker-compose.yml config; fi",
       "status": "verified",
       "verified_at": "2026-12-04T00:15:15+07:00",
       "notes": "Verified postgres:16, redis:7, and mock-upstream healthy via podman compose (fixed mock-upstream healthcheck to 127.0.0.1:9000)."
