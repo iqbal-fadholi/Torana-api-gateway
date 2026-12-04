@@ -95,9 +95,9 @@
         "Checksum SHA-256 divalidasi sebelum ArcSwap::store; snapshot korup ditolak dan state lama dipertahankan"
       ],
       "verification_command": "./harness/verify.sh M2",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:07:00+07:00",
+      "notes": "Implemented ConfigSyncService (Redis Pub/Sub gateway:config:updated + 30s fallback polling + HTTP /internal/config/snapshot fetch with X-Internal-Token + canonical SHA-256 constant-time checksum verification before ArcSwap::store). Verified with 15 passing tests via ./harness/verify.sh M2 including live Redis zero-downtime hot-reload integration test."
     },
     {
       "id": "M3-01",

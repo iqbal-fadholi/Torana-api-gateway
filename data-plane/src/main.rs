@@ -1,8 +1,11 @@
 use gateway_data_plane::config::state::load_initial_state;
+use gateway_data_plane::config::sync::{ConfigSyncConfig, ConfigSyncService};
 use gateway_data_plane::pipeline::GatewayProxy;
 use pingora::proxy::http_proxy_service;
 use pingora::server::Server;
+use pingora::services::background::background_service;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{error, info};
 
 fn main() {
@@ -41,6 +44,25 @@ fn main() {
         }
     };
     server.bootstrap();
+
+    if let Some(sync_cfg) = ConfigSyncConfig::from_env() {
+        info!(
+            control_plane_url = %sync_cfg.control_plane_url,
+            redis_url = %sync_cfg.redis_url,
+            pubsub_channel = %sync_cfg.pubsub_channel,
+            poll_interval_secs = sync_cfg.poll_interval.as_secs(),
+            "registering zero-downtime config sync background service"
+        );
+        match ConfigSyncService::new(sync_cfg, Arc::clone(&shared_state)) {
+            Ok(sync_service) => {
+                server.add_service(background_service("config-sync", sync_service));
+            }
+            Err(err) => {
+                error!(error = %err, "failed to initialize config sync service");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let mut proxy_service =
         http_proxy_service(&server.configuration, GatewayProxy::new(shared_state));

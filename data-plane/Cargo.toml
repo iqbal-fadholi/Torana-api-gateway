@@ -7,10 +7,12 @@ edition = "2021"
 arc-swap = "1.7"
 async-trait = "0.1"
 bytes = "1.7"
+futures-util = "0.3"
 http = "1.1"
 matchit = "0.8"
 pingora = { version = "0.9", features = ["proxy"] }
 redis = { version = "0.27", features = ["tokio-comp"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
