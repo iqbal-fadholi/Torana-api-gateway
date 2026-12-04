@@ -1,8 +1,12 @@
 pub mod routing;
+pub mod threat_guard;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{RouteSpec, UpstreamTarget};
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
+use crate::pipeline::threat_guard::{
+    check_request_headers, is_json_content_type, JsonDepthScanner,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::Uri;
@@ -12,6 +16,7 @@ use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorSource, ErrorType, Result};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
@@ -21,6 +26,10 @@ use uuid::Uuid;
 pub struct RequestCtx {
     pub request_id: String,
     pub runtime: Arc<GatewayRuntimeState>,
+    pub client_ip: Option<IpAddr>,
+    pub body_bytes_received: usize,
+    pub max_body_bytes: usize,
+    pub json_depth_scanner: Option<JsonDepthScanner>,
     pub matched_route: Option<RouteSpec>,
     pub path_params: HashMap<String, String>,
     pub selected_upstream: Option<UpstreamTarget>,
@@ -88,9 +97,15 @@ impl ProxyHttp for GatewayProxy {
     type CTX = RequestCtx;
 
     fn new_ctx(&self) -> Self::CTX {
+        let runtime = self.state.load_full();
+        let max_body_bytes = runtime.snapshot.global_threat_protection.max_body_bytes;
         Self::CTX {
             request_id: Uuid::new_v4().to_string(),
-            runtime: self.state.load_full(),
+            runtime,
+            client_ip: None,
+            body_bytes_received: 0,
+            max_body_bytes,
+            json_depth_scanner: None,
             matched_route: None,
             path_params: HashMap::new(),
             selected_upstream: None,
@@ -99,8 +114,61 @@ impl ProxyHttp for GatewayProxy {
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
-        let method = session.req_header().method.clone();
         let path = session.req_header().uri.path().to_string();
+        let method = session.req_header().method.clone();
+
+        // Stage 1: Threat Protection (runs earliest for all incoming traffic)
+        let threat_policy = &ctx.runtime.snapshot.global_threat_protection;
+        ctx.max_body_bytes = threat_policy.max_body_bytes;
+
+        let xff_header = session
+            .req_header()
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok());
+        let content_length_header = session
+            .req_header()
+            .headers
+            .get("content-length")
+            .and_then(|v| v.to_str().ok());
+        let content_type_header = session
+            .req_header()
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok());
+        let peer_inet = session
+            .client_addr()
+            .and_then(|addr| addr.as_inet().copied());
+
+        match check_request_headers(
+            threat_policy,
+            xff_header,
+            peer_inet.as_ref(),
+            content_length_header,
+        ) {
+            Ok(client_ip) => {
+                ctx.client_ip = client_ip;
+            }
+            Err(violation) => {
+                let (status, problem_type, title, detail) = violation.problem_details();
+                session.set_keepalive(None);
+                write_problem_response(
+                    session,
+                    status,
+                    problem_type,
+                    title,
+                    detail,
+                    &path,
+                    &ctx.request_id,
+                )
+                .await?;
+                return Ok(true);
+            }
+        }
+
+        if is_json_content_type(content_type_header) {
+            ctx.json_depth_scanner = Some(JsonDepthScanner::new(threat_policy.max_json_depth));
+        }
 
         let Some(matched) = ctx.runtime.match_route_http(&method, &path) else {
             write_problem_response(
@@ -119,6 +187,37 @@ impl ProxyHttp for GatewayProxy {
         ctx.matched_route = Some(matched.route.clone());
         ctx.path_params = matched.params;
         Ok(false)
+    }
+
+    async fn request_body_filter(
+        &self,
+        _session: &mut Session,
+        body: &mut Option<Bytes>,
+        _end_of_stream: bool,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        let Some(chunk) = body.as_ref() else {
+            return Ok(());
+        };
+
+        ctx.body_bytes_received = ctx.body_bytes_received.saturating_add(chunk.len());
+        if ctx.body_bytes_received > ctx.max_body_bytes {
+            return Err(Error::explain(
+                ErrorType::HTTPStatus(413),
+                "request body exceeds max_body_bytes",
+            ));
+        }
+
+        if let Some(scanner) = &mut ctx.json_depth_scanner {
+            if scanner.feed(chunk).is_err() {
+                return Err(Error::explain(
+                    ErrorType::HTTPStatus(400),
+                    "JSON nesting depth exceeds max_json_depth",
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     async fn upstream_peer(
@@ -198,6 +297,18 @@ impl ProxyHttp for GatewayProxy {
                 "https://custom-api-gateway.internal/errors/gateway-timeout",
                 "Gateway Timeout",
                 "Upstream did not respond within the configured timeout",
+            ),
+            ErrorType::HTTPStatus(413) => (
+                413,
+                "https://custom-api-gateway.internal/errors/payload-too-large",
+                "Payload Too Large",
+                "Request payload exceeds the maximum allowed body size",
+            ),
+            ErrorType::HTTPStatus(400) => (
+                400,
+                "https://custom-api-gateway.internal/errors/bad-request",
+                "Bad Request",
+                "Request rejected by gateway threat protection policy",
             ),
             ErrorType::HTTPStatus(code) => (
                 *code,

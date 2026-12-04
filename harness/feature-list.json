@@ -111,9 +111,9 @@
         "Payload melebihi max_body_bytes ditolak dengan HTTP 413"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml threat_guard::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:18:00+07:00",
+      "notes": "Implemented Stage 1 Threat Protection in pipeline/threat_guard.rs (X-Forwarded-For resolution controlled by trust_x_forwarded_for, exact/CIDR ip_denylist returning 403, Content-Length & streaming chunked max_body_bytes returning 413, and streaming JsonDepthScanner returning 400). Verified with 4 threat_guard:: tests and 19 total tests via ./harness/verify.sh M3."
     },
     {
       "id": "M3-02",
