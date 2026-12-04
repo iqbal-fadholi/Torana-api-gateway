@@ -1,4 +1,7 @@
 use gateway_data_plane::config::state::load_initial_state;
+use gateway_data_plane::pipeline::GatewayProxy;
+use pingora::proxy::http_proxy_service;
+use pingora::server::Server;
 use std::path::PathBuf;
 use tracing::{error, info};
 
@@ -9,6 +12,10 @@ fn main() {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .map(PathBuf::from);
+    let listen_addr = std::env::var("GATEWAY_LISTEN_ADDR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "0.0.0.0:8080".to_string());
 
     let shared_state = match load_initial_state(config_path.as_deref()) {
         Ok(state) => state,
@@ -22,6 +29,22 @@ fn main() {
     info!(
         version = current.version(),
         route_count = current.route_count(),
-        "gateway-data-plane initialized lock-free runtime state"
+        listen_addr = %listen_addr,
+        "starting gateway-data-plane Pingora HTTP proxy"
     );
+
+    let mut server = match Server::new(None) {
+        Ok(srv) => srv,
+        Err(err) => {
+            error!(error = %err, "failed to initialize Pingora server");
+            std::process::exit(1);
+        }
+    };
+    server.bootstrap();
+
+    let mut proxy_service =
+        http_proxy_service(&server.configuration, GatewayProxy::new(shared_state));
+    proxy_service.add_tcp(&listen_addr);
+    server.add_service(proxy_service);
+    server.run_forever();
 }

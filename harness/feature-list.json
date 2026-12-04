@@ -80,9 +80,9 @@
         "Mengembalikan 404 jika route tidak cocok"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml routing::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T20:46:20+07:00",
+      "notes": "Implemented Pingora ProxyHttp (GatewayProxy + RequestCtx) and Stage 5 Routing (Straight-Through, Weighted Round-Robin, connect/read timeouts, strip_prefix, 404/504 handling). Verified with 5 routing:: tests, 12 total unit/proxy tests via ./harness/verify.sh M2, and live smoke test against gw-mock-upstream."
     },
     {
       "id": "M2-03",

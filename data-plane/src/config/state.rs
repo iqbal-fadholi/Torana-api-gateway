@@ -3,6 +3,7 @@ use arc_swap::ArcSwap;
 use matchit::Router;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Result of matching an incoming HTTP method and path against the active
@@ -19,6 +20,7 @@ pub struct MatchedRoute<'a> {
 pub struct GatewayRuntimeState {
     pub snapshot: ConfigSnapshot,
     pub routers_by_method: HashMap<HttpMethod, Router<RouteSpec>>,
+    route_lb_counters: HashMap<String, AtomicUsize>,
 }
 
 impl GatewayRuntimeState {
@@ -35,6 +37,7 @@ impl GatewayRuntimeState {
                 applications: HashMap::new(),
             },
             routers_by_method: HashMap::new(),
+            route_lb_counters: HashMap::new(),
         }
     }
 
@@ -44,6 +47,7 @@ impl GatewayRuntimeState {
         snapshot.validate()?;
 
         let mut routers_by_method: HashMap<HttpMethod, Router<RouteSpec>> = HashMap::new();
+        let mut route_lb_counters = HashMap::with_capacity(snapshot.routes.len());
         for route in &snapshot.routes {
             let router = routers_by_method.entry(route.method).or_default();
             router
@@ -54,11 +58,13 @@ impl GatewayRuntimeState {
                     path_pattern: route.path_pattern.clone(),
                     source,
                 })?;
+            route_lb_counters.insert(route.route_id.clone(), AtomicUsize::new(0));
         }
 
         Ok(Self {
             snapshot,
             routers_by_method,
+            route_lb_counters,
         })
     }
 
@@ -90,6 +96,20 @@ impl GatewayRuntimeState {
     pub fn match_route_str(&self, method: &str, path: &str) -> Option<MatchedRoute<'_>> {
         let parsed: HttpMethod = method.parse().ok()?;
         self.match_route(parsed, path)
+    }
+
+    /// Matches a request using an [`http::Method`] without allocating.
+    pub fn match_route_http(&self, method: &http::Method, path: &str) -> Option<MatchedRoute<'_>> {
+        let parsed = HttpMethod::from_http_method(method)?;
+        self.match_route(parsed, path)
+    }
+
+    /// Atomically increments and returns the lock-free load-balancer sequence
+    /// number for `route_id`.
+    pub fn next_lb_sequence(&self, route_id: &str) -> usize {
+        self.route_lb_counters
+            .get(route_id)
+            .map_or(0, |counter| counter.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Returns the snapshot version number.
