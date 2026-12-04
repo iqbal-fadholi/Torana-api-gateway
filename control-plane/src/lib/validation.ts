@@ -243,3 +243,19 @@ export const updateTeamSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field must be provided",
   });
+
+export const analyticsEventInputSchema = z.object({
+  api_id: z.string().min(1),
+  route_id: z.string().min(1).default("rt_custom"),
+  consumer_id: z.string().min(1).default("anonymous"),
+  method: z.string().min(1).default("GET"),
+  path: z.string().min(1).default("/"),
+  status: z.number().int().min(100).max(599),
+  latency_ms: z.number().min(0),
+  timestamp_ms: z.number().int().optional(),
+});
+
+export const ingestAnalyticsSchema = z.object({
+  prefix: z.string().min(1).max(40).default("gw"),
+  events: z.array(analyticsEventInputSchema).min(1).max(1000),
+});

@@ -22,7 +22,7 @@ use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
 };
 use crate::pipeline::traffic::{
-    build_cache_key, enforce_rate_limits, send_cached_response, CachedHttpResponse,
+    build_cache_key, enforce_rate_limits, send_cached_response, AnalyticsEvent, CachedHttpResponse,
     RedisTrafficClient,
 };
 use crate::telemetry::{build_access_log, emit_access_log};
@@ -574,6 +574,25 @@ impl ProxyHttp for GatewayProxy {
                 mask_fields,
             );
             let _ = emit_access_log(&record);
+            if ctx.final_status > 0 {
+                let timestamp_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                    .unwrap_or(0);
+                let event = AnalyticsEvent {
+                    api_id: record.api_id.clone(),
+                    route_id: record.route_id.clone(),
+                    consumer_id: record.consumer_id.clone(),
+                    method: record.method.clone(),
+                    path: record.path.clone(),
+                    status: record.status,
+                    latency_ms: record.latency_ms,
+                    timestamp_ms,
+                };
+                self.redis
+                    .record_analytics_event(&self.redis_key_prefix, &event)
+                    .await;
+            }
         }
     }
 

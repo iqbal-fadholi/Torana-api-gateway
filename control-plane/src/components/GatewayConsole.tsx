@@ -3,7 +3,47 @@
 import { useCallback, useEffect, useState } from "react";
 
 type EnvName = "DEV" | "STAGING" | "PROD";
-type TabName = "apis" | "policies" | "apps" | "monetization" | "aliases" | "snapshots";
+type TabName =
+  | "apis"
+  | "policies"
+  | "apps"
+  | "monetization"
+  | "aliases"
+  | "analytics"
+  | "teams"
+  | "snapshots";
+
+interface TeamRecord {
+  id: string;
+  name: string;
+  privileges: string[];
+  members: string[];
+}
+
+interface AnalyticsSummaryState {
+  totalRequests: number;
+  count4xx: number;
+  count5xx: number;
+  errorRate4xxPct: number;
+  errorRate5xxPct: number;
+  latencyPercentiles: { p50Ms: number; p95Ms: number; p99Ms: number; avgMs: number };
+  topApis: Array<{
+    apiId: string;
+    apiName: string;
+    requestCount: number;
+    count4xx: number;
+    count5xx: number;
+    errorRatePct: number;
+    avgLatencyMs: number;
+  }>;
+  consumerQuotas: Array<{
+    applicationId: string;
+    applicationName: string;
+    usedMonthlyQuota: number;
+    planMonthlyQuota: number | null;
+    utilizationPct: number | null;
+  }>;
+}
 
 interface PackageRecord {
   id: string;
@@ -179,6 +219,8 @@ export default function GatewayConsole() {
   const [packages, setPackages] = useState<PackageRecord[]>([]);
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummaryState | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
@@ -218,10 +260,26 @@ export default function GatewayConsole() {
   const [planQuota, setPlanQuota] = useState(10000);
   const [subAppId, setSubAppId] = useState("");
   const [subPlanId, setSubPlanId] = useState("");
+  const [teamName, setTeamName] = useState("");
+  const [teamMember, setTeamMember] = useState("");
+  const [teamPrivs, setTeamPrivs] = useState<string[]>(["MANAGE_APIS", "MANAGE_POLICIES", "VIEW_ANALYTICS"]);
 
   const loadAll = useCallback(async () => {
     try {
-      const [apiRes, rtRes, polRes, appRes, alRes, pkgRes, plnRes, subRes, snapRes, audRes] = await Promise.all([
+      const [
+        apiRes,
+        rtRes,
+        polRes,
+        appRes,
+        alRes,
+        pkgRes,
+        plnRes,
+        subRes,
+        tmRes,
+        anRes,
+        snapRes,
+        audRes,
+      ] = await Promise.all([
         fetch("/api/v1/apis"),
         fetch("/api/v1/routes"),
         fetch("/api/v1/policies"),
@@ -230,10 +288,12 @@ export default function GatewayConsole() {
         fetch("/api/v1/packages"),
         fetch("/api/v1/plans"),
         fetch("/api/v1/subscriptions"),
+        fetch("/api/v1/teams"),
+        fetch("/api/v1/analytics/summary"),
         fetch("/api/v1/snapshots"),
         fetch("/api/v1/audit-logs"),
       ]);
-      const [apiJ, rtJ, polJ, appJ, alJ, pkgJ, plnJ, subJ, snapJ, audJ] = await Promise.all([
+      const [apiJ, rtJ, polJ, appJ, alJ, pkgJ, plnJ, subJ, tmJ, anJ, snapJ, audJ] = await Promise.all([
         apiRes.json(),
         rtRes.json(),
         polRes.json(),
@@ -242,6 +302,8 @@ export default function GatewayConsole() {
         pkgRes.json(),
         plnRes.json(),
         subRes.json(),
+        tmRes.json(),
+        anRes.json(),
         snapRes.json(),
         audRes.json(),
       ]);
@@ -257,6 +319,8 @@ export default function GatewayConsole() {
       setPackages(loadedPkgs);
       setPlans(loadedPlans);
       setSubscriptions((subJ.data ?? []) as SubscriptionRecord[]);
+      setTeams((tmJ.data ?? []) as TeamRecord[]);
+      setAnalytics((anJ.data ?? null) as AnalyticsSummaryState | null);
       setSnapshots((snapJ.data ?? []) as SnapshotRecord[]);
       setAuditLogs((audJ.data ?? []) as AuditLogRecord[]);
       if (loadedApis.length > 0 && !selectedApiId) {
@@ -533,6 +597,26 @@ export default function GatewayConsole() {
     }
   }
 
+  async function handleCreateTeam(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiCall("/api/v1/teams", {
+        method: "POST",
+        body: JSON.stringify({
+          name: teamName,
+          privileges: teamPrivs,
+          members: teamMember.trim() ? [teamMember.trim()] : [],
+        }),
+      });
+      setTeamName("");
+      setTeamMember("");
+      setBanner({ kind: "success", text: "Team & RBAC privileges berhasil dibuat." });
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   const latestSnapshot = snapshots[0];
 
   return (
@@ -587,6 +671,8 @@ export default function GatewayConsole() {
             ["apps", `Consumer Apps (${apps.length})`],
             ["monetization", `Monetization (${plans.length})`],
             ["aliases", `Aliases (${aliases.length})`],
+            ["analytics", "Observability & Analytics"],
+            ["teams", `Teams & RBAC (${teams.length})`],
             ["snapshots", `Snapshots & Audit (${snapshots.length})`],
           ] as Array<[TabName, string]>
         ).map(([key, label]) => (
@@ -1004,6 +1090,132 @@ export default function GatewayConsole() {
                     <td><span className="gw-badge">{al.env}</span></td>
                     <td className="gw-mono">{al.name}</td>
                     <td className="gw-mono">{al.value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        </div>
+      )}
+
+      {tab === "analytics" && (
+        <div>
+          <div className="gw-grid" style={{ marginBottom: "1rem" }}>
+            <section className="gw-card">
+              <h2>Total Gateway Requests</h2>
+              <div style={{ fontSize: "1.8rem", fontWeight: 700 }}>{analytics?.totalRequests ?? 0}</div>
+              <button type="button" className="gw-btn sm" style={{ marginTop: "0.5rem" }} onClick={() => void loadAll()}>
+                Refresh Metrics
+              </button>
+            </section>
+            <section className="gw-card">
+              <h2>Error Rates (4xx / 5xx)</h2>
+              <div style={{ fontSize: "1.35rem", fontWeight: 700 }}>
+                4xx: {analytics?.errorRate4xxPct ?? 0}% · 5xx: {analytics?.errorRate5xxPct ?? 0}%
+              </div>
+              <div className="gw-mono" style={{ color: "var(--muted)", marginTop: "0.25rem" }}>
+                {analytics?.count4xx ?? 0} 4xx · {analytics?.count5xx ?? 0} 5xx
+              </div>
+            </section>
+            <section className="gw-card">
+              <h2>Latency Percentiles</h2>
+              <div style={{ fontSize: "1.2rem", fontWeight: 700 }}>
+                p50: {analytics?.latencyPercentiles.p50Ms ?? 0}ms · p95: {analytics?.latencyPercentiles.p95Ms ?? 0}ms · p99: {analytics?.latencyPercentiles.p99Ms ?? 0}ms
+              </div>
+              <div className="gw-mono" style={{ color: "var(--muted)", marginTop: "0.25rem" }}>
+                avg: {analytics?.latencyPercentiles.avgMs ?? 0}ms
+              </div>
+            </section>
+          </div>
+
+          <div className="gw-grid">
+            <section className="gw-card">
+              <h2>Top APIs</h2>
+              <table className="gw-table">
+                <thead>
+                  <tr><th>API</th><th>Requests</th><th>Error %</th><th>Avg Latency</th></tr>
+                </thead>
+                <tbody>
+                  {(analytics?.topApis ?? []).map((item) => (
+                    <tr key={item.apiId}>
+                      <td><strong>{item.apiName}</strong><div className="gw-mono">{item.apiId}</div></td>
+                      <td>{item.requestCount}</td>
+                      <td>{item.errorRatePct}%</td>
+                      <td className="gw-mono">{item.avgLatencyMs}ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+            <section className="gw-card">
+              <h2>Consumer Quota Consumption</h2>
+              <table className="gw-table">
+                <thead>
+                  <tr><th>Consumer</th><th>Used</th><th>Monthly Quota</th><th>Utilization</th></tr>
+                </thead>
+                <tbody>
+                  {(analytics?.consumerQuotas ?? []).map((q) => (
+                    <tr key={q.applicationId}>
+                      <td><strong>{q.applicationName}</strong></td>
+                      <td className="gw-mono">{q.usedMonthlyQuota}</td>
+                      <td className="gw-mono">{q.planMonthlyQuota ?? "∞"}</td>
+                      <td>{q.utilizationPct !== null ? `${q.utilizationPct}%` : "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {tab === "teams" && (
+        <div className="gw-grid">
+          <section className="gw-card">
+            <h2>Buat Team RBAC</h2>
+            <form onSubmit={(e) => void handleCreateTeam(e)}>
+              <div className="gw-field">
+                <label>Nama Team</label>
+                <input className="gw-input" value={teamName} onChange={(e) => setTeamName(e.target.value)} required />
+              </div>
+              <div className="gw-field">
+                <label>Member Actor ID Opsional</label>
+                <input className="gw-input" value={teamMember} onChange={(e) => setTeamMember(e.target.value)} placeholder="dev-alice" />
+              </div>
+              <div className="gw-field">
+                <label>Functional Privileges</label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                  {["MANAGE_APIS", "MANAGE_POLICIES", "MANAGE_SECURITY", "MANAGE_PLANS", "VIEW_ANALYTICS"].map((priv) => (
+                    <label key={priv} style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.8rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={teamPrivs.includes(priv)}
+                        onChange={(e) =>
+                          setTeamPrivs((prev) =>
+                            e.target.checked ? [...prev, priv] : prev.filter((p) => p !== priv)
+                          )
+                        }
+                      />
+                      {priv}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <button type="submit" className="gw-btn primary" disabled={busy}>Simpan Team</button>
+            </form>
+          </section>
+          <section className="gw-card">
+            <h2>Daftar Teams & Privileges</h2>
+            <table className="gw-table">
+              <thead>
+                <tr><th>Team</th><th>Privileges</th><th>Members</th></tr>
+              </thead>
+              <tbody>
+                {teams.map((t) => (
+                  <tr key={t.id}>
+                    <td><strong>{t.name}</strong><div className="gw-mono">{t.id}</div></td>
+                    <td>{t.privileges.map((p) => <span key={p} className="gw-badge" style={{ marginRight: "0.25rem" }}>{p}</span>)}</td>
+                    <td className="gw-mono">{t.members.join(", ") || "-"}</td>
                   </tr>
                 ))}
               </tbody>

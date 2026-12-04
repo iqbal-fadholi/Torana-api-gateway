@@ -254,6 +254,38 @@ impl RedisTrafficClient {
             warn!(error = %err, "Redis SETEX failed during cache write");
         }
     }
+
+    /// Pushes a structured request telemetry event to Redis `{key_prefix}:analytics:events`
+    /// with a short timeout, failing open so proxy latency is never impacted.
+    pub async fn record_analytics_event(&self, key_prefix: &str, event: &AnalyticsEvent) {
+        let Ok(payload) = serde_json::to_string(event) else {
+            return;
+        };
+        let list_key = format!("{key_prefix}:analytics:events");
+        let work = async {
+            let mut conn = self.get_connection().await?;
+            let mut pipe = redis::pipe();
+            pipe.cmd("LPUSH").arg(&list_key).arg(&payload).ignore();
+            pipe.cmd("LTRIM").arg(&list_key).arg(0).arg(4999).ignore();
+            pipe.query_async::<()>(&mut conn).await
+        };
+        if let Ok(Err(_)) = tokio::time::timeout(std::time::Duration::from_millis(50), work).await {
+            self.invalidate_connection().await;
+        }
+    }
+}
+
+/// Compact per-request analytics payload recorded to Redis by the Data Plane.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsEvent {
+    pub api_id: String,
+    pub route_id: String,
+    pub consumer_id: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub latency_ms: u64,
+    pub timestamp_ms: i64,
 }
 
 /// Outcome of a rate-limit or quota evaluation.

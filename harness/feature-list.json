@@ -279,9 +279,9 @@
         "Seluruh verification gate M1–M6 lulus bersih"
       ],
       "verification_command": "./harness/verify.sh all",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T23:08:30+07:00",
+      "notes": "Implemented Data Plane Redis telemetry emission (record_analytics_event), Control Plane /api/v1/analytics/summary and /api/v1/analytics/ingest computing top APIs, 4xx/5xx rates, p50/p95/p99 latency, and consumer quota utilization, UI Analytics & Teams tabs, and full M1-M6 verification passing."
     }
   ]
 }
