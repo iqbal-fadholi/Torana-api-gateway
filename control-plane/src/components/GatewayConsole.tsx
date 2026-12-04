@@ -3,7 +3,32 @@
 import { useCallback, useEffect, useState } from "react";
 
 type EnvName = "DEV" | "STAGING" | "PROD";
-type TabName = "apis" | "policies" | "apps" | "aliases" | "snapshots";
+type TabName = "apis" | "policies" | "apps" | "monetization" | "aliases" | "snapshots";
+
+interface PackageRecord {
+  id: string;
+  name: string;
+  description: string;
+  apiIds: string[];
+  status: string;
+}
+
+interface PlanRecord {
+  id: string;
+  packageId: string;
+  name: string;
+  rateLimitRpm: number;
+  monthlyQuota: number;
+  priceMonthlyCents: number;
+  status: string;
+}
+
+interface SubscriptionRecord {
+  id: string;
+  applicationId: string;
+  planId: string;
+  status: string;
+}
 
 interface ApiRecord {
   id: string;
@@ -151,6 +176,9 @@ export default function GatewayConsole() {
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
   const [apps, setApps] = useState<ApplicationRecord[]>([]);
   const [aliases, setAliases] = useState<AliasRecord[]>([]);
+  const [packages, setPackages] = useState<PackageRecord[]>([]);
+  const [plans, setPlans] = useState<PlanRecord[]>([]);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
@@ -182,45 +210,69 @@ export default function GatewayConsole() {
   const [aliasName, setAliasName] = useState("BACKEND_BASE_URL");
   const [aliasValue, setAliasValue] = useState("http://127.0.0.1:9000");
 
+  // Monetization form state
+  const [pkgName, setPkgName] = useState("");
+  const [planPkgId, setPlanPkgId] = useState("");
+  const [planName, setPlanName] = useState("");
+  const [planRpm, setPlanRpm] = useState(60);
+  const [planQuota, setPlanQuota] = useState(10000);
+  const [subAppId, setSubAppId] = useState("");
+  const [subPlanId, setSubPlanId] = useState("");
+
   const loadAll = useCallback(async () => {
     try {
-      const [apiRes, rtRes, polRes, appRes, alRes, snapRes, audRes] = await Promise.all([
+      const [apiRes, rtRes, polRes, appRes, alRes, pkgRes, plnRes, subRes, snapRes, audRes] = await Promise.all([
         fetch("/api/v1/apis"),
         fetch("/api/v1/routes"),
         fetch("/api/v1/policies"),
         fetch("/api/v1/applications"),
         fetch("/api/v1/aliases"),
+        fetch("/api/v1/packages"),
+        fetch("/api/v1/plans"),
+        fetch("/api/v1/subscriptions"),
         fetch("/api/v1/snapshots"),
         fetch("/api/v1/audit-logs"),
       ]);
-      const [apiJ, rtJ, polJ, appJ, alJ, snapJ, audJ] = await Promise.all([
+      const [apiJ, rtJ, polJ, appJ, alJ, pkgJ, plnJ, subJ, snapJ, audJ] = await Promise.all([
         apiRes.json(),
         rtRes.json(),
         polRes.json(),
         appRes.json(),
         alRes.json(),
+        pkgRes.json(),
+        plnRes.json(),
+        subRes.json(),
         snapRes.json(),
         audRes.json(),
       ]);
       const loadedApis = (apiJ.data ?? []) as ApiRecord[];
+      const loadedApps = (appJ.data ?? []) as ApplicationRecord[];
+      const loadedPkgs = (pkgJ.data ?? []) as PackageRecord[];
+      const loadedPlans = (plnJ.data ?? []) as PlanRecord[];
       setApis(loadedApis);
       setRoutes((rtJ.data ?? []) as RouteRecord[]);
       setPolicies((polJ.data ?? []) as PolicyRecord[]);
-      setApps((appJ.data ?? []) as ApplicationRecord[]);
+      setApps(loadedApps);
       setAliases((alJ.data ?? []) as AliasRecord[]);
+      setPackages(loadedPkgs);
+      setPlans(loadedPlans);
+      setSubscriptions((subJ.data ?? []) as SubscriptionRecord[]);
       setSnapshots((snapJ.data ?? []) as SnapshotRecord[]);
       setAuditLogs((audJ.data ?? []) as AuditLogRecord[]);
       if (loadedApis.length > 0 && !selectedApiId) {
         setSelectedApiId(loadedApis[0].id);
         setPolicyScopeId(loadedApis[0].id);
       }
+      if (loadedPkgs.length > 0 && !planPkgId) setPlanPkgId(loadedPkgs[0].id);
+      if (loadedApps.length > 0 && !subAppId) setSubAppId(loadedApps[0].id);
+      if (loadedPlans.length > 0 && !subPlanId) setSubPlanId(loadedPlans[0].id);
     } catch (err) {
       setBanner({
         kind: "error",
         text: `Gagal memuat data control plane: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
-  }, [selectedApiId]);
+  }, [planPkgId, selectedApiId, subAppId, subPlanId]);
 
   useEffect(() => {
     void loadAll();
@@ -421,11 +473,60 @@ export default function GatewayConsole() {
         method: "POST",
         body: JSON.stringify({ env, publishedBy: "admin-ui" }),
       });
-      const data = res as { version?: number; checksum?: string };
+      const snap = res.snapshot as { version?: number; checksum?: string } | undefined;
       setBanner({
         kind: "success",
-        text: `Snapshot v${data.version ?? "?"} (${data.checksum?.slice(0, 18) ?? ""}...) dipublish ke Redis Pub/Sub.`,
+        text: `Snapshot v${snap?.version ?? "?"} (${snap?.checksum?.slice(0, 18) ?? ""}...) dipublish ke Redis Pub/Sub.`,
       });
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function handleCreatePackage(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiCall("/api/v1/packages", {
+        method: "POST",
+        body: JSON.stringify({ name: pkgName, apiIds: selectedApiId ? [selectedApiId] : [] }),
+      });
+      setPkgName("");
+      setBanner({ kind: "success", text: "Package berhasil dibuat." });
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function handleCreatePlan(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiCall("/api/v1/plans", {
+        method: "POST",
+        body: JSON.stringify({
+          packageId: planPkgId,
+          name: planName,
+          rateLimitRpm: planRpm,
+          monthlyQuota: planQuota,
+        }),
+      });
+      setPlanName("");
+      setBanner({ kind: "success", text: "Plan kuota & rate limit berhasil dibuat." });
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function handleCreateSubscription(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiCall("/api/v1/subscriptions", {
+        method: "POST",
+        body: JSON.stringify({ applicationId: subAppId, planId: subPlanId, status: "ACTIVE" }),
+      });
+      setBanner({ kind: "success", text: "Subscription aktif dibuat. Klik Publish untuk sinkronisasi ke Data Plane." });
       await loadAll();
     } catch (err) {
       setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
@@ -484,6 +585,7 @@ export default function GatewayConsole() {
             ["apis", `APIs & OpenAPI (${apis.length})`],
             ["policies", `8-Stage Policy Editor (${policies.length})`],
             ["apps", `Consumer Apps (${apps.length})`],
+            ["monetization", `Monetization (${plans.length})`],
             ["aliases", `Aliases (${aliases.length})`],
             ["snapshots", `Snapshots & Audit (${snapshots.length})`],
           ] as Array<[TabName, string]>
@@ -792,6 +894,76 @@ export default function GatewayConsole() {
                     <td><strong>{app.name}</strong><div className="gw-mono">{app.id}</div></td>
                     <td><span className="gw-badge ok">{app.status}</span></td>
                     <td className="gw-mono">{app.apiKeyHash.slice(0, 18)}...</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        </div>
+      )}
+
+      {tab === "monetization" && (
+        <div className="gw-grid">
+          <section className="gw-card">
+            <h2>Packages & Plans</h2>
+            <form onSubmit={(e) => void handleCreatePackage(e)} style={{ marginBottom: "1rem" }}>
+              <div className="gw-field">
+                <label>Nama Package</label>
+                <input className="gw-input" value={pkgName} onChange={(e) => setPkgName(e.target.value)} required />
+              </div>
+              <button type="submit" className="gw-btn" disabled={busy}>Buat Package</button>
+            </form>
+            <form onSubmit={(e) => void handleCreatePlan(e)}>
+              <div className="gw-field">
+                <label>Package</label>
+                <select className="gw-select" value={planPkgId} onChange={(e) => setPlanPkgId(e.target.value)}>
+                  {packages.map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name}</option>)}
+                </select>
+              </div>
+              <div className="gw-field">
+                <label>Nama Plan</label>
+                <input className="gw-input" value={planName} onChange={(e) => setPlanName(e.target.value)} required />
+              </div>
+              <div className="gw-grid" style={{ gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+                <div className="gw-field">
+                  <label>Rate Limit (RPM)</label>
+                  <input type="number" className="gw-input" value={planRpm} onChange={(e) => setPlanRpm(Number(e.target.value))} />
+                </div>
+                <div className="gw-field">
+                  <label>Monthly Quota</label>
+                  <input type="number" className="gw-input" value={planQuota} onChange={(e) => setPlanQuota(Number(e.target.value))} />
+                </div>
+              </div>
+              <button type="submit" className="gw-btn primary" disabled={busy || !planPkgId}>Buat Plan</button>
+            </form>
+          </section>
+          <section className="gw-card">
+            <h2>Subscriptions</h2>
+            <form onSubmit={(e) => void handleCreateSubscription(e)} style={{ marginBottom: "1rem" }}>
+              <div className="gw-field">
+                <label>Consumer Application</label>
+                <select className="gw-select" value={subAppId} onChange={(e) => setSubAppId(e.target.value)}>
+                  {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+              <div className="gw-field">
+                <label>Plan</label>
+                <select className="gw-select" value={subPlanId} onChange={(e) => setSubPlanId(e.target.value)}>
+                  {plans.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.rateLimitRpm} rpm / {p.monthlyQuota}/mo)</option>)}
+                </select>
+              </div>
+              <button type="submit" className="gw-btn primary" disabled={busy || !subAppId || !subPlanId}>Aktifkan Subscription</button>
+            </form>
+            <table className="gw-table">
+              <thead>
+                <tr><th>App</th><th>Plan</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {subscriptions.map((s) => (
+                  <tr key={s.id}>
+                    <td className="gw-mono">{s.applicationId}</td>
+                    <td className="gw-mono">{s.planId}</td>
+                    <td><span className="gw-badge ok">{s.status}</span></td>
                   </tr>
                 ))}
               </tbody>

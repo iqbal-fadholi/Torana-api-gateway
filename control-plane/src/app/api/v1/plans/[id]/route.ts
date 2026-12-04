@@ -1,0 +1,100 @@
+import { eq } from "drizzle-orm";
+import { NextResponse } from "next/server";
+import { ensureDatabaseSchema, getDb, plans } from "@/db";
+import {
+  getActorFromRequest,
+  handleDbError,
+  parseJsonBody,
+  recordAuditLog,
+} from "@/lib/api-helpers";
+import { updatePlanSchema } from "@/lib/validation";
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    await ensureDatabaseSchema();
+    const { id } = await context.params;
+    const db = getDb();
+    const [row] = await db.select().from(plans).where(eq(plans.id, id)).limit(1);
+    if (!row) {
+      return NextResponse.json({ error: "Plan not found" }, { status: 404 });
+    }
+    return NextResponse.json({ data: row });
+  } catch (err) {
+    return handleDbError(err);
+  }
+}
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  await ensureDatabaseSchema();
+  const { id } = await context.params;
+  const parsed = await parseJsonBody(request, updatePlanSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const { actor, teamId } = getActorFromRequest(request);
+  const db = getDb();
+
+  try {
+    const [updated] = await db
+      .update(plans)
+      .set({ ...parsed.data, updatedAt: new Date() })
+      .where(eq(plans.id, id))
+      .returning();
+
+    if (!updated) {
+      return NextResponse.json({ error: "Plan not found" }, { status: 404 });
+    }
+
+    await recordAuditLog({
+      actor,
+      teamId,
+      action: "UPDATE_PLAN",
+      resourceType: "plan",
+      resourceId: updated.id,
+      details: parsed.data,
+    });
+
+    return NextResponse.json({ data: updated });
+  } catch (err) {
+    return handleDbError(err);
+  }
+}
+
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  await ensureDatabaseSchema();
+  const { id } = await context.params;
+  const { actor, teamId } = getActorFromRequest(request);
+  const db = getDb();
+
+  try {
+    const [deleted] = await db
+      .delete(plans)
+      .where(eq(plans.id, id))
+      .returning();
+
+    if (!deleted) {
+      return NextResponse.json({ error: "Plan not found" }, { status: 404 });
+    }
+
+    await recordAuditLog({
+      actor,
+      teamId,
+      action: "DELETE_PLAN",
+      resourceType: "plan",
+      resourceId: deleted.id,
+      details: { name: deleted.name },
+    });
+
+    return NextResponse.json({ deleted: true, id: deleted.id });
+  } catch (err) {
+    return handleDbError(err);
+  }
+}

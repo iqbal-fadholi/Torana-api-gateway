@@ -249,9 +249,9 @@
         "Limit plan tersinkronisasi ke snapshot Data Plane dan ditegakkan saat runtime"
       ],
       "verification_command": "pnpm --dir control-plane test monetization",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T23:01:30+07:00",
+      "notes": "Implemented packages/plans/subscriptions Drizzle schema, Zod-validated /api/v1/{packages,plans,subscriptions} CRUD endpoints, compiler plan limit synchronization into ConfigSnapshot.applications, UI Monetization tab, and verified runtime 429 enforcement against Rust Data Plane."
     },
     {
       "id": "M6-02",

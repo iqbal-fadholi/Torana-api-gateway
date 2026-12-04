@@ -8,8 +8,10 @@ import {
   configSnapshots,
   ensureDatabaseSchema,
   getDb,
+  plans,
   policies,
   routes,
+  subscriptions,
 } from "@/db";
 import { decryptAliasValue } from "@/lib/crypto";
 import { recordAuditLog } from "@/lib/api-helpers";
@@ -539,19 +541,46 @@ export async function compileFromDatabase(params: {
   await ensureDatabaseSchema();
   const db = getDb();
 
-  const [apiRows, routeRows, policyRows, aliasRows, appRows, latestSnap] =
+  const [apiRows, routeRows, policyRows, aliasRows, appRows, planRows, subRows, latestSnap] =
     await Promise.all([
       db.select().from(apis),
       db.select().from(routes),
       db.select().from(policies),
       db.select().from(aliases),
       db.select().from(applications),
+      db.select().from(plans),
+      db.select().from(subscriptions),
       db
         .select({ version: configSnapshots.version })
         .from(configSnapshots)
         .orderBy(desc(configSnapshots.version))
         .limit(1),
     ]);
+
+  const activePlanMap = new Map(
+    planRows.filter((pl) => pl.status === "ACTIVE").map((pl) => [pl.id, pl])
+  );
+  const appLimitsMap = new Map<
+    string,
+    { planRateLimitRpm: number; planMonthlyQuota: number }
+  >();
+  for (const sub of subRows) {
+    if (sub.status !== "ACTIVE") continue;
+    const plan = activePlanMap.get(sub.planId);
+    if (!plan) continue;
+    const existing = appLimitsMap.get(sub.applicationId);
+    if (!existing) {
+      appLimitsMap.set(sub.applicationId, {
+        planRateLimitRpm: plan.rateLimitRpm,
+        planMonthlyQuota: plan.monthlyQuota,
+      });
+    } else {
+      appLimitsMap.set(sub.applicationId, {
+        planRateLimitRpm: Math.max(existing.planRateLimitRpm, plan.rateLimitRpm),
+        planMonthlyQuota: Math.max(existing.planMonthlyQuota, plan.monthlyQuota),
+      });
+    }
+  }
 
   const nextVersion = params.version ?? (latestSnap[0]?.version ?? 0) + 1;
 
@@ -569,7 +598,16 @@ export async function compileFromDatabase(params: {
       name: a.name,
       value: decryptAliasValue(a.valueEncrypted),
     })),
-    applications: appRows,
+    applications: appRows.map((app) => {
+      const limits = appLimitsMap.get(app.id);
+      return limits
+        ? {
+            ...app,
+            planRateLimitRpm: limits.planRateLimitRpm,
+            planMonthlyQuota: limits.planMonthlyQuota,
+          }
+        : app;
+    }),
   });
 }
 

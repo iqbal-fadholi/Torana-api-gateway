@@ -167,3 +167,54 @@ export const openApiImportSchema = z.object({
   upstreamUrl: z.string().min(1).optional(),
   createRoutingPolicy: z.boolean().default(true),
 });
+
+export const packageStatusSchema = z.enum(["ACTIVE", "ARCHIVED"]);
+export const subscriptionStatusSchema = z.enum(["ACTIVE", "SUSPENDED", "CANCELLED"]);
+
+export const createPackageSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).default(""),
+  apiIds: z.array(z.string().min(1)).default([]),
+  status: packageStatusSchema.default("ACTIVE"),
+});
+
+export const updatePackageSchema = createPackageSchema
+  .omit({ id: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const createPlanSchema = z.object({
+  id: z.string().min(1).optional(),
+  packageId: z.string().min(1),
+  name: z.string().min(1).max(120),
+  rateLimitRpm: z.number().int().min(1),
+  monthlyQuota: z.number().int().min(1),
+  priceMonthlyCents: z.number().int().min(0).default(0),
+  status: packageStatusSchema.default("ACTIVE"),
+});
+
+export const updatePlanSchema = createPlanSchema
+  .omit({ id: true, packageId: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const createSubscriptionSchema = z.object({
+  id: z.string().min(1).optional(),
+  applicationId: z.string().min(1),
+  planId: z.string().min(1),
+  status: subscriptionStatusSchema.default("ACTIVE"),
+});
+
+export const updateSubscriptionSchema = z
+  .object({
+    planId: z.string().min(1).optional(),
+    status: subscriptionStatusSchema.optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });

@@ -130,3 +130,46 @@ export const auditLogs = pgTable("audit_logs", {
   detailsJson: jsonb("details_json").$type<Record<string, unknown> | null>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const packages = pgTable("packages", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  description: text("description").notNull().default(""),
+  apiIds: jsonb("api_ids").$type<string[]>().notNull().default([]),
+  status: text("status").notNull().default("ACTIVE"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const plans = pgTable("plans", {
+  id: text("id").primaryKey(),
+  packageId: text("package_id")
+    .notNull()
+    .references(() => packages.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  rateLimitRpm: integer("rate_limit_rpm").notNull(),
+  monthlyQuota: bigint("monthly_quota", { mode: "number" }).notNull(),
+  priceMonthlyCents: integer("price_monthly_cents").notNull().default(0),
+  status: text("status").notNull().default("ACTIVE"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subscriptions = pgTable(
+  "subscriptions",
+  {
+    id: text("id").primaryKey(),
+    applicationId: text("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    planId: text("plan_id")
+      .notNull()
+      .references(() => plans.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("ACTIVE"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("subscriptions_app_plan_idx").on(table.applicationId, table.planId),
+  ]
+);
