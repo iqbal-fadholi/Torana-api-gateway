@@ -41,6 +41,8 @@ export interface RouteSpec {
       lookup_mode: "REGISTERED_APPS" | "GLOBAL_APPS" | "DEFAULT_APP";
       api_key_header?: string;
       jwks_uri?: string;
+      jwt_issuer?: string;
+      jwt_audience?: string;
       allowed_app_ids: string[];
     };
     request_processing?: {

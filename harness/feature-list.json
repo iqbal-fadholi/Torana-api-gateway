@@ -127,9 +127,9 @@
         "Mendukung lookup_mode: REGISTERED_APPS, GLOBAL_APPS, DEFAULT_APP"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml auth::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:24:00+07:00",
+      "notes": "Implemented Stage 3 Identify & Authorize in pipeline/auth.rs (SHA-256 + subtle::ConstantTimeEq API key validation, RS256/ES256 JWT validation with lock-free ArcSwap JwksCache and exp/iss/aud checks, and REGISTERED_APPS/GLOBAL_APPS/DEFAULT_APP lookup modes; synced jwt_issuer/jwt_audience across schema, Rust, and TS). Verified with 3 auth:: tests and 22 total tests via ./harness/verify.sh M3."
     },
     {
       "id": "M3-03",

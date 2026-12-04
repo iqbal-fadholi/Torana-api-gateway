@@ -9,6 +9,7 @@ async-trait = "0.1"
 bytes = "1.7"
 futures-util = "0.3"
 http = "1.1"
+jsonwebtoken = "9"
 matchit = "0.8"
 pingora = { version = "0.9", features = ["proxy"] }
 redis = { version = "0.27", features = ["tokio-comp"] }

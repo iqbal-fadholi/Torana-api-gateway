@@ -379,6 +379,10 @@ pub struct IdentifyAndAuthorizePolicy {
     pub api_key_header: Option<String>,
     pub jwks_uri: Option<String>,
     #[serde(default)]
+    pub jwt_issuer: Option<String>,
+    #[serde(default)]
+    pub jwt_audience: Option<String>,
+    #[serde(default)]
     pub allowed_app_ids: Vec<String>,
 }
 

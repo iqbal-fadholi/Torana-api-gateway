@@ -1,8 +1,10 @@
+pub mod auth;
 pub mod routing;
 pub mod threat_guard;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{RouteSpec, UpstreamTarget};
+use crate::pipeline::auth::{authenticate_request, AuthIdentity, JwksCache};
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
@@ -32,6 +34,7 @@ pub struct RequestCtx {
     pub json_depth_scanner: Option<JsonDepthScanner>,
     pub matched_route: Option<RouteSpec>,
     pub path_params: HashMap<String, String>,
+    pub auth_identity: Option<AuthIdentity>,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
 }
@@ -39,12 +42,16 @@ pub struct RequestCtx {
 /// Core Pingora HTTP reverse-proxy implementing the gateway pipeline.
 pub struct GatewayProxy {
     state: SharedGatewayState,
+    jwks_cache: Arc<JwksCache>,
 }
 
 impl GatewayProxy {
     /// Creates a new [`GatewayProxy`] backed by a lock-free [`SharedGatewayState`].
     pub fn new(state: SharedGatewayState) -> Self {
-        Self { state }
+        Self {
+            state,
+            jwks_cache: Arc::new(JwksCache::default()),
+        }
     }
 }
 
@@ -108,6 +115,7 @@ impl ProxyHttp for GatewayProxy {
             json_depth_scanner: None,
             matched_route: None,
             path_params: HashMap::new(),
+            auth_identity: None,
             selected_upstream: None,
             selected_endpoint: None,
         }
@@ -184,8 +192,42 @@ impl ProxyHttp for GatewayProxy {
             return Ok(true);
         };
 
-        ctx.matched_route = Some(matched.route.clone());
-        ctx.path_params = matched.params;
+        let route = matched.route.clone();
+        let path_params = matched.params;
+
+        // Stage 3: Identify & Authorize
+        if let Some(auth_policy) = &route.effective_policy.identify_and_authorize {
+            match authenticate_request(
+                auth_policy,
+                &ctx.runtime.snapshot.applications,
+                session.req_header(),
+                &self.jwks_cache,
+            )
+            .await
+            {
+                Ok(identity) => {
+                    ctx.auth_identity = Some(identity);
+                }
+                Err(auth_err) => {
+                    let (status, problem_type, title, detail) = auth_err.problem_details();
+                    session.set_keepalive(None);
+                    write_problem_response(
+                        session,
+                        status,
+                        problem_type,
+                        title,
+                        detail,
+                        &path,
+                        &ctx.request_id,
+                    )
+                    .await?;
+                    return Ok(true);
+                }
+            }
+        }
+
+        ctx.matched_route = Some(route);
+        ctx.path_params = path_params;
         Ok(false)
     }
 
