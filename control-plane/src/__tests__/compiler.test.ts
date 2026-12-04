@@ -1,0 +1,413 @@
+import { eq } from "drizzle-orm";
+import Redis from "ioredis";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  compileSnapshotFromInputs,
+  computeSnapshotChecksum,
+  PolicyCompileError,
+  publishSnapshotFromDatabase,
+  type CompilerApiInput,
+  type CompilerPolicyInput,
+  type CompilerRouteInput,
+} from "@/compiler";
+import { GET as getInternalSnapshot } from "@/app/internal/config/snapshot/route";
+import {
+  aliases,
+  apis,
+  configSnapshots,
+  ensureDatabaseSchema,
+  getDb,
+  policies,
+  routes,
+} from "@/db";
+import { encryptAliasValue } from "@/lib/crypto";
+import { CONFIG_UPDATED_CHANNEL } from "@/lib/redis";
+
+describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver & Redis publish)", () => {
+  const testApi: CompilerApiInput = {
+    id: "api_orders_test",
+    basePath: "/v1/orders",
+    status: "ACTIVE",
+  };
+
+  const testRoute: CompilerRouteInput = {
+    id: "rt_orders_get",
+    apiId: "api_orders_test",
+    method: "GET",
+    pathPattern: "/v1/orders/{id}",
+    mockEnabled: false,
+    mockResponseJson: null,
+  };
+
+  function baseRoutingPolicy(scopeType: CompilerPolicyInput["scopeType"], scopeId: string | null): CompilerPolicyInput {
+    return {
+      id: `pol_rt_${scopeType}_${Math.random()}`,
+      scopeType,
+      scopeId,
+      stage: 5,
+      policyType: "ROUTING",
+      configJson: {
+        strategy: "STRAIGHT_THROUGH",
+        connect_timeout_ms: 2000,
+        read_timeout_ms: 5000,
+        upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }],
+      },
+      enabled: true,
+      priority: 0,
+    };
+  }
+
+  it("merges policies following Global > Method > Resource > API precedence", () => {
+    const allPolicies: CompilerPolicyInput[] = [
+      baseRoutingPolicy("API", testApi.id),
+      {
+        id: "pol_auth_api",
+        scopeType: "API",
+        scopeId: testApi.id,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: {
+          methods: ["API_KEY"],
+          lookup_mode: "REGISTERED_APPS",
+          allowed_app_ids: ["app_api"],
+        },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_auth_res",
+        scopeType: "RESOURCE",
+        scopeId: `${testApi.id}:${testRoute.pathPattern}`,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: {
+          methods: ["JWT"],
+          lookup_mode: "REGISTERED_APPS",
+          allowed_app_ids: ["app_resource"],
+        },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_auth_method",
+        scopeType: "METHOD",
+        scopeId: testRoute.id,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: {
+          methods: ["API_KEY", "JWT"],
+          lookup_mode: "GLOBAL_APPS",
+          allowed_app_ids: ["app_method"],
+        },
+        enabled: true,
+        priority: 0,
+      },
+      // Request headers merged low -> high so GLOBAL > METHOD > RESOURCE > API
+      {
+        id: "pol_req_api",
+        scopeType: "API",
+        scopeId: testApi.id,
+        stage: 4,
+        policyType: "REQUEST_PROCESSING",
+        configJson: {
+          set_headers: {
+            "X-Level": "API",
+            "X-Consumer": "${auth.application_id}",
+          },
+          strip_headers: ["X-Api-Strip"],
+        },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_req_resource",
+        scopeType: "RESOURCE",
+        scopeId: testRoute.pathPattern,
+        stage: 4,
+        policyType: "REQUEST_PROCESSING",
+        configJson: {
+          set_headers: { "X-Level": "RESOURCE", "X-Env-Tag": "${alias.ENV_TAG}" },
+        },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_req_method",
+        scopeType: "METHOD",
+        scopeId: testRoute.id,
+        stage: 4,
+        policyType: "REQUEST_PROCESSING",
+        configJson: { set_headers: { "X-Level": "METHOD" } },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_req_global",
+        scopeType: "GLOBAL",
+        scopeId: null,
+        stage: 4,
+        policyType: "REQUEST_PROCESSING",
+        configJson: { set_headers: { "X-Global-Override": "GLOBAL" } },
+        enabled: true,
+        priority: 0,
+      },
+    ];
+
+    const devSnapshot = compileSnapshotFromInputs({
+      version: 10,
+      env: "DEV",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: allPolicies,
+      aliases: [
+        { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://orders-dev:8080" },
+        { env: "DEV", name: "ENV_TAG", value: "dev-cluster" },
+        { env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" },
+        { env: "PROD", name: "ENV_TAG", value: "prod-cluster" },
+      ],
+      applications: [],
+    });
+
+    const compiled = devSnapshot.routes[0];
+    // METHOD beat RESOURCE and API on stage 3 auth
+    expect(compiled.effective_policy.identify_and_authorize?.lookup_mode).toBe("GLOBAL_APPS");
+    expect(compiled.effective_policy.identify_and_authorize?.allowed_app_ids).toEqual([
+      "app_method",
+    ]);
+    // METHOD beat RESOURCE and API on X-Level; runtime variable ${auth.application_id} preserved; ${alias.*} resolved
+    expect(compiled.effective_policy.request_processing?.set_headers).toEqual({
+      "X-Level": "METHOD",
+      "X-Consumer": "${auth.application_id}",
+      "X-Env-Tag": "dev-cluster",
+      "X-Global-Override": "GLOBAL",
+    });
+    expect(compiled.effective_policy.routing.upstreams[0].url).toBe("http://orders-dev:8080");
+    expect(devSnapshot.checksum).toBe(computeSnapshotChecksum(devSnapshot));
+
+    // Verify GLOBAL overrides METHOD when both target stage 3 auth
+    const withGlobalAuth = compileSnapshotFromInputs({
+      version: 11,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        ...allPolicies,
+        {
+          id: "pol_auth_global",
+          scopeType: "GLOBAL",
+          scopeId: null,
+          stage: 3,
+          policyType: "IDENTIFY_AND_AUTHORIZE",
+          configJson: {
+            methods: ["JWT"],
+            lookup_mode: "DEFAULT_APP",
+            allowed_app_ids: [],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [
+        { env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" },
+        { env: "PROD", name: "ENV_TAG", value: "prod-cluster" },
+      ],
+      applications: [],
+    });
+    expect(withGlobalAuth.routes[0].effective_policy.identify_and_authorize?.lookup_mode).toBe(
+      "DEFAULT_APP"
+    );
+    expect(withGlobalAuth.routes[0].effective_policy.routing.upstreams[0].url).toBe(
+      "http://orders-prod:8080"
+    );
+  });
+
+  it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {
+    // >1 active Routing policy
+    expect(() =>
+      compileSnapshotFromInputs({
+        version: 1,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          baseRoutingPolicy("API", testApi.id),
+          baseRoutingPolicy("METHOD", testRoute.id),
+        ],
+        aliases: [{ env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" }],
+        applications: [],
+      })
+    ).toThrowError(PolicyCompileError);
+
+    // Traffic Optimization without Identify & Authorize
+    expect(() =>
+      compileSnapshotFromInputs({
+        version: 1,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          baseRoutingPolicy("API", testApi.id),
+          {
+            id: "pol_rl_no_auth",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 6,
+            policyType: "TRAFFIC_OPTIMIZATION",
+            configJson: {
+              rate_limits: [{ key_by: "APPLICATION", limit: 60, window_secs: 60 }],
+            },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        aliases: [{ env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" }],
+        applications: [],
+      })
+    ).toThrowError(PolicyCompileError);
+
+    // Monitor SLA without Identify & Authorize
+    expect(() =>
+      compileSnapshotFromInputs({
+        version: 1,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          baseRoutingPolicy("API", testApi.id),
+          {
+            id: "pol_sla_no_auth",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 6,
+            policyType: "MONITOR_SLA",
+            configJson: { sla_ms: 250 },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        aliases: [{ env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" }],
+        applications: [],
+      })
+    ).toThrowError(PolicyCompileError);
+  });
+
+  describe("Database persistence and Redis Pub/Sub publish", () => {
+    const suffix = Date.now().toString(36);
+    const apiId = `api_pub_${suffix}`;
+    const routeId = `rt_pub_${suffix}`;
+    const policyId = `pol_pub_${suffix}`;
+    const aliasId = `al_pub_${suffix}`;
+    let publishedVersion = 0;
+
+    beforeAll(async () => {
+      await ensureDatabaseSchema();
+      const db = getDb();
+      await db.insert(apis).values({
+        id: apiId,
+        name: "Publish Test API",
+        slug: `pub-test-${suffix}`,
+        version: "v1",
+        protocol: "REST",
+        basePath: `/v1/pub-${suffix}`,
+        status: "ACTIVE",
+        tags: [],
+      });
+      await db.insert(routes).values({
+        id: routeId,
+        apiId,
+        method: "GET",
+        pathPattern: `/v1/pub-${suffix}/items`,
+        mockEnabled: false,
+      });
+      await db.insert(aliases).values({
+        id: aliasId,
+        env: "DEV",
+        name: `PUB_UPSTREAM_${suffix.toUpperCase()}`,
+        valueEncrypted: encryptAliasValue("http://127.0.0.1:9000"),
+        isSecret: false,
+      });
+      await db.insert(policies).values({
+        id: policyId,
+        scopeType: "API",
+        scopeId: apiId,
+        stage: 5,
+        policyType: "ROUTING",
+        configJson: {
+          strategy: "STRAIGHT_THROUGH",
+          connect_timeout_ms: 1500,
+          read_timeout_ms: 4000,
+          upstreams: [{ url: `\${alias.PUB_UPSTREAM_${suffix.toUpperCase()}}`, weight: 1 }],
+        },
+        enabled: true,
+        priority: 0,
+      });
+    });
+
+    afterAll(async () => {
+      const db = getDb();
+      await db.delete(policies).where(eq(policies.id, policyId));
+      await db.delete(aliases).where(eq(aliases.id, aliasId));
+      await db.delete(apis).where(eq(apis.id, apiId));
+      if (publishedVersion > 0) {
+        await db
+          .delete(configSnapshots)
+          .where(eq(configSnapshots.version, publishedVersion));
+      }
+    });
+
+    it("stores compiled snapshot in PostgreSQL and publishes version to Redis Pub/Sub", async () => {
+      const sub = new Redis(process.env.REDIS_URL ?? "redis://127.0.0.1:6379");
+      const receivedVersions: number[] = [];
+
+      await new Promise<void>((resolve, reject) => {
+        sub.subscribe(CONFIG_UPDATED_CHANNEL, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+
+      const messagePromise = new Promise<void>((resolve) => {
+        sub.on("message", (_channel, payload) => {
+          const parsed = JSON.parse(payload) as { version?: number };
+          if (typeof parsed.version === "number") {
+            receivedVersions.push(parsed.version);
+            resolve();
+          }
+        });
+      });
+
+      const { snapshot } = await publishSnapshotFromDatabase({
+        env: "DEV",
+        publishedBy: "test-admin",
+      });
+      publishedVersion = snapshot.version;
+
+      await Promise.race([
+        messagePromise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Timed out waiting for Redis Pub/Sub event")), 3000)
+        ),
+      ]);
+
+      sub.disconnect();
+
+      expect(receivedVersions).toContain(snapshot.version);
+      expect(
+        snapshot.routes.some(
+          (r) =>
+            r.route_id === routeId &&
+            r.effective_policy.routing.upstreams[0].url === "http://127.0.0.1:9000"
+        )
+      ).toBe(true);
+
+      // Verify Data Plane internal endpoint serves the published snapshot
+      const internalResp = await getInternalSnapshot(
+        new Request(`http://localhost/internal/config/snapshot?version=${snapshot.version}`)
+      );
+      expect(internalResp.status).toBe(200);
+      const served = (await internalResp.json()) as { version: number; checksum: string };
+      expect(served.version).toBe(snapshot.version);
+      expect(served.checksum).toBe(snapshot.checksum);
+    });
+  });
+});

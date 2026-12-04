@@ -1,0 +1,608 @@
+import crypto from "node:crypto";
+import { desc } from "drizzle-orm";
+import type { ConfigSnapshot, HttpMethod, RouteSpec } from "./types";
+import {
+  aliases,
+  apis,
+  applications,
+  configSnapshots,
+  ensureDatabaseSchema,
+  getDb,
+  policies,
+  routes,
+} from "@/db";
+import { decryptAliasValue } from "@/lib/crypto";
+import { recordAuditLog } from "@/lib/api-helpers";
+import { publishConfigUpdated } from "@/lib/redis";
+
+export type AliasEnv = "DEV" | "STAGING" | "PROD";
+
+export interface CompilerApiInput {
+  id: string;
+  basePath: string;
+  status: string;
+}
+
+export interface CompilerRouteInput {
+  id: string;
+  apiId: string;
+  method: string;
+  pathPattern: string;
+  mockEnabled: boolean;
+  mockResponseJson: {
+    status_code?: number;
+    headers?: Record<string, string>;
+    body?: unknown;
+  } | null;
+}
+
+export interface CompilerPolicyInput {
+  id: string;
+  scopeType: "GLOBAL" | "API" | "RESOURCE" | "METHOD";
+  scopeId: string | null;
+  stage: number;
+  policyType: string;
+  configJson: Record<string, unknown>;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface CompilerAliasInput {
+  env: string;
+  name: string;
+  value: string;
+}
+
+export interface CompilerApplicationInput {
+  id: string;
+  apiKeyHash: string | null;
+  status: string;
+  planRateLimitRpm?: number;
+  planMonthlyQuota?: number;
+}
+
+export class PolicyCompileError extends Error {
+  public readonly errors: string[];
+
+  constructor(errors: string[]) {
+    super(errors.join("; "));
+    this.name = "PolicyCompileError";
+    this.errors = errors;
+  }
+}
+
+const SCOPE_RANK: Record<CompilerPolicyInput["scopeType"], number> = {
+  API: 1,
+  RESOURCE: 2,
+  METHOD: 3,
+  GLOBAL: 4,
+};
+
+function isPolicyMatchingRoute(
+  policy: CompilerPolicyInput,
+  route: CompilerRouteInput
+): boolean {
+  if (!policy.enabled) return false;
+  switch (policy.scopeType) {
+    case "GLOBAL":
+      return policy.scopeId === null || policy.scopeId === "";
+    case "API":
+      return policy.scopeId === route.apiId;
+    case "RESOURCE":
+      return (
+        policy.scopeId === `${route.apiId}:${route.pathPattern}` ||
+        policy.scopeId === route.pathPattern
+      );
+    case "METHOD":
+      return (
+        policy.scopeId === route.id ||
+        policy.scopeId === `${route.method.toUpperCase()}:${route.pathPattern}`
+      );
+  }
+}
+
+function sortPoliciesLowToHigh(list: CompilerPolicyInput[]): CompilerPolicyInput[] {
+  return [...list].sort((a, b) => {
+    const scopeDiff = SCOPE_RANK[a.scopeType] - SCOPE_RANK[b.scopeType];
+    if (scopeDiff !== 0) return scopeDiff;
+    return a.priority - b.priority;
+  });
+}
+
+function substituteAliasesInValue(
+  value: unknown,
+  aliasMap: Map<string, string>,
+  env: string,
+  errors: string[]
+): unknown {
+  if (typeof value === "string") {
+    return value.replace(/\$\{alias\.([A-Za-z0-9_]+)\}/g, (_match, name: string) => {
+      const resolved = aliasMap.get(name);
+      if (resolved === undefined) {
+        errors.push(`Missing alias '${name}' for environment '${env}'`);
+        return "";
+      }
+      return resolved;
+    });
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => substituteAliasesInValue(item, aliasMap, env, errors));
+  }
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      result[k] = substituteAliasesInValue(v, aliasMap, env, errors);
+    }
+    return result;
+  }
+  return value;
+}
+
+function canonicalizeJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJson);
+  }
+  if (value !== null && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(obj).sort()) {
+      const val = obj[key];
+      if (val !== undefined) {
+        sorted[key] = canonicalizeJson(val);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function computeSnapshotChecksum(snapshot: ConfigSnapshot): string {
+  const withEmptyChecksum: Record<string, unknown> = {
+    ...(snapshot as unknown as Record<string, unknown>),
+    checksum: "",
+  };
+  const canonical = canonicalizeJson(withEmptyChecksum);
+  const bytes = Buffer.from(JSON.stringify(canonical), "utf8");
+  const hex = crypto.createHash("sha256").update(bytes).digest("hex");
+  return `sha256:${hex}`;
+}
+
+export function compileSnapshotFromInputs(params: {
+  version: number;
+  env: AliasEnv;
+  apis: CompilerApiInput[];
+  routes: CompilerRouteInput[];
+  policies: CompilerPolicyInput[];
+  aliases: CompilerAliasInput[];
+  applications: CompilerApplicationInput[];
+}): ConfigSnapshot {
+  const errors: string[] = [];
+  const activeApiIds = new Set(
+    params.apis.filter((a) => a.status !== "DEPRECATED").map((a) => a.id)
+  );
+
+  const aliasMap = new Map<string, string>();
+  for (const alias of params.aliases) {
+    if (alias.env === params.env) {
+      aliasMap.set(alias.name, alias.value);
+    }
+  }
+
+  // Stage 1: Global Threat Protection from enabled GLOBAL stage=1 policies
+  const globalThreatPolicies = sortPoliciesLowToHigh(
+    params.policies.filter(
+      (p) =>
+        p.enabled &&
+        p.scopeType === "GLOBAL" &&
+        (p.stage === 1 || p.policyType === "THREAT_PROTECTION")
+    )
+  );
+
+  let threatProtection: ConfigSnapshot["global_threat_protection"] = {
+    trust_x_forwarded_for: false,
+    max_body_bytes: 1048576,
+    max_json_depth: 16,
+    global_rps_limit: 5000,
+    ip_denylist: [],
+  };
+
+  for (const tp of globalThreatPolicies) {
+    const cfg = tp.configJson;
+    if (typeof cfg.trust_x_forwarded_for === "boolean") {
+      threatProtection.trust_x_forwarded_for = cfg.trust_x_forwarded_for;
+    }
+    if (typeof cfg.max_body_bytes === "number") {
+      threatProtection.max_body_bytes = cfg.max_body_bytes;
+    }
+    if (typeof cfg.max_json_depth === "number") {
+      threatProtection.max_json_depth = cfg.max_json_depth;
+    }
+    if (typeof cfg.global_rps_limit === "number") {
+      threatProtection.global_rps_limit = cfg.global_rps_limit;
+    }
+    if (Array.isArray(cfg.ip_denylist)) {
+      threatProtection.ip_denylist = cfg.ip_denylist.filter(
+        (v): v is string => typeof v === "string"
+      );
+    }
+  }
+
+  threatProtection = substituteAliasesInValue(
+    threatProtection,
+    aliasMap,
+    params.env,
+    errors
+  ) as ConfigSnapshot["global_threat_protection"];
+
+  // Compile each active route
+  const compiledRoutes: RouteSpec[] = [];
+  for (const route of params.routes) {
+    if (!activeApiIds.has(route.apiId)) continue;
+
+    const matching = sortPoliciesLowToHigh(
+      params.policies.filter((p) => isPolicyMatchingRoute(p, route))
+    );
+
+    const routingPolicies = matching.filter(
+      (p) => p.stage === 5 || p.policyType === "ROUTING"
+    );
+    if (routingPolicies.length > 1) {
+      errors.push(
+        `Route '${route.id}' (${route.method} ${route.pathPattern}) has ${routingPolicies.length} active Routing policies; at most 1 is allowed`
+      );
+    }
+
+    const authPolicies = matching.filter(
+      (p) => p.stage === 3 || p.policyType === "IDENTIFY_AND_AUTHORIZE"
+    );
+    const hasAuth = authPolicies.length > 0;
+
+    const trafficPolicies = matching.filter(
+      (p) => p.stage === 6 || p.policyType.startsWith("TRAFFIC") || p.policyType === "MONITOR_SLA"
+    );
+
+    const requiresAuth = trafficPolicies.some((p) => {
+      if (p.policyType === "TRAFFIC_OPTIMIZATION" || p.policyType === "MONITOR_SLA") {
+        return true;
+      }
+      const cfg = p.configJson;
+      return Array.isArray(cfg.rate_limits) && cfg.rate_limits.length > 0;
+    });
+
+    if (requiresAuth && !hasAuth) {
+      errors.push(
+        `Route '${route.id}' enables Traffic Optimization or Monitor SLA without an active Identify & Authorize policy`
+      );
+    }
+
+    // Stage 2: Transport (GLOBAL > METHOD > RESOURCE > API)
+    const transportPolicies = matching.filter(
+      (p) => p.stage === 2 || p.policyType === "TRANSPORT"
+    );
+    const transport: RouteSpec["effective_policy"]["transport"] = {
+      require_https: false,
+    };
+    for (const tp of transportPolicies) {
+      if (typeof tp.configJson.require_https === "boolean") {
+        transport.require_https = tp.configJson.require_https;
+      }
+    }
+
+    // Stage 3: Identify & Authorize (highest precedence wins)
+    let identifyAndAuthorize: RouteSpec["effective_policy"]["identify_and_authorize"];
+    if (authPolicies.length > 0) {
+      const winner = authPolicies[authPolicies.length - 1].configJson;
+      identifyAndAuthorize = {
+        methods: Array.isArray(winner.methods)
+          ? (winner.methods as NonNullable<
+              RouteSpec["effective_policy"]["identify_and_authorize"]
+            >["methods"])
+          : ["API_KEY"],
+        lookup_mode:
+          (winner.lookup_mode as NonNullable<
+            RouteSpec["effective_policy"]["identify_and_authorize"]
+          >["lookup_mode"]) ?? "REGISTERED_APPS",
+        api_key_header:
+          typeof winner.api_key_header === "string"
+            ? winner.api_key_header
+            : undefined,
+        jwks_uri:
+          typeof winner.jwks_uri === "string" ? winner.jwks_uri : undefined,
+        jwt_issuer:
+          typeof winner.jwt_issuer === "string" ? winner.jwt_issuer : undefined,
+        jwt_audience:
+          typeof winner.jwt_audience === "string" ? winner.jwt_audience : undefined,
+        allowed_app_ids: Array.isArray(winner.allowed_app_ids)
+          ? winner.allowed_app_ids.filter((id): id is string => typeof id === "string")
+          : [],
+      };
+    }
+
+    // Stage 4: Request Processing (merge set_headers and strip_headers with GLOBAL > METHOD > RESOURCE > API)
+    const reqProcPolicies = matching.filter(
+      (p) => p.stage === 4 || p.policyType === "REQUEST_PROCESSING"
+    );
+    let requestProcessing: RouteSpec["effective_policy"]["request_processing"];
+    if (reqProcPolicies.length > 0) {
+      const mergedSetHeaders: Record<string, string> = {};
+      const mergedStripHeaders = new Set<string>();
+      for (const rp of reqProcPolicies) {
+        if (
+          rp.configJson.set_headers !== null &&
+          typeof rp.configJson.set_headers === "object"
+        ) {
+          for (const [k, v] of Object.entries(
+            rp.configJson.set_headers as Record<string, unknown>
+          )) {
+            if (typeof v === "string") mergedSetHeaders[k] = v;
+          }
+        }
+        if (Array.isArray(rp.configJson.strip_headers)) {
+          for (const h of rp.configJson.strip_headers) {
+            if (typeof h === "string") mergedStripHeaders.add(h);
+          }
+        }
+      }
+      requestProcessing = {
+        set_headers:
+          Object.keys(mergedSetHeaders).length > 0 ? mergedSetHeaders : undefined,
+        strip_headers:
+          mergedStripHeaders.size > 0
+            ? Array.from(mergedStripHeaders)
+            : undefined,
+      };
+    }
+
+    // Stage 5: Routing (single active policy or safe straight-through fallback if mock enabled)
+    let routing: RouteSpec["effective_policy"]["routing"] = {
+      strategy: "STRAIGHT_THROUGH",
+      connect_timeout_ms: 2000,
+      read_timeout_ms: 5000,
+      upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }],
+    };
+    if (routingPolicies.length === 1) {
+      const rc = routingPolicies[0].configJson;
+      const upstreams = Array.isArray(rc.upstreams)
+        ? rc.upstreams
+            .filter(
+              (u): u is { url: string; weight?: number } =>
+                typeof u === "object" && u !== null && typeof (u as { url?: unknown }).url === "string"
+            )
+            .map((u) => ({
+              url: u.url,
+              weight: typeof u.weight === "number" && u.weight >= 1 ? u.weight : 1,
+            }))
+        : [];
+      routing = {
+        strategy:
+          (rc.strategy as RouteSpec["effective_policy"]["routing"]["strategy"]) ??
+          "STRAIGHT_THROUGH",
+        algorithm: rc.algorithm as RouteSpec["effective_policy"]["routing"]["algorithm"],
+        connect_timeout_ms:
+          typeof rc.connect_timeout_ms === "number" ? rc.connect_timeout_ms : 2000,
+        read_timeout_ms:
+          typeof rc.read_timeout_ms === "number" ? rc.read_timeout_ms : 5000,
+        strip_prefix:
+          typeof rc.strip_prefix === "string" ? rc.strip_prefix : undefined,
+        upstreams:
+          upstreams.length > 0
+            ? upstreams
+            : [{ url: "http://127.0.0.1:9000", weight: 1 }],
+      };
+    } else if (routingPolicies.length === 0 && !route.mockEnabled) {
+      errors.push(
+        `Route '${route.id}' (${route.method} ${route.pathPattern}) requires a Stage 5 Routing policy (or enable mock)`
+      );
+    }
+
+    // Stage 6: Traffic Monitoring (highest precedence overrides per sub-feature)
+    let trafficMonitoring: RouteSpec["effective_policy"]["traffic_monitoring"];
+    if (trafficPolicies.length > 0) {
+      const tm: NonNullable<RouteSpec["effective_policy"]["traffic_monitoring"]> = {};
+      for (const tp of trafficPolicies) {
+        const cfg = tp.configJson;
+        if (Array.isArray(cfg.rate_limits)) {
+          tm.rate_limits = cfg.rate_limits as NonNullable<typeof tm.rate_limits>;
+        }
+        if (cfg.cache !== undefined && cfg.cache !== null && typeof cfg.cache === "object") {
+          tm.cache = cfg.cache as NonNullable<typeof tm.cache>;
+        }
+        if (
+          cfg.log_invocation !== undefined &&
+          cfg.log_invocation !== null &&
+          typeof cfg.log_invocation === "object"
+        ) {
+          tm.log_invocation = cfg.log_invocation as NonNullable<typeof tm.log_invocation>;
+        }
+      }
+      trafficMonitoring = tm;
+    }
+
+    // Stage 7: Response Processing
+    const respProcPolicies = matching.filter(
+      (p) => p.stage === 7 || p.policyType === "RESPONSE_PROCESSING"
+    );
+    let responseProcessing: RouteSpec["effective_policy"]["response_processing"];
+    if (respProcPolicies.length > 0) {
+      const rpOut: NonNullable<RouteSpec["effective_policy"]["response_processing"]> = {};
+      const stripSet = new Set<string>(["Server", "X-Powered-By"]);
+      for (const rp of respProcPolicies) {
+        if (
+          rp.configJson.cors !== undefined &&
+          rp.configJson.cors !== null &&
+          typeof rp.configJson.cors === "object"
+        ) {
+          rpOut.cors = rp.configJson.cors as NonNullable<typeof rpOut.cors>;
+        }
+        if (Array.isArray(rp.configJson.strip_headers)) {
+          for (const h of rp.configJson.strip_headers) {
+            if (typeof h === "string") stripSet.add(h);
+          }
+        }
+      }
+      rpOut.strip_headers = Array.from(stripSet);
+      responseProcessing = rpOut;
+    } else {
+      responseProcessing = {
+        strip_headers: ["Server", "X-Powered-By"],
+      };
+    }
+
+    // Stage 8: Error Handling
+    const errorPolicies = matching.filter(
+      (p) => p.stage === 8 || p.policyType === "ERROR_HANDLING"
+    );
+    let hideUpstreamDetails = true;
+    for (const ep of errorPolicies) {
+      if (typeof ep.configJson.hide_upstream_details === "boolean") {
+        hideUpstreamDetails = ep.configJson.hide_upstream_details;
+      }
+    }
+
+    const effectivePolicy = substituteAliasesInValue(
+      {
+        transport,
+        ...(identifyAndAuthorize
+          ? { identify_and_authorize: identifyAndAuthorize }
+          : {}),
+        ...(requestProcessing ? { request_processing: requestProcessing } : {}),
+        routing,
+        ...(trafficMonitoring ? { traffic_monitoring: trafficMonitoring } : {}),
+        response_processing: responseProcessing,
+        error_handling: {
+          format: "RFC7807" as const,
+          hide_upstream_details: hideUpstreamDetails,
+        },
+      },
+      aliasMap,
+      params.env,
+      errors
+    ) as RouteSpec["effective_policy"];
+
+    compiledRoutes.push({
+      route_id: route.id,
+      api_id: route.apiId,
+      method: route.method.toUpperCase() as HttpMethod,
+      path_pattern: route.pathPattern,
+      mock: route.mockEnabled
+        ? {
+            enabled: true,
+            status_code: route.mockResponseJson?.status_code ?? 200,
+            headers: route.mockResponseJson?.headers,
+            body: route.mockResponseJson?.body,
+          }
+        : { enabled: false },
+      effective_policy: effectivePolicy,
+    });
+  }
+
+  if (errors.length > 0) {
+    throw new PolicyCompileError(errors);
+  }
+
+  const compiledApps: ConfigSnapshot["applications"] = {};
+  for (const app of params.applications) {
+    if (app.status !== "ACTIVE") continue;
+    compiledApps[app.id] = {
+      api_key_hashes: app.apiKeyHash ? [app.apiKeyHash] : [],
+      ...(app.planRateLimitRpm !== undefined
+        ? { plan_rate_limit_rpm: app.planRateLimitRpm }
+        : {}),
+      ...(app.planMonthlyQuota !== undefined
+        ? { plan_monthly_quota: app.planMonthlyQuota }
+        : {}),
+    };
+  }
+
+  const snapshot: ConfigSnapshot = {
+    version: params.version,
+    checksum: `sha256:${"0".repeat(64)}`,
+    generated_at: new Date().toISOString(),
+    global_threat_protection: threatProtection,
+    routes: compiledRoutes,
+    applications: compiledApps,
+  };
+  snapshot.checksum = computeSnapshotChecksum(snapshot);
+  return snapshot;
+}
+
+export async function compileFromDatabase(params: {
+  env: AliasEnv;
+  version?: number;
+}): Promise<ConfigSnapshot> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const [apiRows, routeRows, policyRows, aliasRows, appRows, latestSnap] =
+    await Promise.all([
+      db.select().from(apis),
+      db.select().from(routes),
+      db.select().from(policies),
+      db.select().from(aliases),
+      db.select().from(applications),
+      db
+        .select({ version: configSnapshots.version })
+        .from(configSnapshots)
+        .orderBy(desc(configSnapshots.version))
+        .limit(1),
+    ]);
+
+  const nextVersion = params.version ?? (latestSnap[0]?.version ?? 0) + 1;
+
+  return compileSnapshotFromInputs({
+    version: nextVersion,
+    env: params.env,
+    apis: apiRows,
+    routes: routeRows,
+    policies: policyRows.map((p) => ({
+      ...p,
+      scopeType: p.scopeType as CompilerPolicyInput["scopeType"],
+    })),
+    aliases: aliasRows.map((a) => ({
+      env: a.env,
+      name: a.name,
+      value: decryptAliasValue(a.valueEncrypted),
+    })),
+    applications: appRows,
+  });
+}
+
+export async function publishSnapshotFromDatabase(params: {
+  env: AliasEnv;
+  publishedBy: string;
+  actor?: string;
+  teamId?: string | null;
+  skipRedisPublish?: boolean;
+}): Promise<{ snapshot: ConfigSnapshot; subscribersNotified: number }> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const snapshot = await compileFromDatabase({ env: params.env });
+
+  await db.insert(configSnapshots).values({
+    version: snapshot.version,
+    checksumSha256: snapshot.checksum,
+    payloadJson: snapshot,
+    publishedBy: params.publishedBy,
+  });
+
+  let subscribersNotified = 0;
+  if (!params.skipRedisPublish) {
+    subscribersNotified = await publishConfigUpdated(snapshot.version);
+  }
+
+  await recordAuditLog({
+    actor: params.actor ?? params.publishedBy,
+    teamId: params.teamId ?? null,
+    action: "PUBLISH_CONFIG_SNAPSHOT",
+    resourceType: "config_snapshot",
+    resourceId: String(snapshot.version),
+    details: {
+      env: params.env,
+      checksum: snapshot.checksum,
+      routeCount: snapshot.routes.length,
+    },
+  });
+
+  return { snapshot, subscribersNotified };
+}

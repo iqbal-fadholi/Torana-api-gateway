@@ -219,9 +219,9 @@
         "Substitusi ${alias.*} sesuai environment, simpan ke config_snapshots, dan publish ke Redis Pub/Sub"
       ],
       "verification_command": "pnpm --dir control-plane test compiler",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:55:00+07:00",
+      "notes": "Implemented 4-level precedence policy compiler, conflict validator, alias resolver, canonical SHA-256 checksum, snapshot persistence, Redis Pub/Sub publisher, and /api/v1/compiler/preview + /api/v1/snapshots/publish endpoints."
     },
     {
       "id": "M5-03",
