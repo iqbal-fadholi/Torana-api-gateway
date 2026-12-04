@@ -117,11 +117,10 @@ struct ConfigUpdateEvent {
     version: Option<u64>,
 }
 
-/// Computes the deterministic SHA-256 checksum (`sha256:<64 hex>`) of a
-/// [`ConfigSnapshot`] by canonicalizing its JSON with `"checksum": ""` and
+/// Computes the deterministic SHA-256 checksum (`sha256:<64 hex>`) from a
+/// pre-parsed JSON [`Value`] by canonicalizing it with `"checksum": ""` and
 /// recursively sorted object keys.
-pub fn compute_snapshot_checksum(snapshot: &ConfigSnapshot) -> Result<String, SyncError> {
-    let mut value = serde_json::to_value(snapshot)?;
+fn compute_value_checksum(mut value: Value) -> Result<String, SyncError> {
     if let Value::Object(ref mut map) = value {
         map.insert("checksum".to_string(), Value::String(String::new()));
     }
@@ -137,6 +136,14 @@ pub fn compute_snapshot_checksum(snapshot: &ConfigSnapshot) -> Result<String, Sy
     Ok(hex_out)
 }
 
+/// Computes the deterministic SHA-256 checksum (`sha256:<64 hex>`) of a
+/// [`ConfigSnapshot`] by canonicalizing its JSON with `"checksum": ""` and
+/// recursively sorted object keys.
+pub fn compute_snapshot_checksum(snapshot: &ConfigSnapshot) -> Result<String, SyncError> {
+    let value = serde_json::to_value(snapshot)?;
+    compute_value_checksum(value)
+}
+
 /// Verifies `snapshot.checksum` against [`compute_snapshot_checksum`] using
 /// constant-time byte comparison.
 pub fn verify_snapshot_checksum(snapshot: &ConfigSnapshot) -> Result<(), SyncError> {
@@ -150,6 +157,24 @@ pub fn verify_snapshot_checksum(snapshot: &ConfigSnapshot) -> Result<(), SyncErr
         return Err(SyncError::ChecksumMismatch {
             expected,
             actual: snapshot.checksum.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Verifies `actual_checksum` against the canonical SHA-256 of the raw JSON wire
+/// payload so optional omitted fields match Control Plane's digest calculation.
+pub fn verify_raw_snapshot_checksum(
+    raw_json: &str,
+    actual_checksum: &str,
+) -> Result<(), SyncError> {
+    let value: Value = serde_json::from_str(raw_json)?;
+    let expected = compute_value_checksum(value)?;
+    let matches: bool = actual_checksum.as_bytes().ct_eq(expected.as_bytes()).into();
+    if !matches {
+        return Err(SyncError::ChecksumMismatch {
+            expected,
+            actual: actual_checksum.to_string(),
         });
     }
     Ok(())
@@ -179,7 +204,7 @@ fn canonicalize_json(value: Value) -> Value {
 /// On any failure, the previous runtime state in `shared` remains intact.
 pub fn apply_snapshot_json(shared: &SharedGatewayState, raw_json: &str) -> Result<u64, SyncError> {
     let snapshot = ConfigSnapshot::from_json_str(raw_json)?;
-    verify_snapshot_checksum(&snapshot)?;
+    verify_raw_snapshot_checksum(raw_json, &snapshot.checksum)?;
 
     let current = shared.load();
     if snapshot.version == current.version() && snapshot.checksum == current.snapshot.checksum {

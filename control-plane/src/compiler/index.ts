@@ -372,7 +372,9 @@ export function compileSnapshotFromInputs(params: {
               url: u.url,
               weight: typeof u.weight === "number" && u.weight >= 1 ? u.weight : 1,
             }))
-        : [];
+        : typeof rc.upstream_url === "string" && rc.upstream_url.trim().length > 0
+          ? [{ url: rc.upstream_url.trim(), weight: 1 }]
+          : [];
       routing = {
         strategy:
           (rc.strategy as RouteSpec["effective_policy"]["routing"]["strategy"]) ??
@@ -381,7 +383,11 @@ export function compileSnapshotFromInputs(params: {
         connect_timeout_ms:
           typeof rc.connect_timeout_ms === "number" ? rc.connect_timeout_ms : 2000,
         read_timeout_ms:
-          typeof rc.read_timeout_ms === "number" ? rc.read_timeout_ms : 5000,
+          typeof rc.read_timeout_ms === "number"
+            ? rc.read_timeout_ms
+            : typeof rc.timeout_ms === "number"
+              ? rc.timeout_ms
+              : 5000,
         strip_prefix:
           typeof rc.strip_prefix === "string" ? rc.strip_prefix : undefined,
         upstreams:

@@ -153,3 +153,17 @@ export const publishSnapshotSchema = z.object({
   env: aliasEnvSchema.default("DEV"),
   publishedBy: z.string().min(1).default("admin"),
 });
+
+export const openApiImportSchema = z.object({
+  spec: z.union([z.record(z.unknown()), z.string().min(1)]),
+  slug: z
+    .string()
+    .min(1)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  basePath: z.string().min(1).startsWith("/").optional(),
+  status: apiStatusSchema.default("ACTIVE"),
+  upstreamUrl: z.string().min(1).optional(),
+  createRoutingPolicy: z.boolean().default(true),
+});
