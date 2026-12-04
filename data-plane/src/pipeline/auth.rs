@@ -1,4 +1,5 @@
 use crate::config::{ApplicationConfig, AuthMethod, IdentifyAndAuthorizePolicy, LookupMode};
+use crate::pipeline::error_handler::ProblemSpec;
 use arc_swap::ArcSwap;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
@@ -36,34 +37,28 @@ pub enum AuthError {
 }
 
 impl AuthError {
-    /// Returns `(http_status, problem_type, title, detail)` formatted for
-    /// RFC 7807 error responses without leaking internal details.
-    pub fn problem_details(&self) -> (u16, &'static str, &'static str, &'static str) {
+    /// Maps this Stage 3 error to a sanitized Stage 8 [`ProblemSpec`].
+    pub fn problem_spec(&self) -> ProblemSpec {
         match self {
-            Self::MissingCredentials => (
-                401,
-                "https://custom-api-gateway.internal/errors/unauthorized",
-                "Unauthorized",
-                "Authentication credentials are required for this route",
-            ),
-            Self::InvalidCredentials => (
-                401,
-                "https://custom-api-gateway.internal/errors/invalid-credentials",
-                "Unauthorized",
-                "Provided authentication credentials are invalid or expired",
-            ),
-            Self::ForbiddenApp => (
-                403,
-                "https://custom-api-gateway.internal/errors/forbidden-application",
-                "Forbidden",
-                "Application is not authorized to access this API route",
-            ),
-            Self::JwksUnavailable => (
-                502,
-                "https://custom-api-gateway.internal/errors/jwks-unavailable",
-                "Bad Gateway",
-                "Unable to retrieve identity provider signing keys",
-            ),
+            Self::MissingCredentials => ProblemSpec::for_status(401),
+            Self::InvalidCredentials => ProblemSpec {
+                status: 401,
+                problem_type: "https://custom-api-gateway.internal/errors/invalid-credentials",
+                title: "Unauthorized",
+                detail: "Provided authentication credentials are invalid or expired",
+            },
+            Self::ForbiddenApp => ProblemSpec {
+                status: 403,
+                problem_type: "https://custom-api-gateway.internal/errors/forbidden-application",
+                title: "Forbidden",
+                detail: "Application is not authorized to access this API route",
+            },
+            Self::JwksUnavailable => ProblemSpec {
+                status: 502,
+                problem_type: "https://custom-api-gateway.internal/errors/jwks-unavailable",
+                title: "Bad Gateway",
+                detail: "Unable to retrieve identity provider signing keys",
+            },
         }
     }
 }

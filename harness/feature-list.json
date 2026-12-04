@@ -142,9 +142,9 @@
         "Tidak ada stack trace atau detail upstream internal yang bocor ke klien"
       ],
       "verification_command": "./harness/verify.sh M3",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:39:00+07:00",
+      "notes": "Implemented Stage 8 Error Handling in pipeline/error_handler.rs (RFC 7807 ProblemDetails mapper for 401/403/404/413/429/502/504 with X-Request-ID, stripping Server/X-Powered-By headers, and masking upstream 5xx stack traces/internal IPs). Verified with 24 passing tests via ./harness/verify.sh M3."
     },
     {
       "id": "M4-01",

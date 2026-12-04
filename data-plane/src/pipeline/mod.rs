@@ -1,10 +1,14 @@
 pub mod auth;
+pub mod error_handler;
 pub mod routing;
 pub mod threat_guard;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{RouteSpec, UpstreamTarget};
 use crate::pipeline::auth::{authenticate_request, AuthIdentity, JwksCache};
+use crate::pipeline::error_handler::{
+    handle_fail_to_proxy, sanitize_response_headers, write_problem_response, ProblemSpec,
+};
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
@@ -15,12 +19,10 @@ use http::Uri;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
-use pingora::{Error, ErrorSource, ErrorType, Result};
-use serde::Serialize;
+use pingora::{Error, ErrorType, Result};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use tracing::warn;
 use uuid::Uuid;
 
 /// Per-request context pinned to the active `GatewayRuntimeState` snapshot at
@@ -53,50 +55,6 @@ impl GatewayProxy {
             jwks_cache: Arc::new(JwksCache::default()),
         }
     }
-}
-
-#[derive(Serialize)]
-struct ProblemDetails<'a> {
-    #[serde(rename = "type")]
-    problem_type: &'a str,
-    title: &'a str,
-    status: u16,
-    detail: &'a str,
-    instance: &'a str,
-}
-
-async fn write_problem_response(
-    session: &mut Session,
-    status: u16,
-    problem_type: &str,
-    title: &str,
-    detail: &str,
-    instance: &str,
-    request_id: &str,
-) -> Result<()> {
-    let payload = ProblemDetails {
-        problem_type,
-        title,
-        status,
-        detail,
-        instance,
-    };
-    let body = serde_json::to_vec(&payload).unwrap_or_else(|_| {
-        br#"{"type":"about:blank","title":"Internal Server Error","status":500}"#.to_vec()
-    });
-
-    let mut header = ResponseHeader::build(status, Some(4))?;
-    header.insert_header("Content-Type", "application/problem+json")?;
-    header.insert_header("Content-Length", body.len().to_string())?;
-    header.insert_header("X-Request-ID", request_id)?;
-
-    session
-        .write_response_header(Box::new(header), false)
-        .await?;
-    session
-        .write_response_body(Some(Bytes::from(body)), true)
-        .await?;
-    Ok(())
 }
 
 #[async_trait]
@@ -158,18 +116,9 @@ impl ProxyHttp for GatewayProxy {
                 ctx.client_ip = client_ip;
             }
             Err(violation) => {
-                let (status, problem_type, title, detail) = violation.problem_details();
                 session.set_keepalive(None);
-                write_problem_response(
-                    session,
-                    status,
-                    problem_type,
-                    title,
-                    detail,
-                    &path,
-                    &ctx.request_id,
-                )
-                .await?;
+                write_problem_response(session, violation.problem_spec(), &path, &ctx.request_id)
+                    .await?;
                 return Ok(true);
             }
         }
@@ -181,10 +130,7 @@ impl ProxyHttp for GatewayProxy {
         let Some(matched) = ctx.runtime.match_route_http(&method, &path) else {
             write_problem_response(
                 session,
-                404,
-                "https://custom-api-gateway.internal/errors/not-found",
-                "Not Found",
-                "No matching route found for request method and path",
+                ProblemSpec::for_status(404),
                 &path,
                 &ctx.request_id,
             )
@@ -209,14 +155,10 @@ impl ProxyHttp for GatewayProxy {
                     ctx.auth_identity = Some(identity);
                 }
                 Err(auth_err) => {
-                    let (status, problem_type, title, detail) = auth_err.problem_details();
                     session.set_keepalive(None);
                     write_problem_response(
                         session,
-                        status,
-                        problem_type,
-                        title,
-                        detail,
+                        auth_err.problem_spec(),
                         &path,
                         &ctx.request_id,
                     )
@@ -323,7 +265,22 @@ impl ProxyHttp for GatewayProxy {
         upstream_response: &mut ResponseHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
-        upstream_response.insert_header("X-Request-ID", &ctx.request_id)?;
+        let hide_upstream_details = ctx
+            .matched_route
+            .as_ref()
+            .is_none_or(|r| r.effective_policy.error_handling.hide_upstream_details);
+
+        let status = upstream_response.status.as_u16();
+        if hide_upstream_details && status >= 500 {
+            let mapped = if status == 504 { 504 } else { 502 };
+            return Err(Error::explain(
+                ErrorType::HTTPStatus(mapped),
+                "upstream 5xx response masked by Stage 8 error handling",
+            ));
+        }
+
+        // Always strip internal leakage headers (Server, X-Powered-By) and inject X-Request-ID.
+        sanitize_response_headers(upstream_response, &ctx.request_id, true)?;
         Ok(())
     }
 
@@ -333,77 +290,6 @@ impl ProxyHttp for GatewayProxy {
         e: &Error,
         ctx: &mut Self::CTX,
     ) -> FailToProxy {
-        let (status, problem_type, title, detail) = match e.etype() {
-            ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout => (
-                504,
-                "https://custom-api-gateway.internal/errors/gateway-timeout",
-                "Gateway Timeout",
-                "Upstream did not respond within the configured timeout",
-            ),
-            ErrorType::HTTPStatus(413) => (
-                413,
-                "https://custom-api-gateway.internal/errors/payload-too-large",
-                "Payload Too Large",
-                "Request payload exceeds the maximum allowed body size",
-            ),
-            ErrorType::HTTPStatus(400) => (
-                400,
-                "https://custom-api-gateway.internal/errors/bad-request",
-                "Bad Request",
-                "Request rejected by gateway threat protection policy",
-            ),
-            ErrorType::HTTPStatus(code) => (
-                *code,
-                "https://custom-api-gateway.internal/errors/upstream-status",
-                "Upstream Error",
-                "Upstream returned an error status",
-            ),
-            _ => match e.esource() {
-                ErrorSource::Downstream => match e.etype() {
-                    ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed => {
-                        return FailToProxy {
-                            error_code: 0,
-                            can_reuse_downstream: false,
-                        };
-                    }
-                    _ => (
-                        400,
-                        "https://custom-api-gateway.internal/errors/bad-request",
-                        "Bad Request",
-                        "Malformed downstream request",
-                    ),
-                },
-                ErrorSource::Upstream | ErrorSource::Internal | ErrorSource::Unset => (
-                    502,
-                    "https://custom-api-gateway.internal/errors/bad-gateway",
-                    "Bad Gateway",
-                    "Upstream connection or response failure",
-                ),
-            },
-        };
-
-        let instance = session.req_header().uri.path().to_string();
-        if let Err(write_err) = write_problem_response(
-            session,
-            status,
-            problem_type,
-            title,
-            detail,
-            &instance,
-            &ctx.request_id,
-        )
-        .await
-        {
-            warn!(
-                request_id = %ctx.request_id,
-                error = %write_err,
-                "failed to write RFC 7807 error response to downstream"
-            );
-        }
-
-        FailToProxy {
-            error_code: status,
-            can_reuse_downstream: false,
-        }
+        handle_fail_to_proxy(session, e, &ctx.request_id).await
     }
 }

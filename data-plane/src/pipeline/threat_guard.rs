@@ -1,4 +1,5 @@
 use crate::config::GlobalThreatProtection;
+use crate::pipeline::error_handler::ProblemSpec;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Reason a request was rejected by Stage 1 Threat Protection.
@@ -11,34 +12,28 @@ pub enum ThreatViolation {
 }
 
 impl ThreatViolation {
-    /// Returns `(http_status, problem_type, title, detail)` sanitized for
-    /// RFC 7807 client responses.
-    pub fn problem_details(&self) -> (u16, &'static str, &'static str, &'static str) {
+    /// Maps this Stage 1 violation to a sanitized Stage 8 [`ProblemSpec`].
+    pub fn problem_spec(&self) -> ProblemSpec {
         match self {
-            Self::DeniedIp { .. } => (
-                403,
-                "https://custom-api-gateway.internal/errors/ip-denied",
-                "Forbidden",
-                "Client IP address is denied by gateway threat protection policy",
-            ),
-            Self::InvalidContentLength => (
-                400,
-                "https://custom-api-gateway.internal/errors/invalid-content-length",
-                "Bad Request",
-                "Invalid Content-Length header",
-            ),
-            Self::PayloadTooLarge { .. } => (
-                413,
-                "https://custom-api-gateway.internal/errors/payload-too-large",
-                "Payload Too Large",
-                "Request payload exceeds the maximum allowed body size",
-            ),
-            Self::JsonDepthExceeded { .. } => (
-                400,
-                "https://custom-api-gateway.internal/errors/json-depth-exceeded",
-                "Bad Request",
-                "JSON payload exceeds the maximum allowed nesting depth",
-            ),
+            Self::DeniedIp { .. } => ProblemSpec {
+                status: 403,
+                problem_type: "https://custom-api-gateway.internal/errors/ip-denied",
+                title: "Forbidden",
+                detail: "Client IP address is denied by gateway threat protection policy",
+            },
+            Self::InvalidContentLength => ProblemSpec {
+                status: 400,
+                problem_type: "https://custom-api-gateway.internal/errors/invalid-content-length",
+                title: "Bad Request",
+                detail: "Invalid Content-Length header",
+            },
+            Self::PayloadTooLarge { .. } => ProblemSpec::for_status(413),
+            Self::JsonDepthExceeded { .. } => ProblemSpec {
+                status: 400,
+                problem_type: "https://custom-api-gateway.internal/errors/json-depth-exceeded",
+                title: "Bad Request",
+                detail: "JSON payload exceeds the maximum allowed nesting depth",
+            },
         }
     }
 }
