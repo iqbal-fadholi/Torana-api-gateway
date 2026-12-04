@@ -163,7 +163,7 @@ describe("M5-01 PostgreSQL Schema & /api/v1/* CRUD with Zod validation", () => {
     const apiCreated = ((await apiRes.json()) as { data: { id: string; slug: string } }).data;
     createdIds.apiId = apiCreated.id;
 
-    const apisList = await getApis();
+    const apisList = await getApis(new Request("http://localhost/api/v1/apis"));
     expect(apisList.status).toBe(200);
 
     const apiPatch = await patchApi(
@@ -212,7 +212,7 @@ describe("M5-01 PostgreSQL Schema & /api/v1/* CRUD with Zod validation", () => {
     );
     expect(polRes.status).toBe(201);
     createdIds.policyId = ((await polRes.json()) as { data: { id: string } }).data.id;
-    expect((await getPolicies()).status).toBe(200);
+    expect((await getPolicies(new Request("http://localhost/api/v1/policies"))).status).toBe(200);
 
     // 4. Policy Template CRUD
     const tplRes = await postTemplate(
@@ -230,7 +230,7 @@ describe("M5-01 PostgreSQL Schema & /api/v1/* CRUD with Zod validation", () => {
     );
     expect(tplRes.status).toBe(201);
     createdIds.templateId = ((await tplRes.json()) as { data: { id: string } }).data.id;
-    expect((await getTemplates()).status).toBe(200);
+    expect((await getTemplates(new Request("http://localhost/api/v1/policy-templates"))).status).toBe(200);
 
     // 5. Alias CRUD (secret masking)
     const aliasRes = await postAlias(
@@ -271,11 +271,11 @@ describe("M5-01 PostgreSQL Schema & /api/v1/* CRUD with Zod validation", () => {
       { params: Promise.resolve({ id: appCreated.id }) }
     );
     expect(appRotate.status).toBe(200);
-    expect((await getApps()).status).toBe(200);
+    expect((await getApps(new Request("http://localhost/api/v1/applications"))).status).toBe(200);
 
     // 7. Snapshots & Audit logs readable
-    expect((await getSnapshots()).status).toBe(200);
-    const auditRes = await getAuditLogs();
+    expect((await getSnapshots(new Request("http://localhost/api/v1/snapshots"))).status).toBe(200);
+    const auditRes = await getAuditLogs(new Request("http://localhost/api/v1/audit-logs"));
     expect(auditRes.status).toBe(200);
     const auditRows = ((await auditRes.json()) as { data: Array<{ resourceId: string }> }).data;
     expect(auditRows.some((row) => row.resourceId === apiCreated.id)).toBe(true);

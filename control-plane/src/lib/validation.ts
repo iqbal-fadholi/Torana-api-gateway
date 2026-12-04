@@ -218,3 +218,28 @@ export const updateSubscriptionSchema = z
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field must be provided",
   });
+
+export const functionalPrivilegeSchema = z.enum([
+  "MANAGE_APIS",
+  "MANAGE_POLICIES",
+  "MANAGE_SECURITY",
+  "MANAGE_PLANS",
+  "VIEW_ANALYTICS",
+]);
+
+export const createTeamSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1).max(120),
+  privileges: z.array(functionalPrivilegeSchema).min(1),
+  members: z.array(z.string().min(1)).default([]),
+});
+
+export const updateTeamSchema = z
+  .object({
+    name: z.string().min(1).max(120).optional(),
+    privileges: z.array(functionalPrivilegeSchema).min(1).optional(),
+    members: z.array(z.string().min(1)).optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });

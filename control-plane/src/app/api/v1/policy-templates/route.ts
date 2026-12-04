@@ -2,15 +2,22 @@ import { desc } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, policyTemplates } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   newId,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
+import {
+  ALL_FUNCTIONAL_PRIVILEGES,
+  isSecuritySensitivePolicy,
+  requirePrivilege,
+} from "@/lib/rbac";
 import { createPolicyTemplateSchema } from "@/lib/validation";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     await ensureDatabaseSchema();
     const db = getDb();
@@ -28,7 +35,15 @@ export async function POST(request: Request) {
   const parsed = await parseJsonBody(request, createPolicyTemplateSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
+  const hasSecurity = parsed.data.policiesJson.some((p) =>
+    isSecuritySensitivePolicy({ stage: p.stage, policyType: p.policy_type })
+  );
+  const auth = await requirePrivilege(
+    request,
+    hasSecurity ? "MANAGE_SECURITY" : "MANAGE_POLICIES"
+  );
+  if (!auth.ok) return auth.response;
+
   const id = parsed.data.id ?? newId("tpl");
 
   try {
@@ -45,8 +60,8 @@ export async function POST(request: Request) {
       .returning();
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "CREATE_POLICY_TEMPLATE",
       resourceType: "policy_template",
       resourceId: created.id,

@@ -264,9 +264,9 @@
         "Setiap perubahan aset tercatat di audit_logs"
       ],
       "verification_command": "pnpm --dir control-plane test rbac",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T23:05:30+07:00",
+      "notes": "Implemented teams and team_members DB schema, seeded platform admin team, requirePrivilege RBAC middleware across all /api/v1/* handlers rejecting unauthorized Threat Protection & Aliases mutations with 403, audit log attribution, and rbac.test.ts."
     },
     {
       "id": "M6-03",

@@ -2,15 +2,18 @@ import { desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, plans } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   newId,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
+import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { createPlanSchema } from "@/lib/validation";
 
 export async function GET(request: Request) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     await ensureDatabaseSchema();
     const db = getDb();
@@ -31,11 +34,13 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const auth = await requirePrivilege(request, "MANAGE_PLANS");
+  if (!auth.ok) return auth.response;
+
   await ensureDatabaseSchema();
   const parsed = await parseJsonBody(request, createPlanSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   const db = getDb();
 
   try {
@@ -54,8 +59,8 @@ export async function POST(request: Request) {
       .returning();
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "CREATE_PLAN",
       resourceType: "plan",
       resourceId: created.id,

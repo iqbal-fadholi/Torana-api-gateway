@@ -2,16 +2,23 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, policies } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
+import {
+  ALL_FUNCTIONAL_PRIVILEGES,
+  isSecuritySensitivePolicy,
+  requirePrivilege,
+} from "@/lib/rbac";
 import { updatePolicySchema } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -30,11 +37,23 @@ export async function PATCH(request: Request, context: RouteContext) {
   const parsed = await parseJsonBody(request, updatePolicySchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
     const db = getDb();
+    const [existing] = await db.select().from(policies).where(eq(policies.id, id));
+    if (!existing) {
+      return NextResponse.json({ error: "Policy not found" }, { status: 404 });
+    }
+
+    const requiresSecurity =
+      isSecuritySensitivePolicy(existing) || isSecuritySensitivePolicy(parsed.data);
+    const auth = await requirePrivilege(
+      request,
+      requiresSecurity ? "MANAGE_SECURITY" : "MANAGE_POLICIES"
+    );
+    if (!auth.ok) return auth.response;
+
     const [updated] = await db
       .update(policies)
       .set({
@@ -44,13 +63,9 @@ export async function PATCH(request: Request, context: RouteContext) {
       .where(eq(policies.id, id))
       .returning();
 
-    if (!updated) {
-      return NextResponse.json({ error: "Policy not found" }, { status: 404 });
-    }
-
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "UPDATE_POLICY",
       resourceType: "policy",
       resourceId: updated.id,
@@ -64,22 +79,29 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const { actor, teamId } = getActorFromRequest(request);
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
     const db = getDb();
+    const [existing] = await db.select().from(policies).where(eq(policies.id, id));
+    if (!existing) {
+      return NextResponse.json({ error: "Policy not found" }, { status: 404 });
+    }
+
+    const auth = await requirePrivilege(
+      request,
+      isSecuritySensitivePolicy(existing) ? "MANAGE_SECURITY" : "MANAGE_POLICIES"
+    );
+    if (!auth.ok) return auth.response;
+
     const [deleted] = await db
       .delete(policies)
       .where(eq(policies.id, id))
       .returning();
-    if (!deleted) {
-      return NextResponse.json({ error: "Policy not found" }, { status: 404 });
-    }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "DELETE_POLICY",
       resourceType: "policy",
       resourceId: id,

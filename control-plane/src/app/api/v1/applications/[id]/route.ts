@@ -2,17 +2,20 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { applications, ensureDatabaseSchema, getDb } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
 import { generateApiKey, hashApiKey } from "@/lib/crypto";
+import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { updateApplicationSchema } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -34,10 +37,12 @@ export async function GET(_request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const auth = await requirePrivilege(request, ["MANAGE_APIS", "MANAGE_SECURITY"]);
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, updateApplicationSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -77,8 +82,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "UPDATE_APPLICATION",
       resourceType: "application",
       resourceId: updated.id,
@@ -94,7 +99,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const { actor, teamId } = getActorFromRequest(request);
+  const auth = await requirePrivilege(request, ["MANAGE_APIS", "MANAGE_SECURITY"]);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -111,8 +118,8 @@ export async function DELETE(request: Request, context: RouteContext) {
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "DELETE_APPLICATION",
       resourceType: "application",
       resourceId: id,

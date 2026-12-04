@@ -2,13 +2,13 @@ import { desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { aliases, ensureDatabaseSchema, getDb } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   newId,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
 import { decryptAliasValue, encryptAliasValue } from "@/lib/crypto";
+import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { createAliasSchema } from "@/lib/validation";
 
 function presentAlias(row: typeof aliases.$inferSelect) {
@@ -24,6 +24,9 @@ function presentAlias(row: typeof aliases.$inferSelect) {
 }
 
 export async function GET(request: Request) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     await ensureDatabaseSchema();
     const db = getDb();
@@ -45,10 +48,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const auth = await requirePrivilege(request, "MANAGE_SECURITY");
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, createAliasSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   const id = parsed.data.id ?? newId("al");
 
   try {
@@ -66,8 +71,8 @@ export async function POST(request: Request) {
       .returning();
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "CREATE_ALIAS",
       resourceType: "alias",
       resourceId: created.id,

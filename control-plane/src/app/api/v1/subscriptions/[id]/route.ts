@@ -2,17 +2,20 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, subscriptions } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
+import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { updateSubscriptionSchema } from "@/lib/validation";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     await ensureDatabaseSchema();
     const { id } = await context.params;
@@ -35,12 +38,14 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requirePrivilege(request, ["MANAGE_PLANS", "MANAGE_APIS"]);
+  if (!auth.ok) return auth.response;
+
   await ensureDatabaseSchema();
   const { id } = await context.params;
   const parsed = await parseJsonBody(request, updateSubscriptionSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   const db = getDb();
 
   try {
@@ -55,8 +60,8 @@ export async function PATCH(
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "UPDATE_SUBSCRIPTION",
       resourceType: "subscription",
       resourceId: updated.id,
@@ -73,9 +78,11 @@ export async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requirePrivilege(request, ["MANAGE_PLANS", "MANAGE_APIS"]);
+  if (!auth.ok) return auth.response;
+
   await ensureDatabaseSchema();
   const { id } = await context.params;
-  const { actor, teamId } = getActorFromRequest(request);
   const db = getDb();
 
   try {
@@ -89,8 +96,8 @@ export async function DELETE(
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "DELETE_SUBSCRIPTION",
       resourceType: "subscription",
       resourceId: deleted.id,

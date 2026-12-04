@@ -1,12 +1,15 @@
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, policyTemplates } from "@/db";
-import { getActorFromRequest, handleDbError, recordAuditLog } from "@/lib/api-helpers";
+import { handleDbError, recordAuditLog } from "@/lib/api-helpers";
+import { requirePrivilege } from "@/lib/rbac";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const { actor, teamId } = getActorFromRequest(request);
+  const auth = await requirePrivilege(request, ["MANAGE_POLICIES", "MANAGE_SECURITY"]);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -23,8 +26,8 @@ export async function DELETE(request: Request, context: RouteContext) {
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "DELETE_POLICY_TEMPLATE",
       resourceType: "policy_template",
       resourceId: id,

@@ -2,15 +2,18 @@ import { desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, routes } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   newId,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
+import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { createRouteSchema } from "@/lib/validation";
 
 export async function GET(request: Request) {
+  const auth = await requirePrivilege(request, ALL_FUNCTIONAL_PRIVILEGES);
+  if (!auth.ok) return auth.response;
+
   try {
     await ensureDatabaseSchema();
     const db = getDb();
@@ -32,10 +35,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const auth = await requirePrivilege(request, "MANAGE_APIS");
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, createRouteSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   const id = parsed.data.id ?? newId("rt");
 
   try {
@@ -54,8 +59,8 @@ export async function POST(request: Request) {
       .returning();
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "CREATE_ROUTE",
       resourceType: "route",
       resourceId: created.id,

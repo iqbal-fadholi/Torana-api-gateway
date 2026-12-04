@@ -2,16 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb } from "@/db";
 import { apis, policies, routes } from "@/db/schema";
 import {
-  getActorFromRequest,
   handleDbError,
   newId,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
 import { parseOpenApiSpec } from "@/lib/openapi";
+import { requirePrivilege } from "@/lib/rbac";
 import { openApiImportSchema } from "@/lib/validation";
 
 export async function POST(request: NextRequest) {
+  const auth = await requirePrivilege(request, "MANAGE_APIS");
+  if (!auth.ok) return auth.response;
+
   await ensureDatabaseSchema();
   const parsed = await parseJsonBody(request, openApiImportSchema);
   if (!parsed.ok) return parsed.response;
@@ -30,7 +33,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { actor, teamId } = getActorFromRequest(request);
+  const { actor, teamId } = auth;
   const db = getDb();
 
   try {

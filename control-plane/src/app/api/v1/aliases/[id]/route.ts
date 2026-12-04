@@ -2,12 +2,12 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { aliases, ensureDatabaseSchema, getDb } from "@/db";
 import {
-  getActorFromRequest,
   handleDbError,
   parseJsonBody,
   recordAuditLog,
 } from "@/lib/api-helpers";
 import { decryptAliasValue, encryptAliasValue } from "@/lib/crypto";
+import { requirePrivilege } from "@/lib/rbac";
 import { updateAliasSchema } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -25,10 +25,12 @@ function presentAlias(row: typeof aliases.$inferSelect) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
+  const auth = await requirePrivilege(request, "MANAGE_SECURITY");
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, updateAliasSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { actor, teamId } = getActorFromRequest(request);
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -55,8 +57,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "UPDATE_ALIAS",
       resourceType: "alias",
       resourceId: updated.id,
@@ -70,7 +72,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
-  const { actor, teamId } = getActorFromRequest(request);
+  const auth = await requirePrivilege(request, "MANAGE_SECURITY");
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     await ensureDatabaseSchema();
@@ -84,8 +88,8 @@ export async function DELETE(request: Request, context: RouteContext) {
     }
 
     await recordAuditLog({
-      actor,
-      teamId,
+      actor: auth.actor,
+      teamId: auth.teamId,
       action: "DELETE_ALIAS",
       resourceType: "alias",
       resourceId: id,

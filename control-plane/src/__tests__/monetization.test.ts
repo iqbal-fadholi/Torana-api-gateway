@@ -199,7 +199,7 @@ describe("M6-01 Monetization Module (Packages, Plans, Subscriptions & Runtime Qu
         params: Promise.resolve({ id: pkgId }),
       })).status
     ).toBe(200);
-    expect(((await (await getPackages()).json()) as { data: unknown[] }).data.length).toBeGreaterThanOrEqual(1);
+    expect(((await (await getPackages(makeReq("http://localhost/api/v1/packages"))).json()) as { data: unknown[] }).data.length).toBeGreaterThanOrEqual(1);
 
     const planRes = await postPlan(
       makeReq("http://localhost/api/v1/plans", "POST", {
