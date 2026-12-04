@@ -1,0 +1,19 @@
+import { desc } from "drizzle-orm";
+import { NextResponse } from "next/server";
+import { auditLogs, ensureDatabaseSchema, getDb } from "@/db";
+import { handleDbError } from "@/lib/api-helpers";
+
+export async function GET() {
+  try {
+    await ensureDatabaseSchema();
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(100);
+    return NextResponse.json({ data: rows });
+  } catch (err) {
+    return handleDbError(err);
+  }
+}

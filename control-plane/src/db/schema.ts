@@ -1,0 +1,132 @@
+import {
+  bigint,
+  boolean,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import type { ConfigSnapshot } from "@/compiler/types";
+
+export const apis = pgTable(
+  "apis",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    version: text("version").notNull().default("v1"),
+    protocol: text("protocol").notNull().default("REST"),
+    basePath: text("base_path").notNull(),
+    status: text("status").notNull().default("DRAFT"),
+    openapiSpecJson: jsonb("openapi_spec_json").$type<Record<string, unknown> | null>(),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("apis_slug_version_idx").on(table.slug, table.version)]
+);
+
+export const routes = pgTable(
+  "routes",
+  {
+    id: text("id").primaryKey(),
+    apiId: text("api_id")
+      .notNull()
+      .references(() => apis.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    pathPattern: text("path_pattern").notNull(),
+    mockEnabled: boolean("mock_enabled").notNull().default(false),
+    mockResponseJson: jsonb("mock_response_json").$type<{
+      status_code?: number;
+      headers?: Record<string, string>;
+      body?: unknown;
+    } | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("routes_api_method_path_idx").on(
+      table.apiId,
+      table.method,
+      table.pathPattern
+    ),
+  ]
+);
+
+export const policies = pgTable("policies", {
+  id: text("id").primaryKey(),
+  scopeType: text("scope_type").notNull(),
+  scopeId: text("scope_id"),
+  stage: integer("stage").notNull(),
+  policyType: text("policy_type").notNull(),
+  configJson: jsonb("config_json").$type<Record<string, unknown>>().notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  priority: integer("priority").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const policyTemplates = pgTable("policy_templates", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  description: text("description").notNull().default(""),
+  policiesJson: jsonb("policies_json")
+    .$type<
+      Array<{
+        stage: number;
+        policy_type: string;
+        config_json: Record<string, unknown>;
+        enabled?: boolean;
+      }>
+    >()
+    .notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const aliases = pgTable(
+  "aliases",
+  {
+    id: text("id").primaryKey(),
+    env: text("env").notNull().default("DEV"),
+    name: text("name").notNull(),
+    valueEncrypted: text("value_encrypted").notNull(),
+    isSecret: boolean("is_secret").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("aliases_env_name_idx").on(table.env, table.name)]
+);
+
+export const applications = pgTable("applications", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  ownerTeamId: text("owner_team_id"),
+  apiKeyHash: text("api_key_hash"),
+  oauthClientId: text("oauth_client_id"),
+  allowedIps: jsonb("allowed_ips").$type<string[]>().notNull().default([]),
+  status: text("status").notNull().default("ACTIVE"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const configSnapshots = pgTable("config_snapshots", {
+  version: bigint("version", { mode: "number" }).primaryKey(),
+  checksumSha256: text("checksum_sha256").notNull(),
+  payloadJson: jsonb("payload_json").$type<ConfigSnapshot>().notNull(),
+  publishedBy: text("published_by").notNull().default("admin"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const auditLogs = pgTable("audit_logs", {
+  id: text("id").primaryKey(),
+  actor: text("actor").notNull(),
+  teamId: text("team_id"),
+  action: text("action").notNull(),
+  resourceType: text("resource_type").notNull(),
+  resourceId: text("resource_id").notNull(),
+  detailsJson: jsonb("details_json").$type<Record<string, unknown> | null>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

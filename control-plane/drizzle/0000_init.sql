@@ -1,0 +1,90 @@
+CREATE TABLE IF NOT EXISTS apis (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT 'v1',
+  protocol TEXT NOT NULL DEFAULT 'REST',
+  base_path TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  openapi_spec_json JSONB,
+  tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (slug, version)
+);
+
+CREATE TABLE IF NOT EXISTS routes (
+  id TEXT PRIMARY KEY,
+  api_id TEXT NOT NULL REFERENCES apis(id) ON DELETE CASCADE,
+  method TEXT NOT NULL,
+  path_pattern TEXT NOT NULL,
+  mock_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  mock_response_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (api_id, method, path_pattern)
+);
+
+CREATE TABLE IF NOT EXISTS policies (
+  id TEXT PRIMARY KEY,
+  scope_type TEXT NOT NULL,
+  scope_id TEXT,
+  stage INTEGER NOT NULL,
+  policy_type TEXT NOT NULL,
+  config_json JSONB NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  priority INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS policy_templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  policies_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS aliases (
+  id TEXT PRIMARY KEY,
+  env TEXT NOT NULL DEFAULT 'DEV',
+  name TEXT NOT NULL,
+  value_encrypted TEXT NOT NULL,
+  is_secret BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (env, name)
+);
+
+CREATE TABLE IF NOT EXISTS applications (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_team_id TEXT,
+  api_key_hash TEXT,
+  oauth_client_id TEXT,
+  allowed_ips JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS config_snapshots (
+  version BIGINT PRIMARY KEY,
+  checksum_sha256 TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  published_by TEXT NOT NULL DEFAULT 'admin',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  team_id TEXT,
+  action TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  details_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -131,7 +131,7 @@ mod tests {
     use pingora::server::configuration::ServerConf;
     use std::io::Write;
     use std::net::SocketAddr;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::watch;
@@ -148,6 +148,20 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    fn shared_test_log_buffer() -> &'static Arc<Mutex<Vec<u8>>> {
+        static LOG_BUF: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+        LOG_BUF.get_or_init(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let writer = BufferWriter(Arc::clone(&buf));
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_writer(move || writer.clone())
+                .finish();
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            buf
+        })
     }
 
     async fn spawn_upstream() -> SocketAddr {
@@ -205,12 +219,8 @@ mod tests {
 
     #[test]
     fn emits_structured_json_access_log_with_masked_sensitive_fields() {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let writer = BufferWriter(Arc::clone(&buf));
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_writer(move || writer.clone())
-            .finish();
+        let buf = shared_test_log_buffer();
+        let start_offset = buf.lock().expect("lock").len();
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -240,11 +250,9 @@ mod tests {
             &["card_number".to_string(), "password".to_string()],
         );
 
-        let serialized = tracing::subscriber::with_default(subscriber, || {
-            tracing::callsite::rebuild_interest_cache();
-            emit_access_log(&record)
-        });
-        let raw_logs = String::from_utf8(buf.lock().expect("lock").clone()).expect("utf8");
+        let serialized = emit_access_log(&record);
+        let raw_bytes = buf.lock().expect("lock").clone();
+        let raw_logs = String::from_utf8(raw_bytes[start_offset..].to_vec()).expect("utf8");
 
         assert!(raw_logs.contains("gateway_access_log"));
         assert!(raw_logs.contains("req-abc"));

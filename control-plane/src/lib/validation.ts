@@ -1,0 +1,155 @@
+import { z } from "zod";
+
+export const httpMethodSchema = z.enum([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+  "HEAD",
+]);
+
+export const apiProtocolSchema = z.enum(["REST", "WEBSOCKET", "GRAPHQL", "GRPC"]);
+export const apiStatusSchema = z.enum(["DRAFT", "ACTIVE", "DEPRECATED"]);
+export const policyScopeSchema = z.enum(["GLOBAL", "API", "RESOURCE", "METHOD"]);
+export const aliasEnvSchema = z.enum(["DEV", "STAGING", "PROD"]);
+export const appStatusSchema = z.enum(["ACTIVE", "SUSPENDED"]);
+
+export const createApiSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1).max(120),
+  slug: z
+    .string()
+    .min(1)
+    .max(80)
+    .regex(/^[a-z0-9-]+$/),
+  version: z.string().min(1).max(20).default("v1"),
+  protocol: apiProtocolSchema.default("REST"),
+  basePath: z.string().min(1).startsWith("/"),
+  status: apiStatusSchema.default("DRAFT"),
+  openapiSpecJson: z.record(z.unknown()).nullable().optional(),
+  tags: z.array(z.string().min(1)).default([]),
+});
+
+export const updateApiSchema = createApiSchema
+  .omit({ id: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const mockResponseSchema = z
+  .object({
+    status_code: z.number().int().min(100).max(599).optional(),
+    headers: z.record(z.string()).optional(),
+    body: z.unknown().optional(),
+  })
+  .nullable()
+  .optional();
+
+export const createRouteSchema = z.object({
+  id: z.string().min(1).optional(),
+  apiId: z.string().min(1),
+  method: httpMethodSchema,
+  pathPattern: z.string().min(1).startsWith("/"),
+  mockEnabled: z.boolean().default(false),
+  mockResponseJson: mockResponseSchema,
+});
+
+export const updateRouteSchema = createRouteSchema
+  .omit({ id: true, apiId: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const createPolicySchema = z.object({
+  id: z.string().min(1).optional(),
+  scopeType: policyScopeSchema,
+  scopeId: z.string().min(1).nullable().optional(),
+  stage: z.number().int().min(1).max(8),
+  policyType: z.string().min(1).max(80),
+  configJson: z.record(z.unknown()),
+  enabled: z.boolean().default(true),
+  priority: z.number().int().default(0),
+});
+
+export const updatePolicySchema = createPolicySchema
+  .omit({ id: true })
+  .partial()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const createPolicyTemplateSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).default(""),
+  policiesJson: z
+    .array(
+      z.object({
+        stage: z.number().int().min(1).max(8),
+        policy_type: z.string().min(1),
+        config_json: z.record(z.unknown()),
+        enabled: z.boolean().optional(),
+      })
+    )
+    .min(1),
+});
+
+export const createAliasSchema = z.object({
+  id: z.string().min(1).optional(),
+  env: aliasEnvSchema.default("DEV"),
+  name: z
+    .string()
+    .min(1)
+    .max(80)
+    .regex(/^[A-Z0-9_]+$/),
+  value: z.string().min(1),
+  isSecret: z.boolean().default(false),
+});
+
+export const updateAliasSchema = z
+  .object({
+    env: aliasEnvSchema.optional(),
+    name: z
+      .string()
+      .min(1)
+      .max(80)
+      .regex(/^[A-Z0-9_]+$/)
+      .optional(),
+    value: z.string().min(1).optional(),
+    isSecret: z.boolean().optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const createApplicationSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1).max(120),
+  ownerTeamId: z.string().min(1).nullable().optional(),
+  apiKey: z.string().min(8).optional(),
+  oauthClientId: z.string().min(1).nullable().optional(),
+  allowedIps: z.array(z.string().min(1)).default([]),
+  status: appStatusSchema.default("ACTIVE"),
+});
+
+export const updateApplicationSchema = z
+  .object({
+    name: z.string().min(1).max(120).optional(),
+    ownerTeamId: z.string().min(1).nullable().optional(),
+    rotateApiKey: z.boolean().optional(),
+    oauthClientId: z.string().min(1).nullable().optional(),
+    allowedIps: z.array(z.string().min(1)).optional(),
+    status: appStatusSchema.optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });
+
+export const publishSnapshotSchema = z.object({
+  env: aliasEnvSchema.default("DEV"),
+  publishedBy: z.string().min(1).default("admin"),
+});

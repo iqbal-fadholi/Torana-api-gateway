@@ -203,9 +203,9 @@
         "Route Handlers /api/v1/* tervalidasi dengan Zod"
       ],
       "verification_command": "pnpm --dir control-plane test",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:48:45+07:00",
+      "notes": "Implemented Drizzle PostgreSQL schema (apis, routes, policies, policy_templates, aliases, applications, config_snapshots, audit_logs), SQL migration, AES-256-GCM alias encryption, SHA-256 API key hashing, Zod-validated /api/v1/* & /internal/config/snapshot endpoints. Verified with pnpm test, pnpm lint, pnpm build, and ./harness/verify.sh M5."
     },
     {
       "id": "M5-02",
