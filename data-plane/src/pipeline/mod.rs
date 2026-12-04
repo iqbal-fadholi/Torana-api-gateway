@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error_handler;
 pub mod request_transform;
+pub mod response_transform;
 pub mod routing;
 pub mod threat_guard;
 pub mod traffic;
@@ -15,6 +16,7 @@ use crate::pipeline::error_handler::{
 use crate::pipeline::request_transform::{
     apply_request_processing, build_mock_response, send_mock_response,
 };
+use crate::pipeline::response_transform::apply_response_processing;
 use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
@@ -23,6 +25,7 @@ use crate::pipeline::traffic::{
     build_cache_key, enforce_rate_limits, send_cached_response, CachedHttpResponse,
     RedisTrafficClient,
 };
+use crate::telemetry::{build_access_log, emit_access_log};
 use crate::variables::VariableContext;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -34,18 +37,23 @@ use pingora::{Error, ErrorType, Result};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+const MAX_LOG_BODY_SAMPLE_BYTES: usize = 4096;
 
 /// Per-request context pinned to the active `GatewayRuntimeState` snapshot at
 /// the beginning of the connection/request.
 pub struct RequestCtx {
     pub request_id: String,
+    pub started_at: Instant,
     pub runtime: Arc<GatewayRuntimeState>,
     pub client_ip: Option<IpAddr>,
     pub body_bytes_received: usize,
     pub max_body_bytes: usize,
     pub json_depth_scanner: Option<JsonDepthScanner>,
+    pub req_body_sample: Vec<u8>,
+    pub capture_body_sample: bool,
     pub matched_route: Option<RouteSpec>,
     pub path_params: HashMap<String, String>,
     pub auth_identity: Option<AuthIdentity>,
@@ -55,6 +63,7 @@ pub struct RequestCtx {
     pub pending_cache_headers: Vec<(String, String)>,
     pub pending_cache_body: Vec<u8>,
     pub cache_body_overflow: bool,
+    pub final_status: u16,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
 }
@@ -103,11 +112,14 @@ impl ProxyHttp for GatewayProxy {
         let max_body_bytes = runtime.snapshot.global_threat_protection.max_body_bytes;
         Self::CTX {
             request_id: Uuid::new_v4().to_string(),
+            started_at: Instant::now(),
             runtime,
             client_ip: None,
             body_bytes_received: 0,
             max_body_bytes,
             json_depth_scanner: None,
+            req_body_sample: Vec::new(),
+            capture_body_sample: false,
             matched_route: None,
             path_params: HashMap::new(),
             auth_identity: None,
@@ -117,6 +129,7 @@ impl ProxyHttp for GatewayProxy {
             pending_cache_headers: Vec::new(),
             pending_cache_body: Vec::new(),
             cache_body_overflow: false,
+            final_status: 500,
             selected_upstream: None,
             selected_endpoint: None,
         }
@@ -164,9 +177,10 @@ impl ProxyHttp for GatewayProxy {
                 ctx.client_ip = client_ip;
             }
             Err(violation) => {
+                let spec = violation.problem_spec();
+                ctx.final_status = spec.status;
                 session.set_keepalive(None);
-                write_problem_response(session, violation.problem_spec(), &path, &ctx.request_id)
-                    .await?;
+                write_problem_response(session, spec, &path, &ctx.request_id).await?;
                 return Ok(true);
             }
         }
@@ -176,6 +190,7 @@ impl ProxyHttp for GatewayProxy {
         }
 
         let Some(matched) = ctx.runtime.match_route_http(&method, &path) else {
+            ctx.final_status = 404;
             write_problem_response(
                 session,
                 ProblemSpec::for_status(404),
@@ -203,18 +218,21 @@ impl ProxyHttp for GatewayProxy {
                     ctx.auth_identity = Some(identity);
                 }
                 Err(auth_err) => {
+                    let spec = auth_err.problem_spec();
+                    ctx.final_status = spec.status;
                     session.set_keepalive(None);
-                    write_problem_response(
-                        session,
-                        auth_err.problem_spec(),
-                        &path,
-                        &ctx.request_id,
-                    )
-                    .await?;
+                    write_problem_response(session, spec, &path, &ctx.request_id).await?;
                     return Ok(true);
                 }
             }
         }
+
+        ctx.capture_body_sample = route
+            .effective_policy
+            .traffic_monitoring
+            .as_ref()
+            .and_then(|tm| tm.log_invocation.as_ref())
+            .is_some_and(|log| log.enabled);
 
         ctx.matched_route = Some(route.clone());
         ctx.path_params = path_params;
@@ -241,6 +259,7 @@ impl ProxyHttp for GatewayProxy {
                 }
                 Err(outcome) => {
                     let retry_str = outcome.retry_after_secs.to_string();
+                    ctx.final_status = 429;
                     session.set_keepalive(None);
                     write_problem_response_with_headers(
                         session,
@@ -260,7 +279,7 @@ impl ProxyHttp for GatewayProxy {
 
         // Stage 4 (Short-Circuit): API Mocking
         if route.mock.enabled {
-            let (header, body_bytes) = {
+            let (mut header, body_bytes) = {
                 let req_header = session.req_header();
                 let var_ctx = VariableContext::new(
                     &ctx.request_id,
@@ -272,6 +291,15 @@ impl ProxyHttp for GatewayProxy {
                 );
                 build_mock_response(&route.mock, &var_ctx)?
             };
+            if let Some(resp_proc) = &route.effective_policy.response_processing {
+                let origin = session
+                    .req_header()
+                    .headers
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok());
+                apply_response_processing(&mut header, resp_proc, origin)?;
+            }
+            ctx.final_status = header.status.as_u16();
             send_mock_response(session, header, body_bytes).await?;
             return Ok(true);
         }
@@ -288,6 +316,7 @@ impl ProxyHttp for GatewayProxy {
                     let cache_key =
                         build_cache_key(&self.redis_key_prefix, &route.route_id, &path_and_query);
                     if let Some(cached) = self.redis.get_cached_response(&cache_key).await {
+                        ctx.final_status = cached.status;
                         send_cached_response(
                             session,
                             &cached,
@@ -331,6 +360,12 @@ impl ProxyHttp for GatewayProxy {
                     "JSON nesting depth exceeds max_json_depth",
                 ));
             }
+        }
+
+        if ctx.capture_body_sample && ctx.req_body_sample.len() < MAX_LOG_BODY_SAMPLE_BYTES {
+            let remaining = MAX_LOG_BODY_SAMPLE_BYTES - ctx.req_body_sample.len();
+            let take = remaining.min(chunk.len());
+            ctx.req_body_sample.extend_from_slice(&chunk[..take]);
         }
 
         Ok(())
@@ -407,7 +442,7 @@ impl ProxyHttp for GatewayProxy {
 
     async fn response_filter(
         &self,
-        _session: &mut Session,
+        session: &mut Session,
         upstream_response: &mut ResponseHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
@@ -428,9 +463,25 @@ impl ProxyHttp for GatewayProxy {
         // Always strip internal leakage headers (Server, X-Powered-By) and inject X-Request-ID.
         sanitize_response_headers(upstream_response, &ctx.request_id, true)?;
 
+        // Stage 7: Response Processing (CORS & configured strip_headers)
+        if let Some(resp_proc) = ctx
+            .matched_route
+            .as_ref()
+            .and_then(|r| r.effective_policy.response_processing.as_ref())
+        {
+            let origin = session
+                .req_header()
+                .headers
+                .get("origin")
+                .and_then(|v| v.to_str().ok());
+            apply_response_processing(upstream_response, resp_proc, origin)?;
+        }
+
         if let Some(remaining) = ctx.rate_limit_remaining {
             upstream_response.insert_header("X-RateLimit-Remaining", remaining.to_string())?;
         }
+
+        ctx.final_status = status;
 
         if ctx.cache_write_key.is_some() {
             upstream_response.insert_header("X-Cache", "MISS")?;
@@ -477,7 +528,7 @@ impl ProxyHttp for GatewayProxy {
         Ok(None)
     }
 
-    async fn logging(&self, _session: &mut Session, e: Option<&Error>, ctx: &mut Self::CTX) {
+    async fn logging(&self, session: &mut Session, e: Option<&Error>, ctx: &mut Self::CTX) {
         if e.is_none() && !ctx.cache_body_overflow {
             if let (Some((cache_key, ttl_secs)), Some(status)) =
                 (ctx.cache_write_key.take(), ctx.pending_cache_status.take())
@@ -492,6 +543,38 @@ impl ProxyHttp for GatewayProxy {
                     .await;
             }
         }
+
+        let log_cfg = ctx
+            .matched_route
+            .as_ref()
+            .and_then(|r| r.effective_policy.traffic_monitoring.as_ref())
+            .and_then(|tm| tm.log_invocation.as_ref());
+
+        let should_log = log_cfg.is_none_or(|cfg| cfg.enabled);
+        if should_log {
+            let mask_fields = log_cfg
+                .and_then(|cfg| cfg.mask_fields.as_deref())
+                .unwrap_or(&[]);
+            let latency_ms =
+                u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let req = session.req_header();
+            let record = build_access_log(
+                &ctx.request_id,
+                ctx.matched_route.as_ref().map(|r| r.route_id.as_str()),
+                ctx.matched_route.as_ref().map(|r| r.api_id.as_str()),
+                ctx.auth_identity
+                    .as_ref()
+                    .map(|id| id.application_id.as_str()),
+                req.method.as_str(),
+                req.uri.path(),
+                ctx.final_status,
+                latency_ms,
+                &req.headers,
+                &ctx.req_body_sample,
+                mask_fields,
+            );
+            let _ = emit_access_log(&record);
+        }
     }
 
     async fn fail_to_proxy(
@@ -500,6 +583,8 @@ impl ProxyHttp for GatewayProxy {
         e: &Error,
         ctx: &mut Self::CTX,
     ) -> FailToProxy {
-        handle_fail_to_proxy(session, e, &ctx.request_id).await
+        let res = handle_fail_to_proxy(session, e, &ctx.request_id).await;
+        ctx.final_status = res.error_code;
+        res
     }
 }

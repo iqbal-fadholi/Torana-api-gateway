@@ -188,9 +188,9 @@
         "Structured JSON access log mencetak request_id, route_id, consumer_id, status, latency_ms dengan field sensitif ter-mask"
       ],
       "verification_command": "./harness/verify.sh M4",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-04T22:46:10+07:00",
+      "notes": "Implemented Stage 7 Response Processing (CORS & strip_headers + recursive PII masking) in pipeline/response_transform.rs and structured JSON access logging with OTel span & sensitive field masking in telemetry/mod.rs. Verified with 33 passing tests via ./harness/verify.sh M4."
     },
     {
       "id": "M5-01",
