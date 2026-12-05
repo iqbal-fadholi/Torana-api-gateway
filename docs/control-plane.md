@@ -23,7 +23,8 @@ control-plane/
     ├── lib/
     │   ├── api-helpers.ts          # Zod body parser, prefixed UUIDs, audit_logs writer, PG error mapper
     │   ├── crypto.ts               # gw_live_* API key generator, SHA-256 hash, AES-256-GCM alias encryption
-    │   ├── openapi.ts              # OpenAPI 3.0 parser (servers, basePath, paths/methods -> routes + upstream)
+    │   ├── gitops.ts               # Declarative JSON/YAML export/import bundle (secret-safe) & OpenAPI Re-Sync
+    │   ├── openapi.ts              # OpenAPI 3.0 parser (JSON/YAML, servers, basePath, paths/methods -> routes + upstream)
     │   ├── policy-designer-helpers.ts # Policy presets, compiler conflict Quick Fixes & JSON Diff helpers
     │   ├── rbac.ts                 # 5 functional privileges, team membership check, Stage 1/Alias security guard
     │   ├── redis.ts                # publishConfigUpdated() on gateway:config:updated
@@ -197,7 +198,7 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 
 | View Component | Capabilities |
 | --- | --- |
-| **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, launch **Try It Playground** on any route, jump to Policy Designer, and import OpenAPI 3.0 JSON specs. |
+| **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, launch **Try It Playground** on any route, import or **Re-Sync** OpenAPI 3.0 (JSON/YAML) preserving existing policies, export/import **GitOps Bundles**, and jump to Policy Designer. |
 | **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, and tabbed right inspector (`Settings \| Effective JSON \| Diff` comparing published snapshot vs draft preview). |
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |

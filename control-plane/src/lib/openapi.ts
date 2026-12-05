@@ -1,3 +1,4 @@
+import yaml from "yaml";
 import { HttpMethod } from "@/compiler/types";
 
 export interface ParsedOpenApiRoute {
@@ -81,14 +82,19 @@ export function parseOpenApiSpec(
   let rawSpec: Record<string, unknown>;
   if (typeof rawInput === "string") {
     try {
-      const parsed = JSON.parse(rawInput) as unknown;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawInput) as unknown;
+      } catch {
+        parsed = yaml.parse(rawInput) as unknown;
+      }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("OpenAPI specification JSON must be an object");
+        throw new Error("OpenAPI specification must be a JSON or YAML object");
       }
       rawSpec = parsed as Record<string, unknown>;
     } catch (err) {
       throw new Error(
-        `Invalid OpenAPI 3.0 JSON: ${err instanceof Error ? err.message : String(err)}`
+        `Invalid OpenAPI 3.0 specification: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   } else {

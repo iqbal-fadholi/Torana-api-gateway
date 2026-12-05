@@ -37,6 +37,13 @@ interface ApisViewProps {
   onDeleteRoute: (routeId: string) => Promise<void>;
   onOpenPolicyDesigner: (target: DesignerTarget) => void;
   onOpenPlayground?: (route: RouteRecord) => void;
+  onResyncOpenApi?: (input: {
+    apiId: string;
+    specText: string;
+    pruneRemovedRoutes: boolean;
+  }) => Promise<void>;
+  onExportGitOps?: (format: "json" | "yaml") => Promise<string | null>;
+  onImportGitOps?: (bundleText: string) => Promise<void>;
 }
 
 export default function ApisView({
@@ -53,8 +60,11 @@ export default function ApisView({
   onDeleteRoute,
   onOpenPolicyDesigner,
   onOpenPlayground,
+  onResyncOpenApi,
+  onExportGitOps,
+  onImportGitOps,
 }: ApisViewProps) {
-  const [mode, setMode] = useState<"registry" | "openapi">("registry");
+  const [mode, setMode] = useState<"registry" | "openapi" | "gitops">("registry");
   const [apiName, setApiName] = useState("");
   const [apiSlug, setApiSlug] = useState("");
   const [apiBasePath, setApiBasePath] = useState("/v1/orders");
@@ -62,6 +72,9 @@ export default function ApisView({
   const [routePath, setRoutePath] = useState("/v1/orders");
   const [openApiText, setOpenApiText] = useState(SAMPLE_OPENAPI);
   const [openApiUpstream, setOpenApiUpstream] = useState("http://127.0.0.1:9000");
+  const [resyncPrune, setResyncPrune] = useState(false);
+  const [gitopsFormat, setGitopsFormat] = useState<"yaml" | "json">("yaml");
+  const [gitopsBundleText, setGitopsBundleText] = useState("");
 
   const activeApi = apis.find((a) => a.id === selectedApiId) ?? apis[0] ?? null;
   const apiRoutes = activeApi ? routes.filter((r) => r.apiId === activeApi.id) : [];
@@ -86,14 +99,82 @@ export default function ApisView({
             className={`gw-subtab ${mode === "openapi" ? "active" : ""}`}
             onClick={() => setMode("openapi")}
           >
-            Import OpenAPI 3.0
+            OpenAPI Import / Re-Sync
+          </button>
+          <button
+            type="button"
+            className={`gw-subtab ${mode === "gitops" ? "active" : ""}`}
+            onClick={() => setMode("gitops")}
+          >
+            GitOps Bundle
           </button>
         </div>
       </div>
 
-      {mode === "openapi" ? (
+      {mode === "gitops" ? (
         <section className="gw-card">
-          <h2 className="gw-card-title">Import OpenAPI 3.0 Specification</h2>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+            <div>
+              <h2 className="gw-card-title" style={{ marginBottom: "2px" }}>Declarative GitOps Export &amp; Import</h2>
+              <p className="gw-field-hint" style={{ margin: 0 }}>
+                Export/import APIs, routes, policies, templates, and alias skeletons (secret alias values stay hidden as <code>null</code>).
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <select
+                aria-label="GitOps Format"
+                className="gw-select"
+                style={{ width: "96px" }}
+                value={gitopsFormat}
+                onChange={(e) => setGitopsFormat(e.target.value as "yaml" | "json")}
+              >
+                <option value="yaml">YAML</option>
+                <option value="json">JSON</option>
+              </select>
+              {onExportGitOps && (
+                <button
+                  type="button"
+                  className="gw-btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    const out = await onExportGitOps(gitopsFormat);
+                    if (out !== null) setGitopsBundleText(out);
+                  }}
+                >
+                  Export Bundle
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="gw-field">
+            <label>Bundle Payload (JSON or YAML)</label>
+            <textarea
+              className="gw-textarea"
+              style={{ minHeight: "280px" }}
+              value={gitopsBundleText}
+              onChange={(e) => setGitopsBundleText(e.target.value)}
+              placeholder="Click Export Bundle or paste a YAML/JSON bundle to import..."
+            />
+          </div>
+
+          {onImportGitOps && (
+            <button
+              type="button"
+              className="gw-btn primary"
+              disabled={busy || gitopsBundleText.trim().length === 0}
+              onClick={async () => {
+                await onImportGitOps(gitopsBundleText);
+                setMode("registry");
+              }}
+            >
+              Import GitOps Bundle
+            </button>
+          )}
+        </section>
+      ) : mode === "openapi" ? (
+        <section className="gw-card">
+          <h2 className="gw-card-title">Import or Re-Sync OpenAPI 3.0 Specification</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -111,17 +192,46 @@ export default function ApisView({
               />
             </div>
             <div className="gw-field">
-              <label>OpenAPI 3.0 JSON</label>
+              <label>OpenAPI 3.0 JSON or YAML</label>
               <textarea
                 className="gw-textarea"
-                style={{ minHeight: "280px" }}
+                style={{ minHeight: "260px" }}
                 value={openApiText}
                 onChange={(e) => setOpenApiText(e.target.value)}
               />
             </div>
-            <button type="submit" className="gw-btn primary" disabled={busy}>
-              Import OpenAPI 3.0
-            </button>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
+              <button type="submit" className="gw-btn primary" disabled={busy}>
+                Import New OpenAPI 3.0 API
+              </button>
+              {activeApi && onResyncOpenApi && (
+                <>
+                  <button
+                    type="button"
+                    className="gw-btn"
+                    disabled={busy}
+                    onClick={async () => {
+                      await onResyncOpenApi({
+                        apiId: activeApi.id,
+                        specText: openApiText,
+                        pruneRemovedRoutes: resyncPrune,
+                      });
+                      setMode("registry");
+                    }}
+                  >
+                    Re-Sync Routes for &quot;{activeApi.name}&quot; (Preserve Policies)
+                  </button>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px" }}>
+                    <input
+                      type="checkbox"
+                      checked={resyncPrune}
+                      onChange={(e) => setResyncPrune(e.target.checked)}
+                    />
+                    Prune removed routes
+                  </label>
+                </>
+              )}
+            </div>
           </form>
         </section>
       ) : (

@@ -28,7 +28,10 @@ Send caller identity using HTTP headers:
 | --- | --- | --- | --- |
 | `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `slug` (`^[a-z0-9-]+$`), `version`, `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `basePath` (`/...`), `status` (`DRAFT\|ACTIVE\|DEPRECATED`), `tags` | `MANAGE_APIS` |
 | `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`, `rules[]`) | `MANAGE_APIS` |
-| `/api/v1/openapi/import` | `POST` | `spec` (JSON object or string, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |
+| `/api/v1/openapi/import` | `POST` | `spec` (JSON/YAML string or object, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |
+| `/api/v1/openapi/resync` | `POST` | `{ apiId, spec, basePath?, upstreamUrl?, pruneRemovedRoutes? }`; updates API & adds new routes while keeping existing `route.id` and attached policies intact | `MANAGE_APIS` |
+| `/api/v1/export` | `GET` | `GET ?format=json\|yaml`; exports declarative GitOps bundle (`gateway.gitops/v1`) masking `isSecret: true` alias values as `null` | Any valid team privilege |
+| `/api/v1/import` | `POST` | JSON or YAML declarative GitOps bundle (`{ bundle }` or raw YAML body); upserts APIs, routes, policies, templates, and non-null aliases without overwriting secret skeletons | `MANAGE_APIS` / `MANAGE_POLICIES` / `MANAGE_SECURITY` |
 | `/api/v1/policies`, `/api/v1/policies/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `scopeType` (`GLOBAL\|API\|RESOURCE\|METHOD`), `scopeId`, `stage` (`1..8`), `policyType`, `configJson`, `enabled`, `priority` | `MANAGE_POLICIES` (or `MANAGE_SECURITY` for Stage 1 / Threat) |
 | `/api/v1/policy-templates`, `/api/v1/policy-templates/[id]` | `GET`, `POST`, `DELETE` | `name`, `description`, `policiesJson[]` (`stage`, `policy_type`, `config_json`, `enabled`) | `MANAGE_POLICIES` / `MANAGE_SECURITY` |
 | `/api/v1/aliases`, `/api/v1/aliases/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?env=DEV\|STAGING\|PROD`; `env`, `name` (`^[A-Z0-9_]+$`), `value` (AES-256-GCM encrypted), `isSecret` (masked as `"********"` on `GET`) | `MANAGE_SECURITY` |

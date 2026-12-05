@@ -669,11 +669,10 @@ export default function GatewayConsole() {
             }}
             onImportOpenApi={async ({ specText, upstreamUrl }) => {
               try {
-                const parsedSpec = JSON.parse(specText) as Record<string, unknown>;
                 const res = await apiCall("/api/v1/openapi/import", {
                   method: "POST",
                   body: JSON.stringify({
-                    spec: parsedSpec,
+                    spec: specText,
                     upstreamUrl: upstreamUrl || undefined,
                     status: "ACTIVE",
                     createRoutingPolicy: true,
@@ -683,6 +682,59 @@ export default function GatewayConsole() {
                 setBanner({
                   kind: "success",
                   text: `Imported OpenAPI "${imported.api?.name ?? "API"}" (${imported.routes?.length ?? 0} routes).`,
+                });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
+            onResyncOpenApi={async ({ apiId, specText, pruneRemovedRoutes }) => {
+              try {
+                const res = await apiCall("/api/v1/openapi/resync", {
+                  method: "POST",
+                  body: JSON.stringify({ apiId, spec: specText, pruneRemovedRoutes }),
+                });
+                const data = res.data as {
+                  preservedRouteIds?: string[];
+                  addedRoutes?: RouteRecord[];
+                };
+                setBanner({
+                  kind: "success",
+                  text: `OpenAPI Re-Synced: ${data.preservedRouteIds?.length ?? 0} preserved (with policies), ${data.addedRoutes?.length ?? 0} added.`,
+                });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
+            onExportGitOps={async (format) => {
+              try {
+                const res = await fetch(`/api/v1/export?format=${format}`, {
+                  headers: { "x-actor-id": activeActor || "admin" },
+                });
+                if (!res.ok) throw new Error(`Export HTTP ${res.status}`);
+                const text = await res.text();
+                setBanner({ kind: "success", text: `Exported GitOps ${format.toUpperCase()} bundle.` });
+                return text;
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+                return null;
+              }
+            }}
+            onImportGitOps={async (bundleText) => {
+              try {
+                const res = await apiCall("/api/v1/import", {
+                  method: "POST",
+                  body: JSON.stringify({ bundle: bundleText }),
+                });
+                const summary = res.summary as {
+                  apisUpserted?: number;
+                  routesUpserted?: number;
+                  policiesUpserted?: number;
+                };
+                setBanner({
+                  kind: "success",
+                  text: `GitOps imported: ${summary.apisUpserted ?? 0} APIs, ${summary.routesUpserted ?? 0} routes, ${summary.policiesUpserted ?? 0} policies.`,
                 });
                 await loadAll();
               } catch (err) {

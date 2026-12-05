@@ -176,6 +176,86 @@ export const promoteSnapshotSchema = z.object({
   publishedBy: z.string().min(1).optional(),
 });
 
+export const openApiResyncSchema = z.object({
+  apiId: z.string().min(1),
+  spec: z.union([z.record(z.unknown()), z.string().min(1)]),
+  basePath: z.string().min(1).startsWith("/").optional(),
+  upstreamUrl: z.string().min(1).optional(),
+  pruneRemovedRoutes: z.boolean().default(false),
+});
+
+export const gitopsBundleSchema = z.object({
+  schemaVersion: z.literal("gateway.gitops/v1").default("gateway.gitops/v1"),
+  exportedAt: z.string().optional(),
+  apis: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        slug: z.string().min(1),
+        version: z.string().min(1).default("v1"),
+        protocol: apiProtocolSchema.default("REST"),
+        basePath: z.string().min(1).startsWith("/"),
+        status: apiStatusSchema.default("ACTIVE"),
+        tags: z.array(z.string()).default([]),
+        routes: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              method: httpMethodSchema,
+              pathPattern: z.string().min(1).startsWith("/"),
+              mockEnabled: z.boolean().default(false),
+              mockResponseJson: mockResponseSchema.optional(),
+            })
+          )
+          .default([]),
+      })
+    )
+    .default([]),
+  policies: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        scopeType: policyScopeSchema,
+        scopeId: z.string().nullable().optional(),
+        stage: z.number().int().min(1).max(8),
+        policyType: z.string().min(1),
+        configJson: z.record(z.unknown()),
+        enabled: z.boolean().default(true),
+        priority: z.number().int().default(0),
+      })
+    )
+    .default([]),
+  policyTemplates: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        description: z.string().default(""),
+        policiesJson: z.array(
+          z.object({
+            stage: z.number().int().min(1).max(8),
+            policy_type: z.string().min(1),
+            config_json: z.record(z.unknown()),
+            enabled: z.boolean().optional(),
+          })
+        ),
+      })
+    )
+    .default([]),
+  aliases: z
+    .array(
+      z.object({
+        env: aliasEnvSchema.default("DEV"),
+        name: z.string().min(1).regex(/^[A-Z0-9_]+$/),
+        isSecret: z.boolean().default(false),
+        value: z.string().nullable().optional(),
+        placeholder: z.string().optional(),
+      })
+    )
+    .default([]),
+});
+
 export const executePlaygroundSchema = z.object({
   method: httpMethodSchema,
   path: z.string().min(1).startsWith("/"),

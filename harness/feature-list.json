@@ -488,9 +488,9 @@
         "OpenAPI Re-Sync memperbarui route tanpa menghapus policy yang sudah menempel pada route lama"
       ],
       "verification_command": "pnpm --dir control-plane test gitops",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T05:26:15Z",
+      "notes": "Implemented GET /api/v1/export (JSON/YAML without leaking secret alias values), POST /api/v1/import (declarative bundle upsert + RBAC guard), POST /api/v1/openapi/resync (preserving existing route IDs and attached policies), plus ApisView GitOps & Re-Sync UI; gitops.test.ts (2/2) and ./harness/verify.sh M10 passed."
     },
     {
       "id": "M10-02",
