@@ -22,7 +22,7 @@ Ikuti protokol di AGENTS.md:
 1. Baca harness/feature-list.json, `git status`, dan `git log -n 5 --oneline`.
 2. Ambil SATU fitur berikutnya yang berstatus "pending" dengan semua dependencies sudah "verified".
 3. Baca bagian relevan di docs/api-gateway-knowledge-base.md untuk fitur tersebut.
-4. Implementasikan fitur + unit/integration test yang menguji semua acceptance_criteria.
+4. Implementasikan fitur + unit/integration test yang menguji semua acceptance_criteria. Jika fitur mengubah instalasi, env vars, endpoint `/api/v1/*`, atau perilaku pipeline/arsitektur, perbarui `docs/index.html` (pertahankan tema monokrom hitam-putih).
 5. Jalankan verification_command fitur dan `./harness/verify.sh <MILESTONE>`.
 6. Jika exit code 0: update harness/feature-list.json menjadi "verified" dan lakukan git commit. Jika gagal 2x dengan error yang sama, berhenti dan catat akar masalahnya.
 ```
@@ -33,5 +33,6 @@ Ikuti protokol di AGENTS.md:
 Jalankan audit menyeluruh terhadap perubahan terakhir:
 1. Jalankan `./harness/verify.sh all`.
 2. Periksa kepatuhan terhadap 6 Hard Invariants di AGENTS.md (terutama zero DB di data-plane, lock-free ArcSwap, RFC 7807 error format, dan constant-time API key check).
-3. Laporkan temuan apa pun beserta file dan nomor barisnya sebelum saya merge.
+3. Pastikan `docs/index.html` tetap mutakhir apabila ada perubahan fitur yang memengaruhi dokumentasi instalasi atau referensi API.
+4. Laporkan temuan apa pun beserta file dan nomor barisnya sebelum saya merge.
 ```

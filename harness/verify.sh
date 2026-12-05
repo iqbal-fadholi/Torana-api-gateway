@@ -29,10 +29,13 @@ check_invariants() {
     fi
   fi
 
-  # Invariant 3: Validasi JSON feature-list & schema jika ada
+  # Invariant 3: Validasi JSON feature-list, schema & dokumentasi HTML jika ada
   python3 -m json.tool harness/feature-list.json > /dev/null || fail "harness/feature-list.json bukan JSON valid."
   if [[ -f "shared/schemas/config-snapshot.schema.json" ]]; then
     python3 -m json.tool shared/schemas/config-snapshot.schema.json > /dev/null || fail "config-snapshot.schema.json bukan JSON valid."
+  fi
+  if [[ -f "docs/index.html" ]]; then
+    python3 -c "from html.parser import HTMLParser; p=HTMLParser(); p.feed(open('docs/index.html', encoding='utf-8').read())" || fail "docs/index.html bukan HTML valid."
   fi
 
   echo "Invariants OK."

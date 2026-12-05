@@ -6,8 +6,9 @@ Dokumen ini adalah kontrak kerja wajib untuk setiap sesi **Antigravity IDE / Har
 
 Sebelum menulis atau mengubah satu baris kode pun, agen **wajib** membaca:
 1. `docs/api-gateway-knowledge-base.md` — Spesifikasi fitur lengkap, 8-Stage Policy Pipeline, skema PostgreSQL, dan kontrak JSON `ConfigSnapshot`.
-2. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M6`), status terkini, dependensi, dan kriteria penerimaan.
-3. `git status` dan `git log -n 5 --oneline` — Konteks perubahan terakhir.
+2. `docs/index.html` — Dokumentasi teknis & panduan instalasi standar (HTML monokrom hitam-putih).
+3. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M6`), status terkini, dependensi, dan kriteria penerimaan.
+4. `git status` dan `git log -n 5 --oneline` — Konteks perubahan terakhir.
 
 ## 2. Aturan Arsitektur Tidak Bisa Ditawar (Hard Invariants)
 
@@ -37,7 +38,7 @@ Setiap sesi agen harus mengikuti siklus ketat ini:
 
 1. **Orient:** Baca `harness/feature-list.json` dan cari **1 fitur** berstatus `"pending"` (atau `"in_progress"`) yang seluruh `dependencies`-nya sudah `"verified"`.
 2. **Claim:** Ubah status fitur tersebut di `harness/feature-list.json` menjadi `"in_progress"` sebelum mulai coding.
-3. **Implement:** Tulis kode bersih dan modular sesuai struktur direktori di `docs/api-gateway-knowledge-base.md`. Jangan mengimplementasikan fitur di luar cakupan fitur yang sedang dikerjakan.
+3. **Implement:** Tulis kode bersih dan modular sesuai struktur direktori di `docs/api-gateway-knowledge-base.md`. Jangan mengimplementasikan fitur di luar cakupan fitur yang sedang dikerjakan. Jika perubahan memengaruhi alur instalasi, environment variables, endpoint `/api/v1/*` / `/internal/*`, arsitektur, atau pipeline 8-stage, perbarui pula `docs/index.html` agar tetap sinkron (pertahankan gaya monokrom hitam-putih).
 4. **Test & Verify:**
    - Tulis unit/integration test yang mencakup seluruh `acceptance_criteria` fitur tersebut.
    - Jalankan `./harness/verify.sh <MILESTONE>` (mis. `./harness/verify.sh M2`) dan `verification_command` spesifik fitur.
@@ -66,3 +67,5 @@ Setiap sesi agen harus mengikuti siklus ketat ini:
   - Gunakan `docker compose` atau `podman compose` sesuai runtime yang tersedia di environment (pada shell non-interaktif tanpa alias `docker=podman`, gunakan `podman compose -f infra/docker-compose.yml ...` jika Podman yang terpasang).
 - **Shared Contract (`shared/schemas/`):**
   - Setiap perubahan pada `config-snapshot.schema.json` wajib disinkronkan secara bersamaan pada struct Rust (`data-plane/src/config/mod.rs`) dan tipe TypeScript (`control-plane/src/compiler/types.ts`).
+- **Dokumentasi (`docs/index.html`):**
+  - Setiap perubahan fitur yang berdampak pada instalasi, konfigurasi env, endpoint API, RBAC/monetisasi, atau arsitektur wajib memperbarui `docs/index.html` dengan tetap mempertahankan desain monokrom hitam-putih serta validitas HTML (`harness/verify.sh`).
