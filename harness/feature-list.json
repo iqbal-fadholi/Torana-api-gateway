@@ -436,9 +436,9 @@
         "Tersedia minimal 3 Policy Presets 1-klik dan tombol Quick Fix untuk error konflik compiler (mis. Traffic Optimization tanpa Auth)"
       ],
       "verification_command": "pnpm --dir control-plane test",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T04:59:57Z",
+      "notes": "Upgraded PolicyDesigner.tsx with lucide-react icons on 8 stages, scope pills, Settings | Effective JSON | Diff inspector tabs, 3 1-click Policy Presets, and interactive compiler conflict Quick Fix actions; all 7/7 Control Plane test files (17 tests) and ./harness/verify.sh M9 passed."
     },
     {
       "id": "M9-02",

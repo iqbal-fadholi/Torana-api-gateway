@@ -1,6 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { Code2, GitCompare, Settings2, Sparkles, Wrench } from "lucide-react";
+import {
+  POLICY_PRESETS,
+  computeJsonLineDiff,
+  detectQuickFixes,
+  extractEffectiveSliceForTarget,
+  findDuplicateRoutingPolicies,
+  type PolicyPreset,
+  type QuickFixSuggestion,
+} from "@/lib/policy-designer-helpers";
 import { AlertIcon, CheckCircleIcon, ChevronDownIcon, EditBoxIcon, StageIcon } from "./icons";
 import {
   STAGE_DEFINITIONS,
@@ -12,6 +22,7 @@ import {
   type PolicyScopeType,
   type PreviewResult,
   type RouteRecord,
+  type SnapshotRecord,
 } from "./types";
 
 interface PolicyDesignerProps {
@@ -22,6 +33,7 @@ interface PolicyDesignerProps {
   apps: ApplicationRecord[];
   target: DesignerTarget;
   preview: PreviewResult | null;
+  latestSnapshot?: SnapshotRecord | null;
   busy: boolean;
   onSavePolicy: (params: {
     existingId?: string;
@@ -192,6 +204,7 @@ export default function PolicyDesigner({
   apps,
   target,
   preview,
+  latestSnapshot,
   busy,
   onSavePolicy,
   onTogglePolicy,
@@ -199,8 +212,10 @@ export default function PolicyDesigner({
   onRefreshPreview,
 }: PolicyDesignerProps) {
   const [selectedStage, setSelectedStage] = useState<number>(3);
-  const [inspectorTab, setInspectorTab] = useState<"settings" | "effective">("settings");
+  const [inspectorTab, setInspectorTab] = useState<"settings" | "effective" | "diff">("settings");
   const [rawJsonMode, setRawJsonMode] = useState(false);
+  const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
+  const [applyingFixId, setApplyingFixId] = useState<string | null>(null);
 
   const stageSummaryMap = useMemo(() => {
     const map = new Map<
@@ -341,25 +356,144 @@ export default function PolicyDesigner({
     });
   }
 
-  const effectivePreviewData = useMemo(() => {
-    if (!preview?.snapshot) return null;
-    if (target.kind === "ROUTE") {
-      const routeSpec = preview.snapshot.routes.find((r) => r.route_id === target.routeId);
-      return routeSpec ?? preview.snapshot;
-    }
-    if (target.kind === "API") {
-      return {
-        global_threat_protection: preview.snapshot.global_threat_protection,
-        routes: preview.snapshot.routes.filter((r) => r.api_id === target.apiId),
-      };
-    }
-    return {
-      global_threat_protection: preview.snapshot.global_threat_protection,
-      routes_count: preview.snapshot.routes.length,
-    };
-  }, [preview, target]);
+  const effectivePreviewData = useMemo(
+    () =>
+      extractEffectiveSliceForTarget(
+        preview?.snapshot as Record<string, unknown> | undefined,
+        target
+      ),
+    [preview, target]
+  );
+
+  const publishedSliceData = useMemo(
+    () => extractEffectiveSliceForTarget(latestSnapshot?.payloadJson ?? null, target),
+    [latestSnapshot, target]
+  );
+
+  const diffSummary = useMemo(
+    () => computeJsonLineDiff(publishedSliceData, effectivePreviewData),
+    [publishedSliceData, effectivePreviewData]
+  );
 
   const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
+  const quickFixes = useMemo(
+    () => (preview && !preview.valid ? detectQuickFixes(preview.errors) : []),
+    [preview]
+  );
+
+  async function handleApplyPreset(preset: PolicyPreset) {
+    const scopeType: PolicyScopeType =
+      target.kind === "ROUTE" ? "METHOD" : apis.length > 0 ? "API" : "METHOD";
+    const scopeId = resolveScopeId(scopeType, target, routes, apis);
+    if (!scopeId) return;
+
+    setApplyingPresetId(preset.id);
+    try {
+      for (const entry of preset.policies) {
+        if (entry.stage === 5 && target.kind === "ROUTE") {
+          const route = routes.find((r) => r.id === target.routeId);
+          if (route) {
+            for (const dup of findDuplicateRoutingPolicies(route, policies)) {
+              if (dup.scopeType !== scopeType || dup.scopeId !== scopeId) {
+                await onTogglePolicy(dup);
+              }
+            }
+          }
+        }
+        const existing = policies.find(
+          (p) =>
+            p.stage === entry.stage &&
+            p.scopeType === scopeType &&
+            (p.scopeId ?? null) === scopeId
+        );
+        await onSavePolicy({
+          existingId: existing?.id,
+          scopeType,
+          scopeId,
+          stage: entry.stage,
+          policyType: entry.policyType,
+          configJson: entry.configJson,
+          enabled: true,
+          priority: existing?.priority ?? 0,
+        });
+      }
+      await onRefreshPreview();
+    } finally {
+      setApplyingPresetId(null);
+    }
+  }
+
+  async function handleRunQuickFix(fix: QuickFixSuggestion) {
+    setApplyingFixId(fix.id);
+    try {
+      const route = routes.find((r) => r.id === fix.routeId);
+      if (fix.kind === "ENABLE_AUTH") {
+        const disabledAuth = policies.find(
+          (p) =>
+            !p.enabled &&
+            (p.stage === 3 || p.policyType === "IDENTIFY_AND_AUTHORIZE") &&
+            (p.scopeId === fix.routeId || (route && p.scopeId === route.apiId))
+        );
+        if (disabledAuth) {
+          await onTogglePolicy(disabledAuth);
+        } else {
+          const authDef = STAGE_DEFINITIONS.find((s) => s.stage === 3);
+          await onSavePolicy({
+            scopeType: "METHOD",
+            scopeId: fix.routeId,
+            stage: 3,
+            policyType: "IDENTIFY_AND_AUTHORIZE",
+            configJson: authDef?.defaultConfig ?? {
+              methods: ["API_KEY"],
+              lookup_mode: "REGISTERED_APPS",
+              api_key_header: "X-API-Key",
+              allowed_app_ids: [],
+            },
+            enabled: true,
+            priority: 0,
+          });
+        }
+        setSelectedStage(3);
+      } else if (fix.kind === "ADD_ROUTING") {
+        const disabledRouting = policies.find(
+          (p) =>
+            !p.enabled &&
+            (p.stage === 5 || p.policyType === "ROUTING") &&
+            (p.scopeId === fix.routeId || (route && p.scopeId === route.apiId))
+        );
+        if (disabledRouting) {
+          await onTogglePolicy(disabledRouting);
+        } else {
+          const routingDef = STAGE_DEFINITIONS.find((s) => s.stage === 5);
+          await onSavePolicy({
+            scopeType: "METHOD",
+            scopeId: fix.routeId,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: routingDef?.defaultConfig ?? {
+              strategy: "STRAIGHT_THROUGH",
+              connect_timeout_ms: 2000,
+              read_timeout_ms: 5000,
+              upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }],
+            },
+            enabled: true,
+            priority: 0,
+          });
+        }
+        setSelectedStage(5);
+      } else if (fix.kind === "RESOLVE_ROUTING_CONFLICT" && route) {
+        const toDisable = findDuplicateRoutingPolicies(route, policies);
+        for (const pol of toDisable) {
+          await onTogglePolicy(pol);
+        }
+        setSelectedStage(5);
+      }
+      setInspectorTab("settings");
+      await onRefreshPreview();
+    } finally {
+      setApplyingFixId(null);
+    }
+  }
 
   return (
     <div className="gw-designer-layout">
@@ -386,6 +520,27 @@ export default function PolicyDesigner({
           </button>
         </div>
 
+        <div className="gw-presets-bar" aria-label="1-Click Policy Presets">
+          <span className="gw-presets-label">
+            <Sparkles size={13} strokeWidth={2} aria-hidden="true" />
+            1-Click Presets:
+          </span>
+          <div className="gw-presets-actions">
+            {POLICY_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="gw-btn sm gw-preset-btn"
+                title={preset.summary}
+                disabled={busy || Boolean(applyingPresetId) || (apis.length === 0 && routes.length === 0)}
+                onClick={() => void handleApplyPreset(preset)}
+              >
+                {applyingPresetId === preset.id ? "Applying..." : preset.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {conflictCount > 0 && preview && (
           <div className="gw-conflict-box">
             <strong>Policy Compiler Validation ({env}):</strong>
@@ -394,6 +549,22 @@ export default function PolicyDesigner({
                 <li key={i}>{err}</li>
               ))}
             </ul>
+            {quickFixes.length > 0 && (
+              <div className="gw-quickfix-list">
+                {quickFixes.map((fix) => (
+                  <button
+                    key={fix.id}
+                    type="button"
+                    className="gw-btn sm gw-quickfix-btn"
+                    disabled={busy || Boolean(applyingFixId)}
+                    onClick={() => void handleRunQuickFix(fix)}
+                  >
+                    <Wrench size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>{applyingFixId === fix.id ? "Fixing..." : `Quick Fix: ${fix.label}`}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -482,20 +653,41 @@ export default function PolicyDesigner({
 
       {/* Right Inspector Drawer */}
       <aside className="gw-inspector">
-        <div className="gw-inspector-tabs">
+        <div className="gw-inspector-tabs" role="tablist" aria-label="Policy Inspector Views">
           <button
             type="button"
+            role="tab"
+            aria-selected={inspectorTab === "settings"}
             className={`gw-inspector-tab ${inspectorTab === "settings" ? "active" : ""}`}
             onClick={() => setInspectorTab("settings")}
           >
-            Settings
+            <Settings2 size={14} strokeWidth={1.9} aria-hidden="true" />
+            <span>Settings</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={inspectorTab === "effective"}
             className={`gw-inspector-tab ${inspectorTab === "effective" ? "active" : ""}`}
             onClick={() => setInspectorTab("effective")}
           >
-            Effective JSON
+            <Code2 size={14} strokeWidth={1.9} aria-hidden="true" />
+            <span>Effective JSON</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === "diff"}
+            className={`gw-inspector-tab ${inspectorTab === "diff" ? "active" : ""}`}
+            onClick={() => setInspectorTab("diff")}
+          >
+            <GitCompare size={14} strokeWidth={1.9} aria-hidden="true" />
+            <span>Diff</span>
+            {diffSummary.hasChanges && (
+              <span className="gw-diff-count-pill">
+                +{diffSummary.added}/-{diffSummary.removed}
+              </span>
+            )}
           </button>
         </div>
 
@@ -624,7 +816,7 @@ export default function PolicyDesigner({
               </div>
             </div>
           </form>
-        ) : (
+        ) : inspectorTab === "effective" ? (
           <div className="gw-inspector-body">
             <div className="gw-inspector-heading" style={{ marginBottom: "10px" }}>
               <h2>Compiled Effective Policy</h2>
@@ -648,6 +840,33 @@ export default function PolicyDesigner({
             <pre className="gw-pre">
               {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
             </pre>
+          </div>
+        ) : (
+          <div className="gw-inspector-body">
+            <div className="gw-inspector-heading" style={{ marginBottom: "10px" }}>
+              <h2>Draft vs Published Diff</h2>
+              <span className="gw-stage-counter">
+                {latestSnapshot ? `Published v${latestSnapshot.version}` : "No snapshot yet"}
+              </span>
+            </div>
+            <p className="gw-inspector-desc">
+              Comparing {latestSnapshot ? `published v${latestSnapshot.version}` : "empty baseline"} against{" "}
+              <strong>{env}</strong> draft preview ({diffSummary.added} added, {diffSummary.removed} removed)
+            </p>
+            {!diffSummary.hasChanges ? (
+              <div className="gw-diff-empty">No differences between published snapshot and draft preview.</div>
+            ) : (
+              <div className="gw-diff-view" role="region" aria-label="Effective policy line diff">
+                {diffSummary.lines.map((entry, idx) => (
+                  <div key={idx} className={`gw-diff-line ${entry.kind}`}>
+                    <span className="gw-diff-marker">
+                      {entry.kind === "add" ? "+" : entry.kind === "remove" ? "-" : " "}
+                    </span>
+                    <span className="gw-diff-code">{entry.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </aside>

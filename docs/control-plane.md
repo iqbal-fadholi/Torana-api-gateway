@@ -24,6 +24,7 @@ control-plane/
     │   ├── api-helpers.ts          # Zod body parser, prefixed UUIDs, audit_logs writer, PG error mapper
     │   ├── crypto.ts               # gw_live_* API key generator, SHA-256 hash, AES-256-GCM alias encryption
     │   ├── openapi.ts              # OpenAPI 3.0 parser (servers, basePath, paths/methods -> routes + upstream)
+    │   ├── policy-designer-helpers.ts # Policy presets, compiler conflict Quick Fixes & JSON Diff helpers
     │   ├── rbac.ts                 # 5 functional privileges, team membership check, Stage 1/Alias security guard
     │   ├── redis.ts                # publishConfigUpdated() on gateway:config:updated
     │   ├── analytics.ts            # Redis event & quota aggregation (p50/p95/p99, 4xx/5xx, top APIs)
@@ -35,14 +36,14 @@ control-plane/
     ├── components/                 # Next.js Admin Console UI
     │   ├── GatewayConsole.tsx      # Root workspace state, env/actor switchers, snapshot preview & publish
     │   ├── ApisView.tsx            # API Registry, Route CRUD, Mock toggle, OpenAPI 3.0 Importer
-    │   ├── PolicyDesigner.tsx      # Visual 8-Stage Policy Editor + Scope Precedence + Effective JSON Preview
+    │   ├── PolicyDesigner.tsx      # Hybrid 8-Stage Policy Editor + Presets + Quick Fix + Settings|Effective|Diff
     │   ├── TemplatesView.tsx       # Reusable multi-stage policy template manager & 1-click apply
     │   ├── AliasesView.tsx         # DEV/STAGING/PROD alias manager with secret encryption toggle
     │   ├── ConsumersView.tsx       # Consumer Applications, API Key issuance, Packages, Plans, Subscriptions
     │   ├── AnalyticsView.tsx       # Observability dashboard (KPIs, latency percentiles, top APIs, quotas)
     │   ├── UserSettingsView.tsx    # RBAC actor simulator, Team management, Snapshot inspector, Audit Trail
     │   ├── types.ts                # UI view models & STAGE_DEFINITIONS metadata
-    │   └── icons.tsx               # Monochrome SVG icon primitives
+    │   └── icons.tsx               # Lucide-backed stage & status icon primitives + navigation glyphs
     └── __tests__/                  # Vitest integration & unit test suites
 ```
 
@@ -196,7 +197,7 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 | View Component | Capabilities |
 | --- | --- |
 | **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, jump to Policy Designer for any API or route, and import OpenAPI 3.0 JSON specs. |
-| **`PolicyDesigner.tsx`** | Visual 8-Stage Pipeline designer supporting `GLOBAL`, `API`, and `ROUTE` targets; displays effective scope badges (`Global`, `Method Override`, `Resource`, `API`), stage-specific forms, policy enable/disable switches, and live compiled `ConfigSnapshot` / `EffectivePolicy` JSON preview with compiler error diagnostics. |
+| **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, and tabbed right inspector (`Settings \| Effective JSON \| Diff` comparing published snapshot vs draft preview). |
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
 | **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
