@@ -71,11 +71,28 @@ export interface PolicyTemplateRecord {
   createdAt?: string;
 }
 
+export interface ApiKeyEntryRecord {
+  id: string;
+  hash: string;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
 export interface ApplicationRecord {
   id: string;
   name: string;
   status: string;
   apiKeyHash: string;
+  apiKeyEntries?: ApiKeyEntryRecord[];
+}
+
+export interface SessionInfoState {
+  authenticated: boolean;
+  mode: string;
+  actor: string | null;
+  teamId?: string | null;
+  privileges: string[];
+  devActorSwitcherEnabled: boolean;
 }
 
 export interface AliasRecord {

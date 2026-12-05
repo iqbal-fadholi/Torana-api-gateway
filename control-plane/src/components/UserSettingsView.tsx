@@ -3,7 +3,13 @@
 import { useState } from "react";
 import { GitCompare, RotateCcw } from "lucide-react";
 import type { DiffLine } from "@/lib/policy-designer-helpers";
-import type { AuditLogRecord, EnvName, SnapshotRecord, TeamRecord } from "./types";
+import type {
+  AuditLogRecord,
+  EnvName,
+  SessionInfoState,
+  SnapshotRecord,
+  TeamRecord,
+} from "./types";
 
 const PRIVILEGES = [
   "MANAGE_APIS",
@@ -24,6 +30,9 @@ interface UserSettingsViewProps {
   env: EnvName;
   activeActor: string;
   onChangeActor: (actor: string) => void;
+  sessionInfo?: SessionInfoState | null;
+  onLoginSession?: (input: { actorId: string; password: string }) => Promise<void>;
+  onLogoutSession?: () => Promise<void>;
   teams: TeamRecord[];
   snapshots: SnapshotRecord[];
   auditLogs: AuditLogRecord[];
@@ -45,6 +54,9 @@ export default function UserSettingsView({
   env,
   activeActor,
   onChangeActor,
+  sessionInfo,
+  onLoginSession,
+  onLogoutSession,
   teams,
   snapshots,
   auditLogs,
@@ -55,6 +67,8 @@ export default function UserSettingsView({
   onLoadSnapshotDiff,
 }: UserSettingsViewProps) {
   const [subTab, setSubTab] = useState<"teams" | "snapshots" | "audit">(initialSubTab);
+  const [loginActor, setLoginActor] = useState(activeActor || "admin");
+  const [loginPassword, setLoginPassword] = useState("");
   const [teamName, setTeamName] = useState("");
   const [teamMember, setTeamMember] = useState("");
   const [teamPrivs, setTeamPrivs] = useState<string[]>([
@@ -119,19 +133,91 @@ export default function UserSettingsView({
       {subTab === "teams" && (
         <div className="gw-grid-2">
           <section className="gw-card">
-            <h2 className="gw-card-title">Active Session Identity (RBAC)</h2>
-            <div className="gw-field" style={{ paddingBottom: "14px", borderBottom: "1px solid var(--border)" }}>
-              <label>x-actor-id Header</label>
-              <input
-                className="gw-input gw-mono"
-                value={activeActor}
-                onChange={(e) => onChangeActor(e.target.value)}
-                placeholder="admin"
-              />
-              <div className="gw-field-hint">
-                Default is <code>admin</code>. Switch to a team member ID to test RBAC enforcement (403 on restricted mutations).
+            <h2 className="gw-card-title">Control Plane Session & RBAC</h2>
+            <div
+              style={{
+                paddingBottom: "14px",
+                marginBottom: "14px",
+                borderBottom: "1px solid var(--border)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+                <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>
+                  Session Mode:{" "}
+                  <code>{sessionInfo?.mode ?? "dev-actor-header"}</code>
+                </span>
+                <span
+                  className={`gw-badge ${sessionInfo?.authenticated ? "ok" : "warn"}`}
+                >
+                  {sessionInfo?.authenticated
+                    ? `Signed in: ${sessionInfo.actor}`
+                    : "Signed out"}
+                </span>
               </div>
+
+              {onLoginSession && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    await onLoginSession({ actorId: loginActor, password: loginPassword });
+                    setLoginPassword("");
+                  }}
+                  style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "8px", alignItems: "end" }}
+                >
+                  <div className="gw-field" style={{ marginBottom: 0 }}>
+                    <label>Actor ID</label>
+                    <input
+                      className="gw-input gw-mono"
+                      value={loginActor}
+                      onChange={(e) => setLoginActor(e.target.value)}
+                      placeholder="admin"
+                      required
+                    />
+                  </div>
+                  <div className="gw-field" style={{ marginBottom: 0 }}>
+                    <label>Password</label>
+                    <input
+                      type="password"
+                      className="gw-input"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="Control plane password"
+                      required
+                    />
+                  </div>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button type="submit" className="gw-btn primary" disabled={busy}>
+                      Sign In
+                    </button>
+                    {onLogoutSession && sessionInfo?.mode === "session" && (
+                      <button
+                        type="button"
+                        className="gw-btn"
+                        disabled={busy}
+                        onClick={() => void onLogoutSession()}
+                      >
+                        Sign Out
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
             </div>
+
+            {(sessionInfo?.devActorSwitcherEnabled ?? true) && (
+              <div className="gw-field" style={{ paddingBottom: "14px", borderBottom: "1px solid var(--border)" }}>
+                <label>Dev Actor Switcher (`x-actor-id`)</label>
+                <input
+                  className="gw-input gw-mono"
+                  value={activeActor}
+                  onChange={(e) => onChangeActor(e.target.value)}
+                  placeholder="admin"
+                />
+                <div className="gw-field-hint">
+                  Enabled only when <code>DEV_ACTOR_SWITCHER=true</code>. Switch actor ID to test RBAC enforcement (403 on restricted mutations).
+                </div>
+              </div>
+            )}
 
             <h2 className="gw-card-title" style={{ marginTop: "14px" }}>
               Create RBAC Team

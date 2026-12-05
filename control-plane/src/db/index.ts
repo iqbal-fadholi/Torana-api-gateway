@@ -177,6 +177,9 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO team_members (id, team_id, actor_id)
 VALUES ('tm_admin', 'team_platform_admin', 'admin')
 ON CONFLICT (team_id, actor_id) DO NOTHING;
+
+ALTER TABLE applications
+ADD COLUMN IF NOT EXISTS api_key_entries JSONB NOT NULL DEFAULT '[]'::jsonb;
 `;
 
 export async function ensureDatabaseSchema(): Promise<void> {

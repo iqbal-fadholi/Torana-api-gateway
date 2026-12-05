@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
@@ -550,19 +550,79 @@ fn claim_value_matches(actual: &serde_json::Value, expected: &serde_json::Value)
     }
 }
 
+fn parse_rfc3339_utc_secs(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_suffix('Z')
+        .or_else(|| trimmed.strip_suffix("+00:00"))?;
+    let (date_part, time_part) = body.split_once('T')?;
+    let mut date_it = date_part.split('-');
+    let year: i64 = date_it.next()?.parse().ok()?;
+    let month: u32 = date_it.next()?.parse().ok()?;
+    let day: u32 = date_it.next()?.parse().ok()?;
+    if date_it.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let time_hms = time_part.split('.').next()?;
+    let mut time_it = time_hms.split(':');
+    let hour: u64 = time_it.next()?.parse().ok()?;
+    let min: u64 = time_it.next()?.parse().ok()?;
+    let sec: u64 = time_it.next()?.parse().ok()?;
+    if time_it.next().is_some() || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+fn is_api_key_entry_active(expires_at: Option<&str>, now_secs: u64) -> bool {
+    match expires_at {
+        None => true,
+        Some(ts) => parse_rfc3339_utc_secs(ts).is_some_and(|exp| exp > now_secs),
+    }
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn authenticate_api_key(
     policy: &IdentifyAndAuthorizePolicy,
     applications: &HashMap<String, ApplicationConfig>,
     raw_key: &str,
 ) -> Result<AuthIdentity, AuthError> {
     let candidate_hash = hash_api_key(raw_key);
+    let now_secs = current_unix_secs();
     let mut matched_app_id: Option<&str> = None;
 
     for (app_id, app_cfg) in applications {
         let mut app_matched = false;
-        for stored_hash in &app_cfg.api_key_hashes {
-            if constant_time_hash_matches(&candidate_hash, stored_hash) {
-                app_matched = true;
+        if let Some(entries) = &app_cfg.api_key_entries {
+            for entry in entries {
+                if constant_time_hash_matches(&candidate_hash, &entry.hash)
+                    && is_api_key_entry_active(entry.expires_at.as_deref(), now_secs)
+                {
+                    app_matched = true;
+                }
+            }
+        } else {
+            for stored_hash in &app_cfg.api_key_hashes {
+                if constant_time_hash_matches(&candidate_hash, stored_hash) {
+                    app_matched = true;
+                }
             }
         }
         if app_matched && matched_app_id.is_none() {
@@ -980,16 +1040,14 @@ mod tests {
             "app_allowed".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("secret-key-1")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
         apps.insert(
             "app_other".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("other-key-2")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 
@@ -1197,8 +1255,7 @@ mod tests {
             "app_mobile".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("mobile-secret-key")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 
@@ -1591,5 +1648,74 @@ mod tests {
         assert_eq!(upstream_hits.load(Ordering::SeqCst), 3);
 
         let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn api_key_grace_period_and_expiry_enforcement() {
+        use crate::config::ApiKeyEntry;
+
+        let mut apps = HashMap::new();
+        apps.insert(
+            "app_rotating".to_string(),
+            ApplicationConfig {
+                api_key_hashes: vec![
+                    hash_api_key("old-grace-key"),
+                    hash_api_key("new-primary-key"),
+                ],
+                api_key_entries: Some(vec![
+                    ApiKeyEntry {
+                        hash: hash_api_key("old-grace-key"),
+                        expires_at: Some("2099-01-01T00:00:00Z".to_string()),
+                    },
+                    ApiKeyEntry {
+                        hash: hash_api_key("expired-key"),
+                        expires_at: Some("2020-01-01T00:00:00Z".to_string()),
+                    },
+                    ApiKeyEntry {
+                        hash: hash_api_key("new-primary-key"),
+                        expires_at: None,
+                    },
+                ]),
+                ..Default::default()
+            },
+        );
+
+        let policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::ApiKey],
+            lookup_mode: LookupMode::RegisteredApps,
+            api_key_header: Some("X-API-Key".to_string()),
+            allowed_app_ids: vec!["app_rotating".to_string()],
+            ..Default::default()
+        };
+        let jwks = JwksCache::default();
+
+        // Both active primary key AND unexpired grace-period key succeed
+        let mut req_new = RequestHeader::build("GET", b"/v1/test", None).expect("req");
+        req_new
+            .insert_header("X-API-Key", "new-primary-key")
+            .expect("hdr");
+        let id_new = authenticate_request(&policy, &apps, &req_new, &jwks)
+            .await
+            .expect("new key valid");
+        assert_eq!(id_new.application_id, "app_rotating");
+
+        let mut req_grace = RequestHeader::build("GET", b"/v1/test", None).expect("req");
+        req_grace
+            .insert_header("X-API-Key", "old-grace-key")
+            .expect("hdr");
+        let id_grace = authenticate_request(&policy, &apps, &req_grace, &jwks)
+            .await
+            .expect("grace key valid");
+        assert_eq!(id_grace.application_id, "app_rotating");
+
+        // Expired grace key is rejected with InvalidCredentials (401)
+        let mut req_expired = RequestHeader::build("GET", b"/v1/test", None).expect("req");
+        req_expired
+            .insert_header("X-API-Key", "expired-key")
+            .expect("hdr");
+        assert_eq!(
+            authenticate_request(&policy, &apps, &req_expired, &jwks).await,
+            Err(AuthError::InvalidCredentials)
+        );
     }
 }

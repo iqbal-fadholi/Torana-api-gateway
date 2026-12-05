@@ -1,11 +1,7 @@
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { applications, ensureDatabaseSchema, getDb } from "@/db";
-import {
-  handleDbError,
-  parseJsonBody,
-  recordAuditLog,
-} from "@/lib/api-helpers";
+import { handleDbError, newId, parseJsonBody, recordAuditLog } from "@/lib/api-helpers";
 import { generateApiKey, hashApiKey } from "@/lib/crypto";
 import { ALL_FUNCTIONAL_PRIVILEGES, requirePrivilege } from "@/lib/rbac";
 import { updateApplicationSchema } from "@/lib/validation";
@@ -48,6 +44,19 @@ export async function PATCH(request: Request, context: RouteContext) {
     await ensureDatabaseSchema();
     const db = getDb();
 
+    const [existing] = await db
+      .select()
+      .from(applications)
+      .where(eq(applications.id, id))
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json(
+        { error: "Application not found" },
+        { status: 404 }
+      );
+    }
+
     let rotatedKey: string | undefined;
     const updateValues: Partial<typeof applications.$inferInsert> = {
       updatedAt: new Date(),
@@ -63,9 +72,68 @@ export async function PATCH(request: Request, context: RouteContext) {
       updateValues.allowedIps = parsed.data.allowedIps;
     }
     if (parsed.data.status !== undefined) updateValues.status = parsed.data.status;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let nextEntries = Array.isArray(existing.apiKeyEntries)
+      ? existing.apiKeyEntries.filter((entry) => {
+          if (!entry.expiresAt) return true;
+          const expMs = Date.parse(entry.expiresAt);
+          return Number.isFinite(expMs) && expMs > nowMs;
+        })
+      : [];
+
+    if (nextEntries.length === 0 && existing.apiKeyHash) {
+      nextEntries = [
+        {
+          id: newId("key"),
+          hash: existing.apiKeyHash,
+          createdAt: existing.createdAt?.toISOString() ?? nowIso,
+          expiresAt: null,
+        },
+      ];
+    }
+
+    if (parsed.data.revokeKeyId) {
+      nextEntries = nextEntries.filter((e) => e.id !== parsed.data.revokeKeyId);
+      updateValues.apiKeyEntries = nextEntries;
+      updateValues.apiKeyHash = nextEntries[0]?.hash ?? null;
+    }
+
     if (parsed.data.rotateApiKey) {
       rotatedKey = generateApiKey();
-      updateValues.apiKeyHash = hashApiKey(rotatedKey);
+      const newHash = hashApiKey(rotatedKey);
+      const graceSeconds =
+        parsed.data.gracePeriodSeconds ??
+        (parsed.data.gracePeriodHours !== undefined
+          ? Math.round(parsed.data.gracePeriodHours * 3600)
+          : 0);
+
+      if (graceSeconds > 0) {
+        const graceExpiryIso = new Date(nowMs + graceSeconds * 1000).toISOString();
+        nextEntries = nextEntries.map((entry) => {
+          if (!entry.expiresAt) {
+            return { ...entry, expiresAt: graceExpiryIso };
+          }
+          const existingExpMs = Date.parse(entry.expiresAt);
+          const cappedIso =
+            Number.isFinite(existingExpMs) && existingExpMs < nowMs + graceSeconds * 1000
+              ? entry.expiresAt
+              : graceExpiryIso;
+          return { ...entry, expiresAt: cappedIso };
+        });
+      } else {
+        nextEntries = [];
+      }
+
+      nextEntries.push({
+        id: newId("key"),
+        hash: newHash,
+        createdAt: nowIso,
+        expiresAt: null,
+      });
+      updateValues.apiKeyEntries = nextEntries;
+      updateValues.apiKeyHash = newHash;
     }
 
     const [updated] = await db
@@ -87,7 +155,11 @@ export async function PATCH(request: Request, context: RouteContext) {
       action: "UPDATE_APPLICATION",
       resourceType: "application",
       resourceId: updated.id,
-      details: { rotatedApiKey: Boolean(rotatedKey), status: updated.status },
+      details: {
+        rotatedApiKey: Boolean(rotatedKey),
+        activeKeyCount: nextEntries.length,
+        status: updated.status,
+      },
     });
 
     return NextResponse.json({

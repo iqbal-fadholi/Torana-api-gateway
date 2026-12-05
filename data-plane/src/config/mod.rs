@@ -961,9 +961,19 @@ fn validate_condition_match(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Individual hashed API key entry supporting optional grace-period expiration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyEntry {
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplicationConfig {
     pub api_key_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_entries: Option<Vec<ApiKeyEntry>>,
     pub plan_rate_limit_rpm: Option<u64>,
     pub plan_monthly_quota: Option<u64>,
 }

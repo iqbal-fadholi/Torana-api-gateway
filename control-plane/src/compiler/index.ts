@@ -60,6 +60,11 @@ export interface CompilerAliasInput {
 export interface CompilerApplicationInput {
   id: string;
   apiKeyHash: string | null;
+  apiKeyEntries?: Array<{
+    id?: string;
+    hash: string;
+    expiresAt?: string | null;
+  }>;
   status: string;
   planRateLimitRpm?: number;
   planMonthlyQuota?: number;
@@ -872,10 +877,33 @@ export function compileSnapshotFromInputs(params: {
   }
 
   const compiledApps: ConfigSnapshot["applications"] = {};
+  const compileNowMs = Date.now();
   for (const app of params.applications) {
     if (app.status !== "ACTIVE") continue;
+    const rawEntries = Array.isArray(app.apiKeyEntries) ? app.apiKeyEntries : [];
+    const activeEntries = rawEntries.filter((entry) => {
+      if (!entry.hash || entry.hash.trim().length === 0) return false;
+      if (!entry.expiresAt) return true;
+      const expMs = Date.parse(entry.expiresAt);
+      return Number.isFinite(expMs) && expMs > compileNowMs;
+    });
+    const hashSet = new Set<string>(activeEntries.map((e) => e.hash));
+    if (app.apiKeyHash && !rawEntries.some((e) => e.hash === app.apiKeyHash)) {
+      hashSet.add(app.apiKeyHash);
+    } else if (app.apiKeyHash && activeEntries.length === 0 && rawEntries.length === 0) {
+      hashSet.add(app.apiKeyHash);
+    }
+
     compiledApps[app.id] = {
-      api_key_hashes: app.apiKeyHash ? [app.apiKeyHash] : [],
+      api_key_hashes: Array.from(hashSet),
+      ...(activeEntries.length > 0
+        ? {
+            api_key_entries: activeEntries.map((e) => ({
+              hash: e.hash,
+              ...(e.expiresAt ? { expires_at: e.expiresAt } : {}),
+            })),
+          }
+        : {}),
       ...(app.planRateLimitRpm !== undefined
         ? { plan_rate_limit_rpm: app.planRateLimitRpm }
         : {}),

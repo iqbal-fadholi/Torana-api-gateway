@@ -38,6 +38,13 @@ export async function POST(request: Request) {
   const id = parsed.data.id ?? newId("app");
   const rawApiKey = parsed.data.apiKey ?? generateApiKey();
   const apiKeyHash = hashApiKey(rawApiKey);
+  const nowIso = new Date().toISOString();
+  const initialKeyEntry = {
+    id: newId("key"),
+    hash: apiKeyHash,
+    createdAt: nowIso,
+    expiresAt: null,
+  };
 
   try {
     await ensureDatabaseSchema();
@@ -49,6 +56,7 @@ export async function POST(request: Request) {
         name: parsed.data.name,
         ownerTeamId: parsed.data.ownerTeamId ?? null,
         apiKeyHash,
+        apiKeyEntries: [initialKeyEntry],
         oauthClientId: parsed.data.oauthClientId ?? null,
         allowedIps: parsed.data.allowedIps,
         status: parsed.data.status,

@@ -36,6 +36,7 @@ import type {
   PolicyTemplateRecord,
   PreviewResult,
   RouteRecord,
+  SessionInfoState,
   SnapshotRecord,
   SubscriptionRecord,
   TeamRecord,
@@ -88,6 +89,7 @@ export default function GatewayConsole() {
   const [analytics, setAnalytics] = useState<AnalyticsSummaryState | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [sessionInfo, setSessionInfo] = useState<SessionInfoState | null>(null);
 
   const [selectedApiId, setSelectedApiId] = useState<string>("");
   const [designerTarget, setDesignerTarget] = useState<DesignerTarget>({ kind: "GLOBAL" });
@@ -138,6 +140,7 @@ export default function GatewayConsole() {
         anRes,
         snapRes,
         audRes,
+        sessRes,
       ] = await Promise.all([
         fetch("/api/v1/apis", { headers: actorHeaders }),
         fetch("/api/v1/routes", { headers: actorHeaders }),
@@ -152,6 +155,7 @@ export default function GatewayConsole() {
         fetch("/api/v1/analytics/summary", { headers: actorHeaders }),
         fetch("/api/v1/snapshots", { headers: actorHeaders }),
         fetch("/api/v1/audit-logs", { headers: actorHeaders }),
+        fetch("/api/v1/auth/session", { headers: actorHeaders }),
       ]);
 
       const [
@@ -168,6 +172,7 @@ export default function GatewayConsole() {
         anJ,
         snapJ,
         audJ,
+        sessJ,
       ] = await Promise.all([
         apiRes.json(),
         rtRes.json(),
@@ -182,6 +187,7 @@ export default function GatewayConsole() {
         anRes.json(),
         snapRes.json(),
         audRes.json(),
+        sessRes.json(),
       ]);
 
       const loadedApis = (apiJ.data ?? []) as ApiRecord[];
@@ -199,6 +205,7 @@ export default function GatewayConsole() {
       setAnalytics((anJ.data ?? null) as AnalyticsSummaryState | null);
       setSnapshots((snapJ.data ?? []) as SnapshotRecord[]);
       setAuditLogs((audJ.data ?? []) as AuditLogRecord[]);
+      setSessionInfo(sessJ as SessionInfoState);
 
       if (loadedApis.length > 0 && !selectedApiId) {
         setSelectedApiId(loadedApis[0].id);
@@ -894,6 +901,37 @@ export default function GatewayConsole() {
                 setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
               }
             }}
+            onRotateAppKey={async ({ appId, gracePeriodHours }) => {
+              try {
+                const res = await apiCall(`/api/v1/applications/${appId}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ rotateApiKey: true, gracePeriodHours }),
+                });
+                const data = res.data as { apiKey?: string };
+                setBanner({
+                  kind: "success",
+                  text: `API Key rotated (${gracePeriodHours}h grace). New key: ${data.apiKey ?? "(generated)"} — click Publish to sync to Data Plane.`,
+                });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
+            onRevokeAppKey={async ({ appId, revokeKeyId }) => {
+              try {
+                await apiCall(`/api/v1/applications/${appId}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ revokeKeyId }),
+                });
+                setBanner({
+                  kind: "success",
+                  text: "Retiring API Key revoked. Click Publish to sync to Data Plane.",
+                });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
             onCreatePackage={async ({ name, apiIds }) => {
               try {
                 await apiCall("/api/v1/packages", {
@@ -949,6 +987,30 @@ export default function GatewayConsole() {
             env={env}
             activeActor={activeActor}
             onChangeActor={setActiveActor}
+            sessionInfo={sessionInfo}
+            onLoginSession={async ({ actorId, password }) => {
+              try {
+                const res = await apiCall("/api/v1/auth/login", {
+                  method: "POST",
+                  body: JSON.stringify({ actorId, password }),
+                });
+                const nextActor = typeof res.actor === "string" ? res.actor : actorId;
+                setActiveActor(nextActor);
+                setBanner({ kind: "success", text: `Signed in as "${nextActor}".` });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
+            onLogoutSession={async () => {
+              try {
+                await apiCall("/api/v1/auth/logout", { method: "POST" });
+                setBanner({ kind: "success", text: "Signed out of Control Plane session." });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
             teams={teams}
             snapshots={snapshots}
             auditLogs={auditLogs}

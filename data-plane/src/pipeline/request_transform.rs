@@ -351,8 +351,7 @@ mod tests {
             "app_mobile_id".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("mobile-key")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 

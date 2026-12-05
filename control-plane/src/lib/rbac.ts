@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, teamMembers, teams } from "@/db";
-import { getActorFromRequest } from "@/lib/api-helpers";
+import { resolveRequestIdentity } from "@/lib/session-auth";
 
 export const ALL_FUNCTIONAL_PRIVILEGES = [
   "MANAGE_APIS",
@@ -96,7 +96,23 @@ export async function requirePrivilege(
     }
   | { ok: false; response: NextResponse }
 > {
-  const { actor, teamId } = getActorFromRequest(request);
+  const identity = resolveRequestIdentity(request);
+  if (!identity.ok) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error:
+            identity.reason === "invalid_token"
+              ? "Unauthorized: invalid or expired Control Plane session token"
+              : "Unauthorized: Control Plane login required (DEV_ACTOR_SWITCHER is disabled)",
+        },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const { actor, teamId } = identity;
   const requiredList = Array.isArray(required) ? required : [required];
   const privileges = await resolveActorPrivileges(actor, teamId);
 

@@ -489,8 +489,7 @@ mod tests {
             "app_secure".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("secret-key-m8")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 
@@ -599,8 +598,7 @@ mod tests {
             "app_deep".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("deep-secret-key")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 

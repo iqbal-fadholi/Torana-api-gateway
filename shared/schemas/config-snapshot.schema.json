@@ -283,6 +283,17 @@
         "required": ["api_key_hashes"],
         "properties": {
           "api_key_hashes": { "type": "array", "items": { "type": "string" } },
+          "api_key_entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["hash"],
+              "properties": {
+                "hash": { "type": "string" },
+                "expires_at": { "type": ["string", "null"] }
+              }
+            }
+          },
           "plan_rate_limit_rpm": { "type": "integer", "minimum": 1 },
           "plan_monthly_quota": { "type": "integer", "minimum": 1 }
         }

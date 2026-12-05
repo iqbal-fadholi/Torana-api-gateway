@@ -83,6 +83,9 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 | `REDIS_URL` | `redis://127.0.0.1:6379` | Redis instance used for Pub/Sub publish notifications, quota lookups, and analytics reads |
 | `ALIAS_ENCRYPTION_KEY` | `dev-local-alias-encryption-secret-32b` | Secret hashed with SHA-256 to derive AES-256-GCM encryption keys for aliases |
 | `INTERNAL_CONFIG_TOKEN` | *Unset* | Optional shared token checked against `X-Internal-Token` on `/internal/config/snapshot` |
+| `CONTROL_PLANE_SESSION_SECRET` | *Derived from `ALIAS_ENCRYPTION_KEY`* | Secret used to sign HMAC-SHA256 `gw_session` cookies and Bearer tokens |
+| `CONTROL_PLANE_ADMIN_PASSWORD` | `admin123` (non-prod only) | Password verified by `POST /api/v1/auth/login` when signing into Control Plane sessions |
+| `DEV_ACTOR_SWITCHER` | `true` (when `NODE_ENV != production`) | Set to `false` to enforce signed session cookies/Bearer tokens on all `/api/v1/*` routes |
 
 > [!WARNING]
 > Always override `ALIAS_ENCRYPTION_KEY` and set `INTERNAL_CONFIG_TOKEN` before deploying outside local development.
@@ -148,4 +151,4 @@ curl -i -H "X-API-Key: <YOUR_API_KEY>" http://127.0.0.1:8080/orders
 
 ---
 
-Next: [Architecture & 8-Stage Pipeline](./architecture.md) &middot; [REST API Reference](./api-reference.md)
+Next: [System Architecture Overview](./architecture.md) &middot; [Data Plane Deep Dive](./data-plane.md) &middot; [Control Plane Deep Dive](./control-plane.md) &middot; [REST API Reference](./api-reference.md)

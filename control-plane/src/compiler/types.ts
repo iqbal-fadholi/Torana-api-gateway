@@ -82,6 +82,10 @@ export interface ConfigSnapshot {
     string,
     {
       api_key_hashes: string[];
+      api_key_entries?: Array<{
+        hash: string;
+        expires_at?: string | null;
+      }>;
       plan_rate_limit_rpm?: number;
       plan_monthly_quota?: number;
     }

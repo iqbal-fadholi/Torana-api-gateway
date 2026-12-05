@@ -177,8 +177,9 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 - **API Keys**: `generateApiKey()` produces `gw_live_<48 hex chars>` (24 random bytes). `hashApiKey()` computes `sha256:<64 hex chars>`; plaintext keys are returned only on creation or rotation (`rotateApiKey: true`) and never persisted in PostgreSQL.
 - **AES-256-GCM Alias Encryption**: `encryptAliasValue()` derives a 32-byte key via `SHA-256(ALIAS_ENCRYPTION_KEY)` and formats ciphertexts as `enc:v1:<12-byte iv hex>:<16-byte auth tag hex>:<ciphertext hex>`. Secret aliases (`isSecret: true`) are always returned masked as `"********"` by `GET /api/v1/aliases`.
 
-### RBAC & Audit Trail (`lib/rbac.ts`, `lib/api-helpers.ts`)
-- **Caller Identity**: `getActorFromRequest()` reads `x-actor-id` (defaults to `"admin"`) and optional `x-team-id`.
+### Session Auth, RBAC & Audit Trail (`lib/session-auth.ts`, `lib/rbac.ts`, `lib/api-helpers.ts`)
+- **Signed Session Auth (`lib/session-auth.ts`)**: `POST /api/v1/auth/login` validates credentials against `CONTROL_PLANE_ADMIN_PASSWORD` (default `"admin123"` in non-production) and signs `gw_sess_v1` HMAC-SHA256 session tokens stored in `HttpOnly` cookie `gw_session` (or accepted via `Authorization: Bearer ...`). When `DEV_ACTOR_SWITCHER=false` (or `NODE_ENV=production` without opt-in), unauthenticated `/api/v1/*` requests return `HTTP 401`.
+- **Dev Actor Fallback**: When `DEV_ACTOR_SWITCHER=true`, `getActorFromRequest()` falls back to `x-actor-id` (defaults to `"admin"`) and optional `x-team-id`.
 - **Privileges**: `MANAGE_APIS`, `MANAGE_POLICIES`, `MANAGE_SECURITY`, `MANAGE_PLANS`, `VIEW_ANALYTICS`.
 - **Security-Sensitive Mutations**: `isSecuritySensitivePolicy()` flags any policy with `stage === 1` or `policyType` containing `THREAT` or `IP_DENY`. Mutating those policies, `/api/v1/aliases/*`, or `/api/v1/teams/*` strictly requires `MANAGE_SECURITY`; unauthorized callers receive `HTTP 403`.
 - **Audit Trail**: Every `POST`, `PATCH`, and `DELETE` handler calls `recordAuditLog()` storing `actor`, `teamId`, `action`, `resourceType`, `resourceId`, and `detailsJson`.
@@ -202,10 +203,10 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 | **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, and tabbed right inspector (`Settings \| Effective JSON \| Diff` comparing published snapshot vs draft preview). |
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
-| **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
+| **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), trigger zero-downtime API key rotation with configurable grace periods (`apiKeyEntries`) or immediate revocation, create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
 | **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, Top APIs volume bars, Consumer Quota utilization bars, and **Live Request Trace Viewer**. |
 | **`TryItPlayground.tsx`** | Built-in test runner dispatching live requests to `GATEWAY_PUBLIC_URL` (`/api/v1/playground/execute`) with API Key / Bearer JWT / custom headers & body, inspecting `status`, `latencyMs`, `X-Request-ID`, `X-Cache`, `X-RateLimit-Remaining`, response payload, and linking to live traces. |
-| **`UserSettingsView.tsx`** | Switch simulated `x-actor-id` identity to test RBAC enforcement, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, run **Snapshot Diff** comparisons (`vN` vs `vM` or `Draft`), perform 1-click **Rollback**, and audit mutation logs (`audit_logs`). |
+| **`UserSettingsView.tsx`** | Sign in/out of Control Plane sessions (`gw_session`), switch simulated `x-actor-id` when `DEV_ACTOR_SWITCHER=true`, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, run **Snapshot Diff** comparisons (`vN` vs `vM` or `Draft`), perform 1-click **Rollback**, and audit mutation logs (`audit_logs`). |
 
 ## Control Plane Test Suite (`src/__tests__/`)
 

@@ -555,8 +555,7 @@ mod tests {
             "app_1".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("good-key")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 
@@ -785,8 +784,7 @@ mod tests {
             "app_other".to_string(),
             ApplicationConfig {
                 api_key_hashes: vec![hash_api_key("other-key")],
-                plan_rate_limit_rpm: None,
-                plan_monthly_quota: None,
+                ..Default::default()
             },
         );
 

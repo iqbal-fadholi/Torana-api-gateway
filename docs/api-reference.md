@@ -2,12 +2,14 @@
 
 Every `/api/v1/*` endpoint in the Next.js Control Plane validates request bodies with **Zod** (`control-plane/src/lib/validation.ts`), enforces **RBAC functional privileges** backed by PostgreSQL (`teams` and `team_members`), and writes an immutable entry to `audit_logs` on every mutation.
 
-## Authentication & RBAC Headers
+## Authentication & RBAC Headers / Sessions
 
-Send caller identity using HTTP headers:
+Control Plane requests authenticate via either **signed HMAC-SHA256 sessions** (recommended / required in production) or optional **dev-mode RBAC headers**:
 
-- `x-actor-id`: Caller identifier (defaults to the seeded `"admin"` platform administrator when omitted locally).
-- `x-team-id`: Optional explicit team scope. When supplied alongside a non-`admin` `x-actor-id`, membership in `team_members` is verified before granting the team's privileges.
+- `POST /api/v1/auth/login` (`{ actorId, password, teamId?, ttlSecs? }`) issues an `HttpOnly` `gw_session` cookie and Bearer token (`gw_sess_v1.<payload>.<sig>`).
+- `Authorization: Bearer <token>` or `gw_session` cookie authenticates requests when `DEV_ACTOR_SWITCHER=false` (returns **HTTP 401** if missing or invalid).
+- `x-actor-id`: Caller identifier allowed only when `DEV_ACTOR_SWITCHER=true` (default in non-production environments; defaults to `"admin"` when omitted locally).
+- `x-team-id`: Optional explicit team scope. When supplied alongside a non-`admin` actor, membership in `team_members` is verified before granting the team's privileges.
 
 ### Functional Privileges
 
@@ -26,6 +28,7 @@ Send caller identity using HTTP headers:
 
 | Resource / Endpoint | Methods | Query / Body Highlights | Required Privilege (Mutate) |
 | --- | --- | --- | --- |
+| `/api/v1/auth/login`, `/logout`, `/session` | `POST`, `GET` | Signed HMAC session cookie/Bearer auth (`gw_session`), respects `DEV_ACTOR_SWITCHER` | Public (`login`/`logout`/`session`) |
 | `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `slug` (`^[a-z0-9-]+$`), `version`, `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `basePath` (`/...`), `status` (`DRAFT\|ACTIVE\|DEPRECATED`), `tags` | `MANAGE_APIS` |
 | `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`, `rules[]`) | `MANAGE_APIS` |
 | `/api/v1/openapi/import` | `POST` | `spec` (JSON/YAML string or object, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |
@@ -35,7 +38,7 @@ Send caller identity using HTTP headers:
 | `/api/v1/policies`, `/api/v1/policies/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `scopeType` (`GLOBAL\|API\|RESOURCE\|METHOD`), `scopeId`, `stage` (`1..8`), `policyType`, `configJson`, `enabled`, `priority` | `MANAGE_POLICIES` (or `MANAGE_SECURITY` for Stage 1 / Threat) |
 | `/api/v1/policy-templates`, `/api/v1/policy-templates/[id]` | `GET`, `POST`, `DELETE` | `name`, `description`, `policiesJson[]` (`stage`, `policy_type`, `config_json`, `enabled`) | `MANAGE_POLICIES` / `MANAGE_SECURITY` |
 | `/api/v1/aliases`, `/api/v1/aliases/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?env=DEV\|STAGING\|PROD`; `env`, `name` (`^[A-Z0-9_]+$`), `value` (AES-256-GCM encrypted), `isSecret` (masked as `"********"` on `GET`) | `MANAGE_SECURITY` |
-| `/api/v1/applications`, `/api/v1/applications/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, optional `apiKey` (auto-generates `gw_live_...` if omitted), `allowedIps`, `status` (`ACTIVE\|SUSPENDED`), `PATCH { rotateApiKey: true }` | `MANAGE_APIS` / `MANAGE_SECURITY` |
+| `/api/v1/applications`, `/api/v1/applications/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, optional `apiKey` (auto-generates `gw_live_...`), `allowedIps`, `status` (`ACTIVE\|SUSPENDED`), `PATCH { rotateApiKey: true, gracePeriodHours?: number, revokeKeyId?: string }` | `MANAGE_APIS` / `MANAGE_SECURITY` |
 | `/api/v1/packages`, `/api/v1/packages/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `description`, `apiIds[]`, `status` (`ACTIVE\|ARCHIVED`) | `MANAGE_PLANS` |
 | `/api/v1/plans`, `/api/v1/plans/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `packageId`, `name`, `rateLimitRpm >= 1`, `monthlyQuota >= 1`, `priceMonthlyCents >= 0`, `status` | `MANAGE_PLANS` |
 | `/api/v1/subscriptions`, `/api/v1/subscriptions/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `applicationId`, `planId`, `status` (`ACTIVE\|SUSPENDED\|CANCELLED`) | `MANAGE_PLANS` / `MANAGE_APIS` |

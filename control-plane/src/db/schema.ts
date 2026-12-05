@@ -116,6 +116,17 @@ export const applications = pgTable("applications", {
   name: text("name").notNull(),
   ownerTeamId: text("owner_team_id"),
   apiKeyHash: text("api_key_hash"),
+  apiKeyEntries: jsonb("api_key_entries")
+    .$type<
+      Array<{
+        id: string;
+        hash: string;
+        createdAt: string;
+        expiresAt: string | null;
+      }>
+    >()
+    .notNull()
+    .default([]),
   oauthClientId: text("oauth_client_id"),
   allowedIps: jsonb("allowed_ips").$type<string[]>().notNull().default([]),
   status: text("status").notNull().default("ACTIVE"),

@@ -136,7 +136,7 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 
 | Mechanism | Details |
 | --- | --- |
-| **API Key (`API_KEY`)** | Reads `policy.api_key_header` (defaults to `X-API-Key`), falling back to `?api_key=` query parameter. Computes `sha256:<64 hex>` via `hash_api_key()` and compares against every `ApplicationConfig.api_key_hashes` entry using `subtle::ConstantTimeEq` (`constant_time_hash_matches`). |
+| **API Key (`API_KEY`)** | Reads `policy.api_key_header` (defaults to `X-API-Key`), falling back to `?api_key=` query parameter. Computes `sha256:<64 hex>` via `hash_api_key()` and compares against active entries in `ApplicationConfig.api_key_entries` (filtering out entries whose RFC-3339 `expires_at` timestamp has passed for zero-downtime key rotation) plus `ApplicationConfig.api_key_hashes` using `subtle::ConstantTimeEq` (`constant_time_hash_matches`). |
 | **HTTP Basic (`BASIC`)** | Decodes `Authorization: Basic <base64(user:pass)>`, computes `sha256:<64 hex>` of the password, and checks `policy.basic_users` with `constant_time_hash_matches` (`subtle::ConstantTimeEq`). |
 | **IP Allowlist (`IP` / `allowed_ips`)** | Evaluates `ctx.client_ip` against per-route IPv4/IPv6 CIDR rules in `policy.allowed_ips` via `threat_guard::is_ip_in_cidrs`, returning **HTTP 403** (`ip-not-allowed`) when outside the allowlist. |
 | **JWT (`JWT`) & Scopes/Claims** | Extracts `Authorization: Bearer <token>`. Accepts `RS256` and `ES256` only, validating via `JwksCache`. Enforces optional `required_scopes[]` (against `scope` / `scp` claims) and `required_claims{}` (including nested dot-paths and array membership), returning **HTTP 403** (`insufficient-scope`) when unmet. |
