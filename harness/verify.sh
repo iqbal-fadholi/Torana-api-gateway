@@ -29,14 +29,79 @@ check_invariants() {
     fi
   fi
 
-  # Invariant 3: Validasi JSON feature-list, schema & dokumentasi HTML jika ada
+  # Invariant 3: Validasi JSON feature-list, schema & dokumentasi Markdown GitHub-ready
   python3 -m json.tool harness/feature-list.json > /dev/null || fail "harness/feature-list.json bukan JSON valid."
   if [[ -f "shared/schemas/config-snapshot.schema.json" ]]; then
     python3 -m json.tool shared/schemas/config-snapshot.schema.json > /dev/null || fail "config-snapshot.schema.json bukan JSON valid."
   fi
-  if [[ -f "docs/index.html" ]]; then
-    python3 -c "from html.parser import HTMLParser; p=HTMLParser(); p.feed(open('docs/index.html', encoding='utf-8').read())" || fail "docs/index.html bukan HTML valid."
-  fi
+
+  local doc_files=("README.md" "docs/README.md" "docs/installation.md" "docs/architecture.md" "docs/api-reference.md")
+  for doc in "${doc_files[@]}"; do
+    [[ -f "$doc" ]] || fail "Dokumentasi Markdown wajib tidak ditemukan: $doc"
+  done
+
+  python3 - "${doc_files[@]}" <<'PY' || fail "Terdapat relative link atau anchor rusak pada dokumentasi Markdown."
+import os, re, sys
+
+def github_slug(heading: str, seen: dict) -> str:
+    s = heading.strip().lower()
+    s = re.sub(r"`([^`]*)`", r"\1", s)
+    s = re.sub(r"[^\w\s-]", "", s)
+    s = s.replace(" ", "-")
+    base = s
+    count = seen.get(base, 0)
+    seen[base] = count + 1
+    return base if count == 0 else f"{base}-{count}"
+
+def strip_code_blocks(text: str) -> str:
+    out = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            out.append("")
+        elif in_fence:
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+headings_cache = {}
+def get_headings(path: str) -> set:
+    abspath = os.path.abspath(path)
+    if abspath in headings_cache:
+        return headings_cache[abspath]
+    with open(abspath, encoding="utf-8") as f:
+        cleaned = strip_code_blocks(f.read())
+    seen = {}
+    anchors = set()
+    for m in re.finditer(r"^#{1,6}\s+(.+)$", cleaned, re.MULTILINE):
+        anchors.add(github_slug(m.group(1), seen))
+    headings_cache[abspath] = anchors
+    return anchors
+
+errors = []
+link_re = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+for doc in sys.argv[1:]:
+    with open(doc, encoding="utf-8") as f:
+        cleaned = strip_code_blocks(f.read())
+    doc_dir = os.path.dirname(os.path.abspath(doc))
+    for m in link_re.finditer(cleaned):
+        href = m.group(1)
+        if href.startswith(("http://", "https://", "mailto:")):
+            continue
+        target_part, _, anchor = href.partition("#")
+        target_path = os.path.abspath(doc) if not target_part else os.path.normpath(os.path.join(doc_dir, target_part))
+        if not os.path.exists(target_path):
+            errors.append(f"{doc}: broken file link -> {href}")
+        elif anchor and target_path.endswith(".md"):
+            if anchor not in get_headings(target_path):
+                errors.append(f"{doc}: broken heading anchor -> {href}")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+PY
 
   echo "Invariants OK."
 }

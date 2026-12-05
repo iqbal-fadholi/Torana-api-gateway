@@ -1,26 +1,83 @@
-# Custom API Gateway (Rust Data Plane + Next.js Control Plane)
+# Custom API Gateway
 
-Starter monorepo untuk Milestone 1 (M1) berbasis `docs/api-gateway-knowledge-base.md` dan `AGENTS.md`.
+**Stateless Rust / Cloudflare Pingora Data Plane + Next.js 15 & PostgreSQL Control Plane** with lock-free hot reload, an 8-stage policy pipeline, consumer monetization, RBAC, and Redis-backed observability.
 
-## Quick Start (Lokal / Antigravity IDE)
+> [!NOTE]
+> Complete technical documentation lives in [`docs/`](./docs/README.md). If you are setting up the repository for the first time, jump straight to the [Installation Guide](./docs/installation.md).
 
-1. Jalankan infrastruktur lokal menggunakan Docker atau Podman (PostgreSQL 16, Redis 7, Mock Upstream):
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  Client["Client (HTTP/JSON)"] --> DP["Data Plane (Rust Pingora :8080)<br/>matchit Router &middot; ArcSwap &middot; 8-Stage Pipeline"]
+  DP --> Upstream["Upstream Backend (:9000)"]
+  DP <-->|"Rate Limit &middot; Quota &middot; Cache &middot; Analytics Events"| Redis["Redis 7 (:6379)"]
+  CP["Control Plane (Next.js 15 :3000)"] -->|"Publish Snapshot Event (Pub/Sub)"| Redis
+  DP -.->|"Fetch Signed Snapshot (/internal/config/snapshot)"| CP
+  CP <-->|"Drizzle ORM &middot; Schemas &middot; Snapshots &middot; Audit Logs"| PG["PostgreSQL 16 (:5432)"]
+```
+
+## Key Capabilities
+
+- **Zero-DB Hot Path**: `gateway-data-plane` serves all routes and policies strictly from in-memory `ArcSwap<GatewayRuntimeState>` snapshots compiled by the Control Plane.
+- **Zero-Downtime Hot Reload (< 1s)**: Publishing a snapshot broadcasts `{ "version": N }` on Redis Pub/Sub (`gateway:config:updated`), verified via constant-time SHA-256 checksum comparison with automatic 30s HTTP fallback polling.
+- **8-Stage Policy Pipeline**: Threat protection, transport enforcement, constant-time API Key & RS256/ES256 JWKS auth, request transform & API mocking, weighted round-robin routing, Redis Lua token-bucket rate limits & GET caching, CORS/PII masking, and normalized RFC 7807 errors.
+- **Deterministic Policy Compiler**: Resolves scope precedence (`GLOBAL > METHOD > RESOURCE > API`), rejects conflicting Stage 5 Routing rules or unauthenticated traffic-optimization rules, and substitutes `${alias.*}` per environment (`DEV`, `STAGING`, `PROD`).
+- **Control Plane Admin UI & APIs**: OpenAPI 3.0 importer, visual 8-stage policy editor, live Effective Policy JSON preview, monetization (`packages`, `plans`, `subscriptions`), team-based RBAC, audit logging, and real-time analytics (`p50`/`p95`/`p99` latency, 4xx/5xx error rates, top APIs, and quota utilization).
+
+## Quick Start
+
+1. **Start local infrastructure (PostgreSQL 16, Redis 7, Mock Upstream)**
+
+   <details open>
+   <summary><strong>Podman Compose</strong></summary>
+
    ```bash
-   # Docker:
-   docker compose -f infra/docker-compose.yml up -d
-   # atau Podman:
    podman compose -f infra/docker-compose.yml up -d
    ```
-2. Install dependency Control Plane & cek build:
+
+   </details>
+
+   <details>
+   <summary><strong>Docker Compose</strong></summary>
+
    ```bash
-   cd control-plane && pnpm install && pnpm lint && pnpm build
+   docker compose -f infra/docker-compose.yml up -d
    ```
-3. Cek compile Rust Data Plane:
+
+   </details>
+
+2. **Install Control Plane dependencies & launch UI**
+
    ```bash
-   cd data-plane && cargo check
+   cd control-plane
+   pnpm install
+   pnpm dev
    ```
-4. Jalankan gate verifikasi Milestone 1:
+
+3. **Build & run the Rust Data Plane**
+
    ```bash
-   ./harness/verify.sh M1
+   cd data-plane
+   CONTROL_PLANE_URL=http://127.0.0.1:3000 \
+   REDIS_URL=redis://127.0.0.1:6379 \
+   GATEWAY_LISTEN_ADDR=127.0.0.1:8080 \
+   cargo run --bin gateway-data-plane
    ```
-5. Buka repo di **Antigravity IDE**, lalu gunakan prompt di `harness/ANTIGRAVITY_PROMPT.md` untuk melanjutkan ke Milestone 2–6.
+
+4. **Verify all milestones (M1–M6)**
+
+   ```bash
+   ./harness/verify.sh all
+   ```
+
+## Documentation Map
+
+| Document | Scope |
+| --- | --- |
+| [`docs/README.md`](./docs/README.md) | Documentation hub and topic index |
+| [`docs/installation.md`](./docs/installation.md) | Prerequisites, step-by-step setup, environment variables, smoke test, and verification gates |
+| [`docs/architecture.md`](./docs/architecture.md) | Architecture invariants, monorepo layout, 8-stage pipeline, policy compiler, and hot reload |
+| [`docs/api-reference.md`](./docs/api-reference.md) | Control Plane REST endpoints, RBAC privileges, monetization, analytics, and RFC 7807 errors |
+| [`docs/api-gateway-knowledge-base.md`](./docs/api-gateway-knowledge-base.md) | Original full specification & M1–M6 milestone blueprint (Indonesian) |
+| [`AGENTS.md`](./AGENTS.md) | Mandatory agent operating rules & harness loop protocol |
