@@ -66,7 +66,14 @@
                   "jwks_uri": { "type": "string" },
                   "jwt_issuer": { "type": "string" },
                   "jwt_audience": { "type": "string" },
-                  "allowed_app_ids": { "type": "array", "items": { "type": "string" } }
+                  "allowed_app_ids": { "type": "array", "items": { "type": "string" } },
+                  "basic_users": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  },
+                  "allowed_ips": { "type": "array", "items": { "type": "string" } },
+                  "required_scopes": { "type": "array", "items": { "type": "string" } },
+                  "required_claims": { "type": "object" }
                 }
               },
               "request_processing": {

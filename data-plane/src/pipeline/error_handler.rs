@@ -482,6 +482,7 @@ mod tests {
                         jwt_issuer: None,
                         jwt_audience: None,
                         allowed_app_ids: vec!["app_1".to_string()],
+                        ..Default::default()
                     }),
                 ),
                 make_route(

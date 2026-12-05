@@ -93,6 +93,10 @@ export interface RouteSpec {
       jwt_issuer?: string;
       jwt_audience?: string;
       allowed_app_ids: string[];
+      basic_users?: Record<string, string>;
+      allowed_ips?: string[];
+      required_scopes?: string[];
+      required_claims?: Record<string, unknown>;
     };
     request_processing?: {
       set_headers?: Record<string, string>;

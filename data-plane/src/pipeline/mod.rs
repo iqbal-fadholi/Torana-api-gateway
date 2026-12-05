@@ -10,7 +10,7 @@ pub mod transport;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{HttpMethod, RouteSpec, UpstreamTarget};
-use crate::pipeline::auth::{authenticate_request, AuthIdentity, JwksCache};
+use crate::pipeline::auth::{authenticate_request_with_ip, AuthIdentity, JwksCache};
 use crate::pipeline::error_handler::{
     handle_fail_to_proxy, sanitize_response_headers, write_problem_response,
     write_problem_response_with_headers, ProblemSpec,
@@ -296,11 +296,12 @@ impl ProxyHttp for GatewayProxy {
 
         // Stage 3: Identify & Authorize
         if let Some(auth_policy) = &route.effective_policy.identify_and_authorize {
-            match authenticate_request(
+            match authenticate_request_with_ip(
                 auth_policy,
                 &ctx.runtime.snapshot.applications,
                 session.req_header(),
                 &self.jwks_cache,
+                ctx.client_ip,
             )
             .await
             {

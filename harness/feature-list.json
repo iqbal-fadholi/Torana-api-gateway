@@ -385,9 +385,9 @@
         "Route dengan required_scopes atau required_claims menolak JWT yang valid tapi tidak memiliki scope/claim yang disyaratkan dengan HTTP 403"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml auth::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T11:36:00+07:00",
+      "notes": "Implemented Stage 3 HTTP Basic auth (constant-time SHA-256 check), per-route IPv4/IPv6 CIDR allowlist (reusing threat_guard::is_ip_in_cidrs -> 403 ip-not-allowed), and fine-grained JWT required_scopes[] / required_claims{} guards (-> 403 insufficient-scope). Synced optional schema fields across JSON Schema, Rust IdentifyAndAuthorizePolicy (#[serde(default)]), TypeScript compiler, and docs. Verified via cargo test auth:: (6/6) and ./harness/verify.sh M8."
     },
     {
       "id": "M8-02",

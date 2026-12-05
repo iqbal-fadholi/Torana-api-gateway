@@ -335,6 +335,34 @@ export function compileSnapshotFromInputs(params: {
         allowed_app_ids: Array.isArray(winner.allowed_app_ids)
           ? winner.allowed_app_ids.filter((id): id is string => typeof id === "string")
           : [],
+        ...(winner.basic_users !== null && typeof winner.basic_users === "object"
+          ? {
+              basic_users: Object.fromEntries(
+                Object.entries(winner.basic_users as Record<string, unknown>).filter(
+                  (entry): entry is [string, string] => typeof entry[1] === "string"
+                )
+              ),
+            }
+          : {}),
+        ...(Array.isArray(winner.allowed_ips)
+          ? {
+              allowed_ips: winner.allowed_ips.filter(
+                (ip): ip is string => typeof ip === "string" && ip.trim().length > 0
+              ),
+            }
+          : {}),
+        ...(Array.isArray(winner.required_scopes)
+          ? {
+              required_scopes: winner.required_scopes.filter(
+                (s): s is string => typeof s === "string" && s.trim().length > 0
+              ),
+            }
+          : {}),
+        ...(winner.required_claims !== null &&
+        typeof winner.required_claims === "object" &&
+        !Array.isArray(winner.required_claims)
+          ? { required_claims: winner.required_claims as Record<string, unknown> }
+          : {}),
       };
     }
 

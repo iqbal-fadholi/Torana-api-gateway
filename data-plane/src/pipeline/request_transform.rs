@@ -264,6 +264,7 @@ mod tests {
                         jwt_issuer: None,
                         jwt_audience: None,
                         allowed_app_ids: vec!["app_mobile_id".to_string()],
+                        ..Default::default()
                     }),
                     request_processing: Some(RequestProcessingPolicy {
                         set_headers: Some(set_headers),

@@ -1,14 +1,17 @@
 use crate::config::{ApplicationConfig, AuthMethod, IdentifyAndAuthorizePolicy, LookupMode};
 use crate::pipeline::error_handler::ProblemSpec;
+use crate::pipeline::threat_guard::is_ip_in_cidrs;
 use arc_swap::ArcSwap;
+use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use pingora::http::RequestHeader;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
@@ -33,6 +36,8 @@ pub enum AuthError {
     MissingCredentials,
     InvalidCredentials,
     ForbiddenApp,
+    IpNotAllowed,
+    InsufficientScope,
     JwksUnavailable,
 }
 
@@ -52,6 +57,18 @@ impl AuthError {
                 problem_type: "https://custom-api-gateway.internal/errors/forbidden-application",
                 title: "Forbidden",
                 detail: "Application is not authorized to access this API route",
+            },
+            Self::IpNotAllowed => ProblemSpec {
+                status: 403,
+                problem_type: "https://custom-api-gateway.internal/errors/ip-not-allowed",
+                title: "Forbidden",
+                detail: "Client IP address is not in the route allowlist",
+            },
+            Self::InsufficientScope => ProblemSpec {
+                status: 403,
+                problem_type: "https://custom-api-gateway.internal/errors/insufficient-scope",
+                title: "Forbidden",
+                detail: "Token lacks required scopes or claims for this route",
             },
             Self::JwksUnavailable => ProblemSpec {
                 status: 502,
@@ -240,15 +257,70 @@ fn extract_bearer_token(req: &RequestHeader) -> Option<&str> {
     }
 }
 
-/// Evaluates Stage 3 Identify & Authorize against an incoming HTTP request.
+fn extract_basic_credentials(req: &RequestHeader) -> Option<Result<(String, String), AuthError>> {
+    let raw = req.headers.get("authorization")?.to_str().ok()?;
+    let mut parts = raw.trim().splitn(2, char::is_whitespace);
+    let scheme = parts.next()?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let encoded = parts.next()?.trim();
+    if encoded.is_empty() {
+        return Some(Err(AuthError::InvalidCredentials));
+    }
+    let Ok(decoded_bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+        return Some(Err(AuthError::InvalidCredentials));
+    };
+    let Ok(decoded) = String::from_utf8(decoded_bytes) else {
+        return Some(Err(AuthError::InvalidCredentials));
+    };
+    let Some((user, pass)) = decoded.split_once(':') else {
+        return Some(Err(AuthError::InvalidCredentials));
+    };
+    if user.is_empty() {
+        return Some(Err(AuthError::InvalidCredentials));
+    }
+    Some(Ok((user.to_string(), pass.to_string())))
+}
+
+/// Evaluates Stage 3 Identify & Authorize against an incoming HTTP request
+/// without a client IP (convenience wrapper).
 pub async fn authenticate_request(
     policy: &IdentifyAndAuthorizePolicy,
     applications: &HashMap<String, ApplicationConfig>,
     req: &RequestHeader,
     jwks_cache: &JwksCache,
 ) -> Result<AuthIdentity, AuthError> {
+    authenticate_request_with_ip(policy, applications, req, jwks_cache, None).await
+}
+
+/// Evaluates Stage 3 Identify & Authorize against an incoming HTTP request,
+/// supporting `API_KEY`, `JWT`, `BASIC`, `IP` CIDR allowlist, and JWT
+/// `required_scopes` / `required_claims` authorization.
+pub async fn authenticate_request_with_ip(
+    policy: &IdentifyAndAuthorizePolicy,
+    applications: &HashMap<String, ApplicationConfig>,
+    req: &RequestHeader,
+    jwks_cache: &JwksCache,
+    client_ip: Option<IpAddr>,
+) -> Result<AuthIdentity, AuthError> {
     let supports_api_key = policy.methods.contains(&AuthMethod::ApiKey);
     let supports_jwt = policy.methods.contains(&AuthMethod::Jwt);
+    let supports_basic = policy.methods.contains(&AuthMethod::Basic);
+    let supports_ip = policy.methods.contains(&AuthMethod::Ip);
+
+    // If allowed_ips is configured and IP is not merely an optional fallback method,
+    // enforce the per-route IP CIDR allowlist upfront.
+    if !supports_ip {
+        if let Some(allowlist) = policy.allowed_ips.as_deref() {
+            if !allowlist.is_empty() {
+                let allowed = client_ip.is_some_and(|ip| is_ip_in_cidrs(ip, allowlist));
+                if !allowed {
+                    return Err(AuthError::IpNotAllowed);
+                }
+            }
+        }
+    }
 
     let api_key_header = policy
         .api_key_header
@@ -268,15 +340,52 @@ pub async fn authenticate_request(
         None
     };
 
+    let basic_creds = if supports_basic {
+        match extract_basic_credentials(req) {
+            Some(Ok(pair)) => Some(pair),
+            Some(Err(err)) => return Err(err),
+            None => None,
+        }
+    } else {
+        None
+    };
+
     if let Some(raw_key) = api_key {
-        return authenticate_api_key(policy, applications, raw_key);
+        let identity = authenticate_api_key(policy, applications, raw_key)?;
+        verify_ip_allowlist_if_present(policy, client_ip)?;
+        return Ok(identity);
     }
 
     if let Some(token) = bearer_token {
-        return authenticate_jwt(policy, applications, token, jwks_cache).await;
+        let identity = authenticate_jwt(policy, applications, token, jwks_cache).await?;
+        verify_ip_allowlist_if_present(policy, client_ip)?;
+        verify_required_scopes_and_claims(policy, &identity.jwt_claims)?;
+        return Ok(identity);
+    }
+
+    if let Some((username, password)) = basic_creds {
+        let identity = authenticate_basic(policy, &username, &password)?;
+        verify_ip_allowlist_if_present(policy, client_ip)?;
+        return Ok(identity);
+    }
+
+    if supports_ip {
+        let allowlist = policy.allowed_ips.as_deref().unwrap_or(&[]);
+        if let Some(ip) = client_ip {
+            if !allowlist.is_empty() && is_ip_in_cidrs(ip, allowlist) {
+                return Ok(AuthIdentity {
+                    application_id: format!("ip:{ip}"),
+                    consumer_name: ip.to_string(),
+                    method: AuthMethod::Ip,
+                    jwt_claims: HashMap::new(),
+                });
+            }
+        }
+        return Err(AuthError::IpNotAllowed);
     }
 
     if policy.lookup_mode == LookupMode::DefaultApp {
+        verify_required_scopes_and_claims(policy, &HashMap::new())?;
         return Ok(AuthIdentity {
             application_id: "default".to_string(),
             consumer_name: "default".to_string(),
@@ -290,6 +399,144 @@ pub async fn authenticate_request(
     }
 
     Err(AuthError::MissingCredentials)
+}
+
+fn verify_ip_allowlist_if_present(
+    policy: &IdentifyAndAuthorizePolicy,
+    client_ip: Option<IpAddr>,
+) -> Result<(), AuthError> {
+    if let Some(allowlist) = policy.allowed_ips.as_deref() {
+        if !allowlist.is_empty() && !client_ip.is_some_and(|ip| is_ip_in_cidrs(ip, allowlist)) {
+            return Err(AuthError::IpNotAllowed);
+        }
+    }
+    Ok(())
+}
+
+fn authenticate_basic(
+    policy: &IdentifyAndAuthorizePolicy,
+    username: &str,
+    password: &str,
+) -> Result<AuthIdentity, AuthError> {
+    let candidate_hash = hash_api_key(password);
+    let mut matched_user: Option<&str> = None;
+
+    if let Some(users) = &policy.basic_users {
+        for (expected_user, stored_hash) in users {
+            let hash_ok = constant_time_hash_matches(&candidate_hash, stored_hash);
+            if expected_user == username && hash_ok && matched_user.is_none() {
+                matched_user = Some(expected_user.as_str());
+            }
+        }
+    }
+
+    let Some(user) = matched_user else {
+        return Err(AuthError::InvalidCredentials);
+    };
+
+    if policy.lookup_mode == LookupMode::RegisteredApps
+        && !policy.allowed_app_ids.is_empty()
+        && !policy.allowed_app_ids.iter().any(|id| id == user)
+    {
+        return Err(AuthError::ForbiddenApp);
+    }
+
+    Ok(AuthIdentity {
+        application_id: user.to_string(),
+        consumer_name: user.to_string(),
+        method: AuthMethod::Basic,
+        jwt_claims: HashMap::new(),
+    })
+}
+
+/// Verifies `required_scopes` (against `scope` / `scp` claims) and
+/// `required_claims` (including nested dot-paths) on resolved JWT claims.
+pub fn verify_required_scopes_and_claims(
+    policy: &IdentifyAndAuthorizePolicy,
+    jwt_claims: &HashMap<String, serde_json::Value>,
+) -> Result<(), AuthError> {
+    if let Some(required_scopes) = policy.required_scopes.as_deref() {
+        if !required_scopes.is_empty() {
+            let token_scopes = extract_jwt_scopes(jwt_claims);
+            for scope in required_scopes {
+                if !token_scopes.contains(scope.as_str()) {
+                    return Err(AuthError::InsufficientScope);
+                }
+            }
+        }
+    }
+
+    if let Some(required_claims) = &policy.required_claims {
+        for (claim_path, expected) in required_claims {
+            let Some(actual) = lookup_claim_value(jwt_claims, claim_path) else {
+                return Err(AuthError::InsufficientScope);
+            };
+            if !claim_value_matches(actual, expected) {
+                return Err(AuthError::InsufficientScope);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn extract_jwt_scopes(jwt_claims: &HashMap<String, serde_json::Value>) -> HashSet<&str> {
+    let mut scopes = HashSet::new();
+    for key in ["scope", "scp"] {
+        if let Some(val) = jwt_claims.get(key) {
+            match val {
+                serde_json::Value::String(s) => {
+                    for token in s.split_whitespace() {
+                        if !token.is_empty() {
+                            scopes.insert(token);
+                        }
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            for token in s.split_whitespace() {
+                                if !token.is_empty() {
+                                    scopes.insert(token);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    scopes
+}
+
+fn lookup_claim_value<'a>(
+    claims: &'a HashMap<String, serde_json::Value>,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
+    if let Some(direct) = claims.get(path) {
+        return Some(direct);
+    }
+    let mut segments = path.split('.');
+    let first = segments.next()?;
+    let mut current = claims.get(first)?;
+    for segment in segments {
+        current = current.get(segment)?;
+    }
+    Some(current)
+}
+
+fn claim_value_matches(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    if actual == expected {
+        return true;
+    }
+    match (actual, expected) {
+        (serde_json::Value::Array(arr), serde_json::Value::String(_)) => arr.contains(expected),
+        (serde_json::Value::Array(actual_arr), serde_json::Value::Array(expected_arr)) => {
+            expected_arr.iter().all(|item| actual_arr.contains(item))
+        }
+        _ => false,
+    }
 }
 
 fn authenticate_api_key(
@@ -744,6 +991,7 @@ mod tests {
             jwt_issuer: None,
             jwt_audience: None,
             allowed_app_ids: vec!["app_allowed".to_string()],
+            ..Default::default()
         };
 
         let mut req_ok = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
@@ -825,6 +1073,7 @@ mod tests {
             jwt_issuer: Some("https://auth.internal".to_string()),
             jwt_audience: Some("gateway-api".to_string()),
             allowed_app_ids: vec!["app_mobile".to_string()],
+            ..Default::default()
         };
 
         let exp_valid = now_epoch() + 300;
@@ -957,6 +1206,7 @@ mod tests {
                     jwt_issuer: Some("https://auth.internal".to_string()),
                     jwt_audience: Some("gateway-api".to_string()),
                     allowed_app_ids: vec!["app_mobile".to_string()],
+                    ..Default::default()
                 },
             )],
             applications,
@@ -1029,6 +1279,303 @@ mod tests {
         assert_eq!(s_jwt_ok, 200);
         assert!(b_jwt_ok.contains(r#""ok":true"#));
         assert_eq!(upstream_hits.load(Ordering::SeqCst), 2);
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    fn sign_rs256_with_claims(extra: serde_json::Map<String, serde_json::Value>) -> String {
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("rsa-key-1".to_string());
+        let mut claims = serde_json::Map::new();
+        claims.insert("iss".to_string(), json!("https://auth.internal"));
+        claims.insert("aud".to_string(), json!("gateway-api"));
+        claims.insert("sub".to_string(), json!("app_mobile"));
+        claims.insert("exp".to_string(), json!(now_epoch() + 300));
+        for (k, v) in extra {
+            claims.insert(k, v);
+        }
+        let key = EncodingKey::from_rsa_pem(TEST_RSA_PRIV_PEM.as_bytes()).expect("rsa key");
+        encode(&header, &serde_json::Value::Object(claims), &key).expect("encode jwt")
+    }
+
+    #[tokio::test]
+    async fn basic_auth_constant_time_and_ip_allowlist_cidr() {
+        let jwks = JwksCache::default();
+        let apps = HashMap::new();
+        let mut basic_users = HashMap::new();
+        basic_users.insert("svc_billing".to_string(), hash_api_key("billing-secret-42"));
+
+        let basic_policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::Basic],
+            lookup_mode: LookupMode::GlobalApps,
+            basic_users: Some(basic_users),
+            ..Default::default()
+        };
+
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode("svc_billing:billing-secret-42");
+        let mut req_ok = RequestHeader::build("GET", b"/v1/billing", None).expect("req");
+        req_ok
+            .insert_header("Authorization", format!("Basic {encoded}"))
+            .expect("hdr");
+        let id = authenticate_request_with_ip(&basic_policy, &apps, &req_ok, &jwks, None)
+            .await
+            .expect("basic auth succeeds");
+        assert_eq!(id.application_id, "svc_billing");
+        assert_eq!(id.method, AuthMethod::Basic);
+
+        let bad_encoded = base64::engine::general_purpose::STANDARD.encode("svc_billing:wrong");
+        let mut req_bad = RequestHeader::build("GET", b"/v1/billing", None).expect("req");
+        req_bad
+            .insert_header("Authorization", format!("Basic {bad_encoded}"))
+            .expect("hdr");
+        assert_eq!(
+            authenticate_request_with_ip(&basic_policy, &apps, &req_bad, &jwks, None).await,
+            Err(AuthError::InvalidCredentials)
+        );
+
+        let mut req_malformed = RequestHeader::build("GET", b"/v1/billing", None).expect("req");
+        req_malformed
+            .insert_header("Authorization", "Basic !!!not-base64!!!")
+            .expect("hdr");
+        assert_eq!(
+            authenticate_request_with_ip(&basic_policy, &apps, &req_malformed, &jwks, None).await,
+            Err(AuthError::InvalidCredentials)
+        );
+
+        // IP Allowlist CIDR mode
+        let ip_policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::Ip],
+            lookup_mode: LookupMode::GlobalApps,
+            allowed_ips: Some(vec!["10.20.0.0/16".to_string(), "192.168.10.5".to_string()]),
+            ..Default::default()
+        };
+        let req_plain = RequestHeader::build("GET", b"/v1/internal", None).expect("req");
+        let id_cidr = authenticate_request_with_ip(
+            &ip_policy,
+            &apps,
+            &req_plain,
+            &jwks,
+            Some("10.20.42.7".parse().expect("ip")),
+        )
+        .await
+        .expect("cidr allowed");
+        assert_eq!(id_cidr.method, AuthMethod::Ip);
+
+        assert_eq!(
+            authenticate_request_with_ip(
+                &ip_policy,
+                &apps,
+                &req_plain,
+                &jwks,
+                Some("172.16.0.9".parse().expect("ip")),
+            )
+            .await,
+            Err(AuthError::IpNotAllowed)
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_required_scopes_and_required_claims_enforced_with_403() {
+        let include_ec = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (jwks_addr, _) = spawn_jwks_server(include_ec).await;
+        let jwks = JwksCache::new(Duration::from_secs(300));
+        let apps = HashMap::new();
+
+        let mut required_claims = HashMap::new();
+        required_claims.insert("org.tier".to_string(), json!("enterprise"));
+        required_claims.insert("roles".to_string(), json!("auditor"));
+
+        let policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::Jwt],
+            lookup_mode: LookupMode::RegisteredApps,
+            jwks_uri: Some(format!("http://{jwks_addr}/.well-known/jwks.json")),
+            jwt_issuer: Some("https://auth.internal".to_string()),
+            jwt_audience: Some("gateway-api".to_string()),
+            allowed_app_ids: vec!["app_mobile".to_string()],
+            required_scopes: Some(vec!["orders:read".to_string(), "orders:write".to_string()]),
+            required_claims: Some(required_claims),
+            ..Default::default()
+        };
+
+        // 1) Valid JWT with all required scopes & claims -> succeeds
+        let mut ok_claims = serde_json::Map::new();
+        ok_claims.insert(
+            "scope".to_string(),
+            json!("orders:read orders:write profile"),
+        );
+        ok_claims.insert("org".to_string(), json!({ "tier": "enterprise" }));
+        ok_claims.insert("roles".to_string(), json!(["ops", "auditor"]));
+        let ok_jwt = sign_rs256_with_claims(ok_claims);
+        let mut req_ok = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
+        req_ok
+            .insert_header("Authorization", format!("Bearer {ok_jwt}"))
+            .expect("hdr");
+        assert!(authenticate_request(&policy, &apps, &req_ok, &jwks)
+            .await
+            .is_ok());
+
+        // 2) Valid JWT missing required scope -> Err(InsufficientScope) -> 403
+        let mut missing_scope_claims = serde_json::Map::new();
+        missing_scope_claims.insert("scope".to_string(), json!("orders:read"));
+        missing_scope_claims.insert("org".to_string(), json!({ "tier": "enterprise" }));
+        missing_scope_claims.insert("roles".to_string(), json!(["auditor"]));
+        let missing_scope_jwt = sign_rs256_with_claims(missing_scope_claims);
+        let mut req_no_scope = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
+        req_no_scope
+            .insert_header("Authorization", format!("Bearer {missing_scope_jwt}"))
+            .expect("hdr");
+        let err_scope = authenticate_request(&policy, &apps, &req_no_scope, &jwks)
+            .await
+            .expect_err("missing scope rejected");
+        assert_eq!(err_scope, AuthError::InsufficientScope);
+        assert_eq!(err_scope.problem_spec().status, 403);
+
+        // 3) Valid JWT with scopes (via `scp` array) but wrong nested claim -> Err(InsufficientScope) -> 403
+        let mut bad_claim_claims = serde_json::Map::new();
+        bad_claim_claims.insert("scp".to_string(), json!(["orders:read", "orders:write"]));
+        bad_claim_claims.insert("org".to_string(), json!({ "tier": "starter" }));
+        bad_claim_claims.insert("roles".to_string(), json!(["auditor"]));
+        let bad_claim_jwt = sign_rs256_with_claims(bad_claim_claims);
+        let mut req_bad_claim = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
+        req_bad_claim
+            .insert_header("Authorization", format!("Bearer {bad_claim_jwt}"))
+            .expect("hdr");
+        let err_claim = authenticate_request(&policy, &apps, &req_bad_claim, &jwks)
+            .await
+            .expect_err("wrong claim rejected");
+        assert_eq!(err_claim, AuthError::InsufficientScope);
+        assert_eq!(err_claim.problem_spec().status, 403);
+    }
+
+    #[tokio::test]
+    async fn proxy_enforces_basic_ip_allowlist_and_jwt_scopes_end_to_end() {
+        let include_ec = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (jwks_addr, _) = spawn_jwks_server(include_ec).await;
+        let (upstream_addr, upstream_hits) = spawn_ok_upstream().await;
+        let upstream_url = format!("http://{upstream_addr}");
+
+        let mut basic_users = HashMap::new();
+        basic_users.insert("partner_a".to_string(), hash_api_key("partner-pw"));
+
+        let mut required_claims = HashMap::new();
+        required_claims.insert("role".to_string(), json!("editor"));
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "e".repeat(64)),
+            generated_at: "2026-12-05T11:35:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection {
+                trust_x_forwarded_for: true,
+                ..Default::default()
+            },
+            routes: vec![
+                build_route(
+                    "rt_basic",
+                    "/v1/basic",
+                    &upstream_url,
+                    IdentifyAndAuthorizePolicy {
+                        methods: vec![AuthMethod::Basic],
+                        lookup_mode: LookupMode::GlobalApps,
+                        basic_users: Some(basic_users),
+                        ..Default::default()
+                    },
+                ),
+                build_route(
+                    "rt_ip",
+                    "/v1/ip-only",
+                    &upstream_url,
+                    IdentifyAndAuthorizePolicy {
+                        methods: vec![AuthMethod::Ip],
+                        lookup_mode: LookupMode::GlobalApps,
+                        allowed_ips: Some(vec!["10.50.0.0/16".to_string()]),
+                        ..Default::default()
+                    },
+                ),
+                build_route(
+                    "rt_jwt_scoped",
+                    "/v1/jwt-scoped",
+                    &upstream_url,
+                    IdentifyAndAuthorizePolicy {
+                        methods: vec![AuthMethod::Jwt],
+                        lookup_mode: LookupMode::RegisteredApps,
+                        jwks_uri: Some(format!("http://{jwks_addr}/.well-known/jwks.json")),
+                        jwt_issuer: Some("https://auth.internal".to_string()),
+                        jwt_audience: Some("gateway-api".to_string()),
+                        allowed_app_ids: vec!["app_mobile".to_string()],
+                        required_scopes: Some(vec!["orders:write".to_string()]),
+                        required_claims: Some(required_claims),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            applications: HashMap::new(),
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        // 1) Basic auth: bad -> 401, good -> 200
+        let (s_basic_bad, _, _) = send_raw(
+            proxy_addr,
+            "GET /v1/basic HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_basic_bad, 401);
+
+        let basic_tok = base64::engine::general_purpose::STANDARD.encode("partner_a:partner-pw");
+        let (s_basic_ok, _, _) = send_raw(
+            proxy_addr,
+            &format!(
+                "GET /v1/basic HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {basic_tok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(s_basic_ok, 200);
+
+        // 2) IP Allowlist CIDR: disallowed XFF -> 403, allowed CIDR XFF -> 200
+        let (s_ip_deny, _, body_ip_deny) = send_raw(
+            proxy_addr,
+            "GET /v1/ip-only HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.10\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_ip_deny, 403);
+        assert!(body_ip_deny.contains("ip-not-allowed"));
+
+        let (s_ip_ok, _, _) = send_raw(
+            proxy_addr,
+            "GET /v1/ip-only HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 10.50.1.99\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_ip_ok, 200);
+
+        // 3) JWT scope & claim guard: valid JWT lacking scope -> 403 insufficient-scope; matching -> 200
+        let mut no_scope_claims = serde_json::Map::new();
+        no_scope_claims.insert("scope".to_string(), json!("orders:read"));
+        no_scope_claims.insert("role".to_string(), json!("editor"));
+        let jwt_no_scope = sign_rs256_with_claims(no_scope_claims);
+        let (s_jwt_403, _, body_jwt_403) = send_raw(
+            proxy_addr,
+            &format!(
+                "GET /v1/jwt-scoped HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {jwt_no_scope}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(s_jwt_403, 403);
+        assert!(body_jwt_403.contains("insufficient-scope"));
+
+        let mut ok_claims = serde_json::Map::new();
+        ok_claims.insert("scope".to_string(), json!("orders:read orders:write"));
+        ok_claims.insert("role".to_string(), json!("editor"));
+        let jwt_ok = sign_rs256_with_claims(ok_claims);
+        let (s_jwt_200, _, _) = send_raw(
+            proxy_addr,
+            &format!(
+                "GET /v1/jwt-scoped HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {jwt_ok}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(s_jwt_200, 200);
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), 3);
 
         let _ = shutdown_tx.send(true);
     }

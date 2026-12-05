@@ -85,12 +85,15 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Checks whether `client_ip` matches any exact IP or CIDR range in `cidrs`.
+pub fn is_ip_in_cidrs(client_ip: IpAddr, cidrs: &[String]) -> bool {
+    let normalized = normalize_ip(client_ip);
+    cidrs.iter().any(|entry| ip_matches_rule(normalized, entry))
+}
+
 /// Checks whether `client_ip` matches any exact IP or CIDR range in `denylist`.
 pub fn is_ip_denied(client_ip: IpAddr, denylist: &[String]) -> bool {
-    let normalized = normalize_ip(client_ip);
-    denylist
-        .iter()
-        .any(|entry| ip_matches_rule(normalized, entry))
+    is_ip_in_cidrs(client_ip, denylist)
 }
 
 fn ip_matches_rule(client_ip: IpAddr, rule: &str) -> bool {

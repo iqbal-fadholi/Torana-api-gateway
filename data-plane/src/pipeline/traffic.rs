@@ -639,6 +639,7 @@ mod tests {
                         jwt_issuer: None,
                         jwt_audience: None,
                         allowed_app_ids: vec!["app_rl".to_string()],
+                        ..Default::default()
                     }),
                     request_processing: None,
                     routing: RoutingPolicy {

@@ -365,7 +365,7 @@ pub struct MockConfig {
     pub body: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectivePolicy {
     pub transport: TransportPolicy,
     pub identify_and_authorize: Option<IdentifyAndAuthorizePolicy>,
@@ -412,7 +412,7 @@ impl TransportPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IdentifyAndAuthorizePolicy {
     #[serde(default)]
     pub methods: Vec<AuthMethod>,
@@ -426,6 +426,14 @@ pub struct IdentifyAndAuthorizePolicy {
     pub jwt_audience: Option<String>,
     #[serde(default)]
     pub allowed_app_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basic_users: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_ips: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_claims: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

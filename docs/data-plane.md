@@ -22,7 +22,7 @@ data-plane/src/
 │   ├── mod.rs                      # GatewayProxy (Pingora ProxyHttp trait implementation) & RequestCtx
 │   ├── threat_guard.rs             # Stage 1: XFF client IP, IPv4/IPv6 CIDR denylist, global RPS, body/JSON depth
 │   ├── transport.rs                # Stage 2: require_https (TLS / X-Forwarded-Proto) REJECT_403 / REDIRECT_308
-│   ├── auth.rs                     # Stage 3: Constant-time API Key SHA-256 & RS256/ES256 JWKS JWT auth
+│   ├── auth.rs                     # Stage 3: Constant-time API Key/Basic SHA-256, IP CIDR allowlist & JWT/JWKS scopes/claims
 │   ├── request_transform.rs        # Stage 4: Header injection/stripping & API Mocking short-circuit
 │   ├── resilience.rs               # Upstream retries (exponential backoff) & lock-free ArcSwap circuit breaker
 │   ├── routing.rs                  # Stage 5: Conditional/Canary/LB routing, regex rewrite, outbound auth & WS pass-through
@@ -132,12 +132,14 @@ flowchart TD
 
 ### Stage 3: Identify & Authorize (`pipeline/auth.rs`)
 
-Supports `API_KEY` and `JWT` authentication methods with three application lookup modes:
+Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three application lookup modes plus fine-grained authorization guards:
 
 | Mechanism | Details |
 | --- | --- |
 | **API Key (`API_KEY`)** | Reads `policy.api_key_header` (defaults to `X-API-Key`), falling back to `?api_key=` query parameter. Computes `sha256:<64 hex>` via `hash_api_key()` and compares against every `ApplicationConfig.api_key_hashes` entry using `subtle::ConstantTimeEq` (`constant_time_hash_matches`). |
-| **JWT (`JWT`)** | Extracts `Authorization: Bearer <token>`. Accepts `RS256` and `ES256` only. Fetches JWKS from `policy.jwks_uri` via `JwksCache`. |
+| **HTTP Basic (`BASIC`)** | Decodes `Authorization: Basic <base64(user:pass)>`, computes `sha256:<64 hex>` of the password, and checks `policy.basic_users` with `constant_time_hash_matches` (`subtle::ConstantTimeEq`). |
+| **IP Allowlist (`IP` / `allowed_ips`)** | Evaluates `ctx.client_ip` against per-route IPv4/IPv6 CIDR rules in `policy.allowed_ips` via `threat_guard::is_ip_in_cidrs`, returning **HTTP 403** (`ip-not-allowed`) when outside the allowlist. |
+| **JWT (`JWT`) & Scopes/Claims** | Extracts `Authorization: Bearer <token>`. Accepts `RS256` and `ES256` only, validating via `JwksCache`. Enforces optional `required_scopes[]` (against `scope` / `scp` claims) and `required_claims{}` (including nested dot-paths and array membership), returning **HTTP 403** (`insufficient-scope`) when unmet. |
 | **`JwksCache`** | Backed by `ArcSwap<HashMap<String, CachedJwks>>` (`300s` TTL) + `tokio::sync::Mutex<()>` single-flight refresh lock + `5s` HTTP timeout. If a token header specifies an unknown `kid`, forces a single refresh to handle key rotation seamlessly. Enforces `exp` (zero leeway), optional `jwt_issuer`, and optional `jwt_audience`. |
 | **Lookup Modes** | `REGISTERED_APPS`: requires the resolved `application_id` (or JWT `client_id` / `azp` / `sub`) to exist in `policy.allowed_app_ids` (else **HTTP 403** `forbidden-application`).<br/>`GLOBAL_APPS`: accepts any valid application in `snapshot.applications` (or authenticated JWT principal).<br/>`DEFAULT_APP`: permits anonymous fallback as `"default"` when credentials are omitted. |
 
@@ -227,7 +229,7 @@ Module test suites cover:
 - `config::state::tests` & `config::sync::tests`: `matchit` static/dynamic/catch-all routing, checksum validation, corrupt snapshot rejection, and live Redis Pub/Sub hot-reload.
 - `pipeline::threat_guard::tests`: XFF trust toggle, IPv4/IPv6 CIDR denylist (`403`), streaming chunked body limit (`413`), and chunk-split `JsonDepthScanner` (`400`).
 - `pipeline::transport::transport_and_global_rps`: Stage 2 `require_https` (`403` / `308` redirect / trusted vs untrusted `X-Forwarded-Proto`) and Stage 1 Redis `global_rps_limit` pre-route enforcement (`429` + `Retry-After`).
-- `pipeline::auth::tests`: Constant-time API key auth, RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
+- `pipeline::auth::tests`: Constant-time API key & HTTP Basic auth, per-route IPv4/IPv6 CIDR allowlist (`403` `ip-not-allowed`), RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, `required_scopes[]` / `required_claims{}` enforcement (`403` `insufficient-scope`), and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
 - `pipeline::request_transform::tests`: `${request.*}`, `${auth.*}`, `${system.*}` header injection, `strip_prefix`, and API Mock short-circuiting.
 - `pipeline::resilience::tests` & `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin, conditional/canary routing (`HEADER`, `QUERY`, `JWT_CLAIM`, 10% canary split), regex `path_rewrite`, `outbound_auth` with log/Debug redaction, idempotent retries with exponential backoff, lock-free circuit breaker (`Closed` -> `Open` -> `HalfOpen` -> `Closed`), WebSocket `101` duplex pass-through, URL `base_path` rewrite, and `404`/`504` handling.
 - `pipeline::traffic::tests`: Atomic Lua Token Bucket `429` + `Retry-After`, plan RPM/monthly quota enforcement, and GET cache hit/miss.

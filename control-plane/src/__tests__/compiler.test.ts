@@ -363,6 +363,51 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
       failure_threshold: 3,
       open_duration_ms: 5000,
     });
+
+    // Verify Stage 3 extended auth (BASIC, IP allowlist, required_scopes, required_claims)
+    const withExtendedAuth = compileSnapshotFromInputs({
+      version: 15,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        baseRoutingPolicy("API", testApi.id),
+        {
+          id: "pol_ext_auth",
+          scopeType: "METHOD",
+          scopeId: testRoute.id,
+          stage: 3,
+          policyType: "IDENTIFY_AND_AUTHORIZE",
+          configJson: {
+            methods: ["JWT", "BASIC", "IP"],
+            lookup_mode: "REGISTERED_APPS",
+            jwks_uri: "https://auth.internal/.well-known/jwks.json",
+            allowed_app_ids: ["app_1"],
+            basic_users: { svc: "${alias.BASIC_HASH}" },
+            allowed_ips: ["10.0.0.0/8"],
+            required_scopes: ["orders:read"],
+            required_claims: { role: "admin" },
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [
+        { env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" },
+        { env: "PROD", name: "BASIC_HASH", value: "sha256:abcd" },
+      ],
+      applications: [],
+    });
+    expect(withExtendedAuth.routes[0].effective_policy.identify_and_authorize).toEqual({
+      methods: ["JWT", "BASIC", "IP"],
+      lookup_mode: "REGISTERED_APPS",
+      jwks_uri: "https://auth.internal/.well-known/jwks.json",
+      allowed_app_ids: ["app_1"],
+      basic_users: { svc: "sha256:abcd" },
+      allowed_ips: ["10.0.0.0/8"],
+      required_scopes: ["orders:read"],
+      required_claims: { role: "admin" },
+    });
   });
 
   it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {

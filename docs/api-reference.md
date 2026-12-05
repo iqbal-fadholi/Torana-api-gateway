@@ -88,7 +88,7 @@ All Data Plane error responses (`400`, `401`, `403`, `404`, `413`, `429`, `502`,
 | --- | --- | --- |
 | `400` | `bad-request`, `invalid-content-length`, `json-depth-exceeded` | Malformed `Content-Length` or JSON nesting > `max_json_depth` |
 | `401` | `unauthorized`, `invalid-credentials` | Missing, invalid, or expired API Key / JWT |
-| `403` | `forbidden`, `ip-denied`, `https-required`, `forbidden-application` | IP in `ip_denylist`, plain HTTP when `require_https=true` (`REJECT_403`), or app not in `allowed_app_ids` |
+| `403` | `forbidden`, `ip-denied`, `ip-not-allowed`, `https-required`, `forbidden-application`, `insufficient-scope` | IP in `ip_denylist` or outside `allowed_ips`, plain HTTP when `require_https=true` (`REJECT_403`), app not in `allowed_app_ids`, or JWT lacks `required_scopes`/`required_claims` |
 | `404` | `not-found` | No matching method + path in `matchit` radix router |
 | `413` | `payload-too-large` | Request body or `Content-Length` > `max_body_bytes` |
 | `429` | `rate-limit-exceeded` | Global RPS limit, route token bucket, plan RPM, or monthly quota exceeded |
