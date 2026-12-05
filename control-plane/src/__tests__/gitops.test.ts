@@ -11,6 +11,8 @@ import {
   getDb,
   policies,
   routes,
+  teamMembers,
+  teams,
 } from "@/db";
 import { decryptAliasValue, encryptAliasValue } from "@/lib/crypto";
 
@@ -232,5 +234,86 @@ paths:
       .limit(1);
     expect(attached).toHaveLength(1);
     expect(attached[0].scopeId).toBe(oldRouteId);
+  });
+
+  it("enforces MANAGE_SECURITY privilege on YAML and wrapped bundle GitOps imports", async () => {
+    const db = getDb();
+    const apiDevTeamId = "team_m10_01_apidev";
+    await db.delete(teamMembers).where(eq(teamMembers.teamId, apiDevTeamId));
+    await db.delete(teams).where(eq(teams.id, apiDevTeamId));
+    await db.insert(teams).values({
+      id: apiDevTeamId,
+      name: "M10-01 API Developers Only",
+      privileges: ["MANAGE_APIS", "MANAGE_POLICIES"],
+    });
+    await db.insert(teamMembers).values({
+      id: "tm_m10_01_dev",
+      teamId: apiDevTeamId,
+      actorId: "api-dev-no-sec",
+      role: "DEVELOPER",
+    });
+
+    try {
+      const yamlWithStage1 = yaml.stringify({
+        schemaVersion: "gateway.gitops/v1",
+        apis: [],
+        policies: [
+          {
+            id: "pol_yaml_sec_test",
+            scopeType: "GLOBAL",
+            scopeId: null,
+            stage: 1,
+            policyType: "THREAT_PROTECTION",
+            configJson: { ip_denylist: ["198.51.100.1"] },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        policyTemplates: [],
+        aliases: [],
+      });
+
+      const yamlDenyRes = await importGitOps(
+        new Request("http://localhost/api/v1/import", {
+          method: "POST",
+          headers: {
+            "content-type": "application/yaml",
+            "x-actor-id": "api-dev-no-sec",
+          },
+          body: yamlWithStage1,
+        })
+      );
+      expect(yamlDenyRes.status).toBe(403);
+
+      const wrappedAliasRes = await importGitOps(
+        new Request("http://localhost/api/v1/import", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-actor-id": "api-dev-no-sec",
+          },
+          body: JSON.stringify({
+            bundle: yaml.stringify({
+              schemaVersion: "gateway.gitops/v1",
+              apis: [],
+              policies: [],
+              policyTemplates: [],
+              aliases: [
+                {
+                  env: "DEV",
+                  name: "UNAUTHORIZED_ALIAS",
+                  isSecret: true,
+                  value: "pwned-secret",
+                },
+              ],
+            }),
+          }),
+        })
+      );
+      expect(wrappedAliasRes.status).toBe(403);
+    } finally {
+      await db.delete(teamMembers).where(eq(teamMembers.teamId, apiDevTeamId));
+      await db.delete(teams).where(eq(teams.id, apiDevTeamId));
+    }
   });
 });

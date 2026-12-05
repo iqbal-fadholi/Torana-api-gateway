@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { rollbackSnapshotFromDatabase } from "@/compiler";
 import { handleDbError } from "@/lib/api-helpers";
 import { requirePrivilege } from "@/lib/rbac";
+
+const rollbackBodySchema = z.object({
+  publishedBy: z.string().trim().min(1).optional(),
+});
 
 export async function POST(
   request: Request,
@@ -25,16 +30,33 @@ export async function POST(
   }
 
   let publishedBy = auth.actor;
-  try {
-    const text = await request.text();
-    if (text.trim().length > 0) {
-      const body = JSON.parse(text) as { publishedBy?: unknown };
-      if (typeof body.publishedBy === "string" && body.publishedBy.trim().length > 0) {
-        publishedBy = body.publishedBy.trim();
-      }
+  const text = await request.text();
+  if (text.trim().length > 0) {
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(text) as unknown;
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON body for snapshot rollback" },
+        { status: 400 }
+      );
     }
-  } catch {
-    // Allow empty body on 1-click rollback POST
+    const parsedBody = rollbackBodySchema.safeParse(rawJson);
+    if (!parsedBody.success) {
+      return NextResponse.json(
+        {
+          error: "Validation failed",
+          issues: parsedBody.error.issues.map((i) => ({
+            path: i.path.join("."),
+            message: i.message,
+          })),
+        },
+        { status: 400 }
+      );
+    }
+    if (parsedBody.data.publishedBy) {
+      publishedBy = parsedBody.data.publishedBy;
+    }
   }
 
   try {

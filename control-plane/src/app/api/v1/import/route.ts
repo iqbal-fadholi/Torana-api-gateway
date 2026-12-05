@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleDbError } from "@/lib/api-helpers";
-import { importGitOpsBundle } from "@/lib/gitops";
+import { importGitOpsBundle, parseGitOpsBundleInput } from "@/lib/gitops";
 import { isSecuritySensitivePolicy, requirePrivilege } from "@/lib/rbac";
 
 export async function POST(request: Request) {
@@ -26,38 +26,43 @@ export async function POST(request: Request) {
     );
   }
 
-  // Enforce MANAGE_SECURITY if bundle touches aliases with plaintext values or Stage 1 Threat Protection
-  const strRepr = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput);
-  if (
-    (strRepr.includes("THREAT_PROTECTION") || strRepr.includes("aliases")) &&
-    typeof rawInput === "object" &&
-    rawInput !== null
-  ) {
-    const obj = rawInput as Record<string, unknown>;
-    const policiesArr = Array.isArray(obj.policies) ? obj.policies : [];
-    const hasStage1 = policiesArr.some(
-      (p) =>
-        typeof p === "object" &&
-        p !== null &&
-        isSecuritySensitivePolicy(p as { stage?: number; policyType?: string })
+  // Parse and validate JSON, YAML, or { bundle } wrapper uniformly before RBAC & DB writes
+  let parsedBundle: ReturnType<typeof parseGitOpsBundleInput>;
+  try {
+    parsedBundle = parseGitOpsBundleInput(rawInput);
+  } catch {
+    return NextResponse.json(
+      { error: "Malformed YAML or JSON GitOps bundle" },
+      { status: 400 }
     );
-    const hasAliasValues =
-      Array.isArray(obj.aliases) &&
-      obj.aliases.some(
-        (a) =>
-          typeof a === "object" &&
-          a !== null &&
-          typeof (a as { value?: unknown }).value === "string"
-      );
-    if (hasStage1 || hasAliasValues) {
-      const secAuth = await requirePrivilege(request, "MANAGE_SECURITY");
-      if (!secAuth.ok) return secAuth.response;
-    }
+  }
+  if (!parsedBundle.ok) {
+    return NextResponse.json(
+      { error: "Invalid GitOps bundle", details: parsedBundle.errors },
+      { status: 400 }
+    );
+  }
+
+  // Enforce MANAGE_SECURITY uniformly across JSON, YAML, and wrapped { bundle } payloads
+  const bundle = parsedBundle.bundle;
+  const hasStage1Policy = bundle.policies.some((p) =>
+    isSecuritySensitivePolicy({ stage: p.stage, policyType: p.policyType })
+  );
+  const hasSecurityTemplate = bundle.policyTemplates.some((tpl) =>
+    tpl.policiesJson.some((item) =>
+      isSecuritySensitivePolicy({ stage: item.stage, policyType: item.policy_type })
+    )
+  );
+  const hasAliasValues = bundle.aliases.some((a) => typeof a.value === "string");
+
+  if (hasStage1Policy || hasSecurityTemplate || hasAliasValues) {
+    const secAuth = await requirePrivilege(request, "MANAGE_SECURITY");
+    if (!secAuth.ok) return secAuth.response;
   }
 
   try {
     const result = await importGitOpsBundle({
-      rawInput,
+      rawInput: bundle,
       actor: auth.actor,
       teamId: auth.teamId,
     });

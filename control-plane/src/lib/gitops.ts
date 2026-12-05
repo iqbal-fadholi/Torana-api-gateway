@@ -144,15 +144,8 @@ export async function exportGitOpsBundle(
   return { bundle, serialized };
 }
 
-export async function importGitOpsBundle(params: {
-  rawInput: unknown;
-  actor: string;
-  teamId?: string | null;
-}) {
-  await ensureDatabaseSchema();
-  const db = getDb();
-
-  let candidate: unknown = params.rawInput;
+export function parseGitOpsBundleInput(rawInput: unknown) {
+  let candidate: unknown = rawInput;
   if (typeof candidate === "string") {
     const rawText = candidate;
     try {
@@ -185,7 +178,25 @@ export async function importGitOpsBundle(params: {
     };
   }
 
-  const bundle = parsed.data;
+  return {
+    ok: true as const,
+    bundle: parsed.data,
+  };
+}
+
+export async function importGitOpsBundle(params: {
+  rawInput: unknown;
+  actor: string;
+  teamId?: string | null;
+}) {
+  const parsed = parseGitOpsBundleInput(params.rawInput);
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  await ensureDatabaseSchema();
+  const db = getDb();
+  const bundle = parsed.bundle;
   let apisUpserted = 0;
   let routesUpserted = 0;
   let policiesUpserted = 0;

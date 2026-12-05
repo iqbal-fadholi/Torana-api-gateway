@@ -181,6 +181,16 @@ describe("M9-02 Snapshot Diff, 1-Click Rollback & Cross-Environment Promotion", 
       });
     });
 
+    const invalidRbRes = await rollbackSnapshot(
+      new Request(`http://localhost/api/v1/snapshots/${v1}/rollback`, {
+        method: "POST",
+        headers: { "x-actor-id": "admin" },
+        body: JSON.stringify({ publishedBy: "" }),
+      }),
+      { params: Promise.resolve({ version: String(v1) }) }
+    );
+    expect(invalidRbRes.status).toBe(400);
+
     const rbRes = await rollbackSnapshot(
       new Request(`http://localhost/api/v1/snapshots/${v1}/rollback`, {
         method: "POST",
