@@ -1,0 +1,1273 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { AlertIcon, CheckCircleIcon, ChevronDownIcon, EditBoxIcon, StageIcon } from "./icons";
+import {
+  STAGE_DEFINITIONS,
+  type ApiRecord,
+  type ApplicationRecord,
+  type DesignerTarget,
+  type EnvName,
+  type PolicyRecord,
+  type PolicyScopeType,
+  type PreviewResult,
+  type RouteRecord,
+} from "./types";
+
+interface PolicyDesignerProps {
+  env: EnvName;
+  apis: ApiRecord[];
+  routes: RouteRecord[];
+  policies: PolicyRecord[];
+  apps: ApplicationRecord[];
+  target: DesignerTarget;
+  preview: PreviewResult | null;
+  busy: boolean;
+  onSavePolicy: (params: {
+    existingId?: string;
+    scopeType: PolicyScopeType;
+    scopeId: string | null;
+    stage: number;
+    policyType: string;
+    configJson: Record<string, unknown>;
+    enabled: boolean;
+    priority: number;
+  }) => Promise<void>;
+  onTogglePolicy: (policy: PolicyRecord) => Promise<void>;
+  onDeletePolicy: (policyId: string) => Promise<void>;
+  onRefreshPreview: () => Promise<void>;
+}
+
+const SCOPE_RANK: Record<PolicyScopeType, number> = {
+  API: 1,
+  RESOURCE: 2,
+  METHOD: 3,
+  GLOBAL: 4,
+};
+
+function scopeLabel(scopeType: PolicyScopeType | null): string {
+  switch (scopeType) {
+    case "GLOBAL":
+      return "Global";
+    case "METHOD":
+      return "Method Override";
+    case "RESOURCE":
+      return "Resource";
+    case "API":
+      return "API";
+    default:
+      return "Default";
+  }
+}
+
+function scopeBadgeClass(scopeType: PolicyScopeType | null): string {
+  switch (scopeType) {
+    case "GLOBAL":
+      return "gw-badge scope-global";
+    case "METHOD":
+      return "gw-badge scope-method";
+    case "RESOURCE":
+      return "gw-badge scope-resource";
+    case "API":
+      return "gw-badge scope-api";
+    default:
+      return "gw-badge";
+  }
+}
+
+function matchesTarget(policy: PolicyRecord, target: DesignerTarget, routes: RouteRecord[]): boolean {
+  if (target.kind === "GLOBAL") {
+    return policy.scopeType === "GLOBAL";
+  }
+  if (target.kind === "API") {
+    if (policy.scopeType === "GLOBAL") return policy.scopeId === null || policy.scopeId === "";
+    return policy.scopeType === "API" && policy.scopeId === target.apiId;
+  }
+  const route = routes.find((r) => r.id === target.routeId);
+  if (!route) return policy.scopeType === "GLOBAL";
+  switch (policy.scopeType) {
+    case "GLOBAL":
+      return policy.scopeId === null || policy.scopeId === "";
+    case "API":
+      return policy.scopeId === route.apiId;
+    case "RESOURCE":
+      return (
+        policy.scopeId === `${route.apiId}:${route.pathPattern}` ||
+        policy.scopeId === route.pathPattern
+      );
+    case "METHOD":
+      return (
+        policy.scopeId === route.id ||
+        policy.scopeId === `${route.method.toUpperCase()}:${route.pathPattern}`
+      );
+  }
+}
+
+function defaultScopeForTarget(stage: number, target: DesignerTarget): {
+  scopeType: PolicyScopeType;
+  scopeId: string | null;
+} {
+  if (target.kind === "GLOBAL" || stage === 1) {
+    return { scopeType: "GLOBAL", scopeId: null };
+  }
+  if (target.kind === "API") {
+    return { scopeType: "API", scopeId: target.apiId };
+  }
+  const def = STAGE_DEFINITIONS.find((s) => s.stage === stage);
+  if (def?.defaultScope === "GLOBAL") {
+    return { scopeType: "GLOBAL", scopeId: null };
+  }
+  if (def?.defaultScope === "API") {
+    return { scopeType: "API", scopeId: null };
+  }
+  return { scopeType: "METHOD", scopeId: target.routeId };
+}
+
+function resolveScopeId(
+  scopeType: PolicyScopeType,
+  target: DesignerTarget,
+  routes: RouteRecord[],
+  apis: ApiRecord[]
+): string | null {
+  if (scopeType === "GLOBAL") return null;
+  if (target.kind === "ROUTE") {
+    const route = routes.find((r) => r.id === target.routeId);
+    if (!route) return null;
+    if (scopeType === "API") return route.apiId;
+    if (scopeType === "RESOURCE") return `${route.apiId}:${route.pathPattern}`;
+    return route.id;
+  }
+  if (target.kind === "API") {
+    if (scopeType === "API") return target.apiId;
+    const firstRoute = routes.find((r) => r.apiId === target.apiId);
+    if (scopeType === "RESOURCE" && firstRoute) {
+      return `${target.apiId}:${firstRoute.pathPattern}`;
+    }
+    if (scopeType === "METHOD" && firstRoute) {
+      return firstRoute.id;
+    }
+    return target.apiId;
+  }
+  if (scopeType === "API" && apis[0]) return apis[0].id;
+  if (scopeType === "METHOD" && routes[0]) return routes[0].id;
+  if (scopeType === "RESOURCE" && routes[0]) return `${routes[0].apiId}:${routes[0].pathPattern}`;
+  return null;
+}
+
+type AuthPreset = "JWT_API_KEY" | "API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP";
+
+function methodsToPreset(methods: unknown): AuthPreset {
+  const arr = Array.isArray(methods) ? methods.map(String) : [];
+  if (arr.includes("JWT") && arr.includes("API_KEY")) return "JWT_API_KEY";
+  if (arr.includes("JWT")) return "JWT";
+  if (arr.includes("OAUTH2")) return "OAUTH2";
+  if (arr.includes("BASIC")) return "BASIC";
+  if (arr.includes("IP")) return "IP";
+  return "API_KEY";
+}
+
+function presetToMethods(preset: AuthPreset): string[] {
+  switch (preset) {
+    case "JWT_API_KEY":
+      return ["JWT", "API_KEY"];
+    case "JWT":
+      return ["JWT"];
+    case "OAUTH2":
+      return ["OAUTH2"];
+    case "BASIC":
+      return ["BASIC"];
+    case "IP":
+      return ["IP"];
+    case "API_KEY":
+    default:
+      return ["API_KEY"];
+  }
+}
+
+export default function PolicyDesigner({
+  env,
+  apis,
+  routes,
+  policies,
+  apps,
+  target,
+  preview,
+  busy,
+  onSavePolicy,
+  onTogglePolicy,
+  onDeletePolicy,
+  onRefreshPreview,
+}: PolicyDesignerProps) {
+  const [selectedStage, setSelectedStage] = useState<number>(3);
+  const [inspectorTab, setInspectorTab] = useState<"settings" | "effective">("settings");
+  const [rawJsonMode, setRawJsonMode] = useState(false);
+
+  const stageSummaryMap = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        allMatching: PolicyRecord[];
+        enabledWinning: PolicyRecord | null;
+        primaryRecord: PolicyRecord | null;
+      }
+    >();
+    for (const def of STAGE_DEFINITIONS) {
+      const matching = policies
+        .filter((p) => p.stage === def.stage && matchesTarget(p, target, routes))
+        .sort((a, b) => {
+          const rankDiff = SCOPE_RANK[a.scopeType] - SCOPE_RANK[b.scopeType];
+          if (rankDiff !== 0) return rankDiff;
+          return a.priority - b.priority;
+        });
+      const enabledOnly = matching.filter((p) => p.enabled);
+      const enabledWinning = enabledOnly.length > 0 ? enabledOnly[enabledOnly.length - 1] : null;
+      const primaryRecord =
+        enabledWinning ?? (matching.length > 0 ? matching[matching.length - 1] : null);
+      map.set(def.stage, { allMatching: matching, enabledWinning, primaryRecord });
+    }
+    return map;
+  }, [policies, routes, target]);
+
+  const activeStageDef =
+    STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
+  const activeStageInfo = stageSummaryMap.get(selectedStage);
+
+  const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
+  const [editScopeType, setEditScopeType] = useState<PolicyScopeType>("METHOD");
+  const [editEnabled, setEditEnabled] = useState<boolean>(true);
+  const [editPriority, setEditPriority] = useState<number>(0);
+  const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>(
+    activeStageDef.defaultConfig
+  );
+  const [rawJsonText, setRawJsonText] = useState<string>(
+    JSON.stringify(activeStageDef.defaultConfig, null, 2)
+  );
+  const [rawJsonError, setRawJsonError] = useState<string | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
+
+  // Sync inspector draft when stage, target, or stored policies change
+  useEffect(() => {
+    const record = activeStageInfo?.primaryRecord ?? null;
+    if (record) {
+      setEditPolicyId(record.id);
+      setEditScopeType(record.scopeType);
+      setEditEnabled(record.enabled);
+      setEditPriority(record.priority);
+      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
+      setDraftConfig(merged);
+      setRawJsonText(JSON.stringify(merged, null, 2));
+    } else {
+      const fallback = defaultScopeForTarget(selectedStage, target);
+      const resolvedScope =
+        fallback.scopeType === "API" && target.kind === "ROUTE"
+          ? "METHOD"
+          : fallback.scopeType;
+      setEditPolicyId(undefined);
+      setEditScopeType(resolvedScope);
+      setEditEnabled(true);
+      setEditPriority(0);
+      setDraftConfig(activeStageDef.defaultConfig);
+      setRawJsonText(JSON.stringify(activeStageDef.defaultConfig, null, 2));
+    }
+    setRawJsonError(null);
+  }, [activeStageDef, activeStageInfo?.primaryRecord, selectedStage, target]);
+
+  function updateDraft(patch: Record<string, unknown>) {
+    setDraftConfig((prev) => {
+      const next = { ...prev, ...patch };
+      setRawJsonText(JSON.stringify(next, null, 2));
+      return next;
+    });
+  }
+
+  function handleScopeSwitchInInspector(nextScope: PolicyScopeType) {
+    setEditScopeType(nextScope);
+    const computedScopeId = resolveScopeId(nextScope, target, routes, apis);
+    const existingForScope = (activeStageInfo?.allMatching ?? []).find(
+      (p) => p.scopeType === nextScope && (p.scopeId ?? null) === computedScopeId
+    );
+    if (existingForScope) {
+      setEditPolicyId(existingForScope.id);
+      setEditEnabled(existingForScope.enabled);
+      setEditPriority(existingForScope.priority);
+      const merged = { ...activeStageDef.defaultConfig, ...existingForScope.configJson };
+      setDraftConfig(merged);
+      setRawJsonText(JSON.stringify(merged, null, 2));
+    } else {
+      setEditPolicyId(undefined);
+    }
+  }
+
+  function handleCancelInspector() {
+    const record = activeStageInfo?.primaryRecord ?? null;
+    if (record) {
+      setEditPolicyId(record.id);
+      setEditScopeType(record.scopeType);
+      setEditEnabled(record.enabled);
+      setEditPriority(record.priority);
+      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
+      setDraftConfig(merged);
+      setRawJsonText(JSON.stringify(merged, null, 2));
+    } else {
+      setEditPolicyId(undefined);
+      setDraftConfig(activeStageDef.defaultConfig);
+      setRawJsonText(JSON.stringify(activeStageDef.defaultConfig, null, 2));
+    }
+    setRawJsonError(null);
+  }
+
+  async function handleSaveInspector(e: React.FormEvent) {
+    e.preventDefault();
+    let finalConfig = draftConfig;
+    if (rawJsonMode) {
+      try {
+        finalConfig = JSON.parse(rawJsonText) as Record<string, unknown>;
+        setRawJsonError(null);
+      } catch (err) {
+        setRawJsonError(err instanceof Error ? err.message : "Invalid JSON");
+        return;
+      }
+    }
+    const scopeId = resolveScopeId(editScopeType, target, routes, apis);
+    await onSavePolicy({
+      existingId: editPolicyId,
+      scopeType: editScopeType,
+      scopeId,
+      stage: selectedStage,
+      policyType: activeStageDef.policyType,
+      configJson: finalConfig,
+      enabled: editEnabled,
+      priority: editPriority,
+    });
+  }
+
+  const effectivePreviewData = useMemo(() => {
+    if (!preview?.snapshot) return null;
+    if (target.kind === "ROUTE") {
+      const routeSpec = preview.snapshot.routes.find((r) => r.route_id === target.routeId);
+      return routeSpec ?? preview.snapshot;
+    }
+    if (target.kind === "API") {
+      return {
+        global_threat_protection: preview.snapshot.global_threat_protection,
+        routes: preview.snapshot.routes.filter((r) => r.api_id === target.apiId),
+      };
+    }
+    return {
+      global_threat_protection: preview.snapshot.global_threat_protection,
+      routes_count: preview.snapshot.routes.length,
+    };
+  }, [preview, target]);
+
+  const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
+
+  return (
+    <div className="gw-designer-layout">
+      {/* Center 8-Stage Pipeline Canvas */}
+      <section className="gw-designer-main">
+        <div className="gw-designer-header">
+          <div>
+            <h1>API Gateway Policy Designer</h1>
+            <p>Define execution stages and middleware for incoming traffic.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onRefreshPreview()}
+            className={`gw-valid-pill ${conflictCount === 0 ? "ok" : "err"}`}
+            style={{ cursor: "pointer" }}
+            title="Click to re-validate policy compilation"
+          >
+            {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
+            <span>
+              {conflictCount === 0
+                ? "Valid - 0 Conflicts"
+                : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
+            </span>
+          </button>
+        </div>
+
+        {conflictCount > 0 && preview && (
+          <div className="gw-conflict-box">
+            <strong>Policy Compiler Validation ({env}):</strong>
+            <ul>
+              {preview.errors.map((err, i) => (
+                <li key={i}>{err}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="gw-stage-list">
+          {STAGE_DEFINITIONS.map((def) => {
+            const info = stageSummaryMap.get(def.stage);
+            const activeRec = info?.enabledWinning;
+            const anyRec = info?.primaryRecord;
+            const isSelected = selectedStage === def.stage;
+            const isOn = Boolean(activeRec) || def.stage === 7 || def.stage === 8;
+            const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
+
+            return (
+              <div
+                key={def.stage}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedStage(def.stage)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSelectedStage(def.stage);
+                  }
+                }}
+                className={`gw-stage-row ${isSelected ? "selected" : ""}`}
+              >
+                <div className="gw-stage-left">
+                  <span className={`gw-stage-icon s${def.stage}`}>
+                    <StageIcon stage={def.stage} />
+                  </span>
+                  <span className="gw-stage-title">
+                    {def.stage}. {def.name}
+                  </span>
+                </div>
+
+                <div className="gw-stage-right" onClick={(e) => e.stopPropagation()}>
+                  <span className={scopeBadgeClass(displayedScope)}>
+                    {displayedScope
+                      ? scopeLabel(displayedScope)
+                      : def.stage === 7 || def.stage === 8
+                        ? "Global"
+                        : "Unconfigured"}
+                  </span>
+
+                  <button
+                    type="button"
+                    aria-label={`Toggle ${def.name}`}
+                    className={`gw-switch with-text ${isOn ? "on" : ""}`}
+                    disabled={busy}
+                    onClick={() => {
+                      if (anyRec) {
+                        void onTogglePolicy(anyRec);
+                      } else {
+                        setSelectedStage(def.stage);
+                        setInspectorTab("settings");
+                      }
+                    }}
+                  >
+                    <span className="gw-switch-label">{isOn ? "On" : ""}</span>
+                    <span className="gw-switch-thumb" />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="gw-icon-btn"
+                    style={{ width: "auto", padding: "0 6px", gap: "4px" }}
+                    onClick={() => {
+                      setSelectedStage(def.stage);
+                      setInspectorTab("settings");
+                    }}
+                    title={`Edit ${def.name}`}
+                  >
+                    {def.stage <= 5 ? (
+                      <span className="gw-stage-edit-action">edit</span>
+                    ) : (
+                      <EditBoxIcon />
+                    )}
+                    <ChevronDownIcon size={13} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Right Inspector Drawer */}
+      <aside className="gw-inspector">
+        <div className="gw-inspector-tabs">
+          <button
+            type="button"
+            className={`gw-inspector-tab ${inspectorTab === "settings" ? "active" : ""}`}
+            onClick={() => setInspectorTab("settings")}
+          >
+            Settings
+          </button>
+          <button
+            type="button"
+            className={`gw-inspector-tab ${inspectorTab === "effective" ? "active" : ""}`}
+            onClick={() => setInspectorTab("effective")}
+          >
+            Effective JSON
+          </button>
+        </div>
+
+        {inspectorTab === "settings" ? (
+          <form
+            onSubmit={(e) => void handleSaveInspector(e)}
+            style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
+          >
+            <div className="gw-inspector-body">
+              <div className="gw-inspector-heading">
+                <h2>{activeStageDef.name}</h2>
+                <span className="gw-stage-counter">Stage {activeStageDef.stage} of 8</span>
+              </div>
+              <p className="gw-inspector-desc">{activeStageDef.description}</p>
+
+              {/* Scope & Raw JSON Switcher */}
+              <div className="gw-scope-meta-bar">
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: 1 }}>
+                  <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)" }}>
+                    Scope:
+                  </span>
+                  <select
+                    aria-label="Policy Scope"
+                    className="gw-select"
+                    style={{ padding: "4px 8px", fontSize: "12px" }}
+                    value={editScopeType}
+                    onChange={(e) =>
+                      handleScopeSwitchInInspector(e.target.value as PolicyScopeType)
+                    }
+                  >
+                    <option value="GLOBAL">GLOBAL</option>
+                    <option value="API" disabled={apis.length === 0}>
+                      API
+                    </option>
+                    <option value="RESOURCE" disabled={routes.length === 0}>
+                      RESOURCE
+                    </option>
+                    <option value="METHOD" disabled={routes.length === 0}>
+                      METHOD
+                    </option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className="gw-btn sm"
+                  onClick={() => setRawJsonMode((v) => !v)}
+                >
+                  {rawJsonMode ? "Form View" : "Raw JSON"}
+                </button>
+              </div>
+
+              {rawJsonMode ? (
+                <div>
+                  <div className="gw-field">
+                    <label>Policy Config JSON (supports {"${alias.NAME}"})</label>
+                    <textarea
+                      className="gw-textarea"
+                      style={{ minHeight: "260px" }}
+                      value={rawJsonText}
+                      onChange={(e) => {
+                        setRawJsonText(e.target.value);
+                        setRawJsonError(null);
+                      }}
+                    />
+                    {rawJsonError && (
+                      <div style={{ color: "var(--red-text)", fontSize: "12px", marginTop: "4px" }}>
+                        {rawJsonError}
+                      </div>
+                    )}
+                  </div>
+                  <div className="gw-field">
+                    <label>Priority</label>
+                    <input
+                      type="number"
+                      className="gw-input"
+                      value={editPriority}
+                      onChange={(e) => setEditPriority(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <StageStructuredForm
+                  stage={selectedStage}
+                  config={draftConfig}
+                  apps={apps}
+                  onUpdate={updateDraft}
+                />
+              )}
+
+              <div className="gw-toggle-row" style={{ borderTop: "1px solid var(--border)", marginTop: "8px" }}>
+                <span className="gw-toggle-row-label">Stage Enabled</span>
+                <button
+                  type="button"
+                  aria-label="Stage Enabled"
+                  className={`gw-switch blue ${editEnabled ? "on" : ""}`}
+                  onClick={() => setEditEnabled((v) => !v)}
+                >
+                  <span className="gw-switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div className="gw-inspector-footer">
+              {editPolicyId && (
+                <button
+                  type="button"
+                  className="gw-btn sm danger-outline"
+                  disabled={busy}
+                  onClick={() => void onDeletePolicy(editPolicyId)}
+                >
+                  Delete
+                </button>
+              )}
+              <div className="gw-inspector-footer-actions">
+                <button
+                  type="button"
+                  className="gw-btn"
+                  disabled={busy}
+                  onClick={handleCancelInspector}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="gw-btn dark" disabled={busy}>
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </form>
+        ) : (
+          <div className="gw-inspector-body">
+            <div className="gw-inspector-heading" style={{ marginBottom: "10px" }}>
+              <h2>Compiled Effective Policy</h2>
+              <button
+                type="button"
+                className="gw-btn sm"
+                onClick={() => {
+                  const text = JSON.stringify(effectivePreviewData ?? preview ?? {}, null, 2);
+                  void navigator.clipboard?.writeText(text);
+                  setCopiedJson(true);
+                  setTimeout(() => setCopiedJson(false), 1500);
+                }}
+              >
+                {copiedJson ? "Copied" : "Copy JSON"}
+              </button>
+            </div>
+            <p className="gw-inspector-desc">
+              Environment: <strong>{env}</strong> · Precedence:{" "}
+              <span className="gw-mono">Global &gt; Method &gt; Resource &gt; API</span>
+            </p>
+            <pre className="gw-pre">
+              {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
+            </pre>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+/* Structured Form Renderer for all 8 Pipeline Stages */
+function StageStructuredForm({
+  stage,
+  config,
+  apps,
+  onUpdate,
+}: {
+  stage: number;
+  config: Record<string, unknown>;
+  apps: ApplicationRecord[];
+  onUpdate: (patch: Record<string, unknown>) => void;
+}) {
+  if (stage === 1) {
+    const denylist = Array.isArray(config.ip_denylist)
+      ? config.ip_denylist.map(String).join(", ")
+      : "";
+    return (
+      <>
+        <div className="gw-toggle-row">
+          <span className="gw-toggle-row-label">Trust X-Forwarded-For</span>
+          <button
+            type="button"
+            className={`gw-switch blue ${Boolean(config.trust_x_forwarded_for) ? "on" : ""}`}
+            onClick={() =>
+              onUpdate({ trust_x_forwarded_for: !Boolean(config.trust_x_forwarded_for) })
+            }
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+        <div className="gw-field">
+          <label>Max Body Bytes</label>
+          <input
+            type="number"
+            className="gw-input"
+            value={Number(config.max_body_bytes ?? 1048576)}
+            onChange={(e) => onUpdate({ max_body_bytes: Number(e.target.value) })}
+          />
+        </div>
+        <div className="gw-field">
+          <label>Max JSON Depth</label>
+          <input
+            type="number"
+            className="gw-input"
+            value={Number(config.max_json_depth ?? 16)}
+            onChange={(e) => onUpdate({ max_json_depth: Number(e.target.value) })}
+          />
+        </div>
+        <div className="gw-field">
+          <label>Global RPS Limit</label>
+          <input
+            type="number"
+            className="gw-input"
+            value={Number(config.global_rps_limit ?? 5000)}
+            onChange={(e) => onUpdate({ global_rps_limit: Number(e.target.value) })}
+          />
+        </div>
+        <div className="gw-field">
+          <label>IP Denylist (comma-separated CIDR / IP)</label>
+          <input
+            className="gw-input"
+            placeholder="203.0.113.10, 198.51.100.0/24"
+            value={denylist}
+            onChange={(e) =>
+              onUpdate({
+                ip_denylist: e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 2) {
+    return (
+      <>
+        <div className="gw-toggle-row">
+          <div>
+            <div className="gw-toggle-row-label">Require HTTPS / TLS</div>
+            <div className="gw-field-hint">Enforce TLS or trusted X-Forwarded-Proto: https</div>
+          </div>
+          <button
+            type="button"
+            className={`gw-switch blue ${Boolean(config.require_https) ? "on" : ""}`}
+            onClick={() => onUpdate({ require_https: !Boolean(config.require_https) })}
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+        <div className="gw-field">
+          <label>Plain HTTP Action</label>
+          <select
+            className="gw-select"
+            value={String(config.on_plain_http ?? "REJECT_403")}
+            onChange={(e) => onUpdate({ on_plain_http: e.target.value })}
+          >
+            <option value="REJECT_403">Reject with HTTP 403 (RFC 7807)</option>
+            <option value="REDIRECT_308">Redirect to HTTPS (HTTP 308)</option>
+          </select>
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 3) {
+    const preset = methodsToPreset(config.methods);
+    const allowedAppIds = Array.isArray(config.allowed_app_ids)
+      ? config.allowed_app_ids.map(String).join(", ")
+      : "";
+    return (
+      <>
+        <div className="gw-field">
+          <label>Authorization Type</label>
+          <select
+            className="gw-select"
+            value={preset}
+            onChange={(e) =>
+              onUpdate({ methods: presetToMethods(e.target.value as AuthPreset) })
+            }
+          >
+            <option value="JWT_API_KEY">JWT + API Key</option>
+            <option value="API_KEY">API Key</option>
+            <option value="JWT">JWT (JWKS)</option>
+            <option value="OAUTH2">OAuth2 / OIDC</option>
+            <option value="BASIC">HTTP Basic</option>
+            <option value="IP">IP / Hostname</option>
+          </select>
+        </div>
+
+        <div className="gw-field">
+          <label>API Key Header</label>
+          <input
+            className="gw-input"
+            placeholder="x-api-key"
+            value={String(config.api_key_header ?? "x-api-key")}
+            onChange={(e) => onUpdate({ api_key_header: e.target.value })}
+          />
+        </div>
+
+        <div className="gw-field">
+          <label>JWT JWKS URL</label>
+          <input
+            className="gw-input"
+            placeholder="https://auth.api.v1/keys"
+            value={String(config.jwks_uri ?? "")}
+            onChange={(e) => onUpdate({ jwks_uri: e.target.value })}
+          />
+        </div>
+
+        <div className="gw-field">
+          <label>Lookup Mode</label>
+          <select
+            className="gw-select"
+            value={String(config.lookup_mode ?? "REGISTERED_APPS")}
+            onChange={(e) => onUpdate({ lookup_mode: e.target.value })}
+          >
+            <option value="REGISTERED_APPS">REGISTERED_APPS</option>
+            <option value="GLOBAL_APPS">GLOBAL_APPS</option>
+            <option value="DEFAULT_APP">DEFAULT_APP</option>
+          </select>
+        </div>
+
+        {String(config.lookup_mode ?? "REGISTERED_APPS") === "REGISTERED_APPS" && (
+          <div className="gw-field">
+            <label>Allowed App IDs</label>
+            <input
+              className="gw-input"
+              placeholder={apps[0]?.id ? `e.g. ${apps[0].id}` : "app_1, app_2"}
+              value={allowedAppIds}
+              onChange={(e) =>
+                onUpdate({
+                  allowed_app_ids: e.target.value
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+            />
+          </div>
+        )}
+
+        <div className="gw-toggle-row">
+          <span className="gw-toggle-row-label">Enforce rate limits on failure</span>
+          <button
+            type="button"
+            className={`gw-switch blue ${Boolean(config.enforce_rate_limits_on_failure) ? "on" : ""}`}
+            onClick={() =>
+              onUpdate({
+                enforce_rate_limits_on_failure: !Boolean(config.enforce_rate_limits_on_failure),
+              })
+            }
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="gw-toggle-row">
+          <span className="gw-toggle-row-label">Cache verified tokens</span>
+          <button
+            type="button"
+            className={`gw-switch blue ${config.cache_verified_tokens !== false ? "on" : ""}`}
+            onClick={() =>
+              onUpdate({
+                cache_verified_tokens: !(config.cache_verified_tokens !== false),
+              })
+            }
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 4) {
+    const setHeadersObj =
+      config.set_headers && typeof config.set_headers === "object"
+        ? (config.set_headers as Record<string, string>)
+        : {};
+    const entries = Object.entries(setHeadersObj);
+    const stripList = Array.isArray(config.strip_headers)
+      ? config.strip_headers.map(String).join(", ")
+      : "";
+
+    return (
+      <>
+        <div className="gw-field">
+          <label>Set Request Headers</label>
+          {entries.map(([k, v], idx) => (
+            <div key={idx} className="gw-kv-row">
+              <input
+                className="gw-input"
+                placeholder="Header-Name"
+                value={k}
+                onChange={(e) => {
+                  const nextEntries = [...entries];
+                  nextEntries[idx] = [e.target.value, v];
+                  onUpdate({ set_headers: Object.fromEntries(nextEntries) });
+                }}
+              />
+              <input
+                className="gw-input"
+                placeholder="${auth.application_id}"
+                value={String(v)}
+                onChange={(e) => {
+                  const nextEntries = [...entries];
+                  nextEntries[idx] = [k, e.target.value];
+                  onUpdate({ set_headers: Object.fromEntries(nextEntries) });
+                }}
+              />
+              <button
+                type="button"
+                className="gw-btn sm"
+                onClick={() => {
+                  const nextEntries = entries.filter((_, i) => i !== idx);
+                  onUpdate({ set_headers: Object.fromEntries(nextEntries) });
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="gw-btn sm"
+            onClick={() =>
+              onUpdate({
+                set_headers: { ...setHeadersObj, [`X-Custom-${entries.length + 1}`]: "" },
+              })
+            }
+          >
+            + Add Header
+          </button>
+        </div>
+        <div className="gw-field">
+          <label>Strip Request Headers (comma-separated)</label>
+          <input
+            className="gw-input"
+            placeholder="X-Internal-Secret, Cookie"
+            value={stripList}
+            onChange={(e) =>
+              onUpdate({
+                strip_headers: e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 5) {
+    const upstreams = Array.isArray(config.upstreams)
+      ? (config.upstreams as Array<{ url: string; weight?: number }>)
+      : [{ url: String(config.upstream_url ?? "http://127.0.0.1:9000"), weight: 1 }];
+
+    return (
+      <>
+        <div className="gw-field">
+          <label>Routing Strategy</label>
+          <select
+            className="gw-select"
+            value={String(config.strategy ?? "STRAIGHT_THROUGH")}
+            onChange={(e) => onUpdate({ strategy: e.target.value })}
+          >
+            <option value="STRAIGHT_THROUGH">STRAIGHT_THROUGH</option>
+            <option value="LOAD_BALANCER">LOAD_BALANCER</option>
+            <option value="CONDITIONAL">CONDITIONAL</option>
+            <option value="DYNAMIC">DYNAMIC</option>
+          </select>
+        </div>
+
+        {String(config.strategy ?? "STRAIGHT_THROUGH") === "LOAD_BALANCER" && (
+          <div className="gw-field">
+            <label>Load Balancer Algorithm</label>
+            <select
+              className="gw-select"
+              value={String(config.algorithm ?? "WEIGHTED_ROUND_ROBIN")}
+              onChange={(e) => onUpdate({ algorithm: e.target.value })}
+            >
+              <option value="ROUND_ROBIN">ROUND_ROBIN</option>
+              <option value="WEIGHTED_ROUND_ROBIN">WEIGHTED_ROUND_ROBIN</option>
+              <option value="LEAST_CONN">LEAST_CONN</option>
+            </select>
+          </div>
+        )}
+
+        <div className="gw-grid-2" style={{ gap: "8px" }}>
+          <div className="gw-field">
+            <label>Connect Timeout (ms)</label>
+            <input
+              type="number"
+              className="gw-input"
+              value={Number(config.connect_timeout_ms ?? 2000)}
+              onChange={(e) => onUpdate({ connect_timeout_ms: Number(e.target.value) })}
+            />
+          </div>
+          <div className="gw-field">
+            <label>Read Timeout (ms)</label>
+            <input
+              type="number"
+              className="gw-input"
+              value={Number(config.read_timeout_ms ?? 5000)}
+              onChange={(e) => onUpdate({ read_timeout_ms: Number(e.target.value) })}
+            />
+          </div>
+        </div>
+
+        <div className="gw-field">
+          <label>Strip Prefix</label>
+          <input
+            className="gw-input"
+            placeholder="/v1"
+            value={String(config.strip_prefix ?? "")}
+            onChange={(e) => onUpdate({ strip_prefix: e.target.value })}
+          />
+        </div>
+
+        <div className="gw-field">
+          <label>Upstreams (URL & Weight; supports {"${alias.NAME}"})</label>
+          {upstreams.map((u, idx) => (
+            <div key={idx} className="gw-kv-row" style={{ gridTemplateColumns: "1fr 64px auto" }}>
+              <input
+                className="gw-input"
+                placeholder="http://127.0.0.1:9000"
+                value={u.url ?? ""}
+                onChange={(e) => {
+                  const next = upstreams.map((item, i) =>
+                    i === idx ? { ...item, url: e.target.value } : item
+                  );
+                  onUpdate({ upstreams: next });
+                }}
+              />
+              <input
+                type="number"
+                min={1}
+                className="gw-input"
+                value={u.weight ?? 1}
+                onChange={(e) => {
+                  const next = upstreams.map((item, i) =>
+                    i === idx ? { ...item, weight: Number(e.target.value) } : item
+                  );
+                  onUpdate({ upstreams: next });
+                }}
+              />
+              <button
+                type="button"
+                className="gw-btn sm"
+                disabled={upstreams.length <= 1}
+                onClick={() =>
+                  onUpdate({ upstreams: upstreams.filter((_, i) => i !== idx) })
+                }
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="gw-btn sm"
+            onClick={() =>
+              onUpdate({
+                upstreams: [...upstreams, { url: "http://127.0.0.1:9000", weight: 1 }],
+              })
+            }
+          >
+            + Add Upstream
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 6) {
+    const rateLimits = Array.isArray(config.rate_limits)
+      ? (config.rate_limits as Array<{ key_by: string; limit: number; window_secs: number }>)
+      : [];
+    const primaryLimit = rateLimits[0] ?? { key_by: "APPLICATION", limit: 120, window_secs: 60 };
+    const cacheCfg =
+      config.cache && typeof config.cache === "object"
+        ? (config.cache as { enabled?: boolean; ttl_secs?: number })
+        : { enabled: false, ttl_secs: 30 };
+    const logCfg =
+      config.log_invocation && typeof config.log_invocation === "object"
+        ? (config.log_invocation as { enabled?: boolean; mask_fields?: string[] })
+        : { enabled: true, mask_fields: [] };
+
+    return (
+      <>
+        <div className="gw-field">
+          <label>Rate Limit Key By</label>
+          <select
+            className="gw-select"
+            value={primaryLimit.key_by}
+            onChange={(e) =>
+              onUpdate({
+                rate_limits: [{ ...primaryLimit, key_by: e.target.value }],
+              })
+            }
+          >
+            <option value="APPLICATION">APPLICATION</option>
+            <option value="IP">IP</option>
+            <option value="GLOBAL">GLOBAL</option>
+          </select>
+        </div>
+        <div className="gw-grid-2" style={{ gap: "8px" }}>
+          <div className="gw-field">
+            <label>Limit (Requests)</label>
+            <input
+              type="number"
+              className="gw-input"
+              value={primaryLimit.limit}
+              onChange={(e) =>
+                onUpdate({
+                  rate_limits: [{ ...primaryLimit, limit: Number(e.target.value) }],
+                })
+              }
+            />
+          </div>
+          <div className="gw-field">
+            <label>Window (secs)</label>
+            <input
+              type="number"
+              className="gw-input"
+              value={primaryLimit.window_secs}
+              onChange={(e) =>
+                onUpdate({
+                  rate_limits: [{ ...primaryLimit, window_secs: Number(e.target.value) }],
+                })
+              }
+            />
+          </div>
+        </div>
+        <div className="gw-toggle-row">
+          <span className="gw-toggle-row-label">Service Result Cache (GET)</span>
+          <button
+            type="button"
+            className={`gw-switch blue ${Boolean(cacheCfg.enabled) ? "on" : ""}`}
+            onClick={() =>
+              onUpdate({ cache: { ...cacheCfg, enabled: !Boolean(cacheCfg.enabled) } })
+            }
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+        {cacheCfg.enabled && (
+          <div className="gw-field">
+            <label>Cache TTL (seconds)</label>
+            <input
+              type="number"
+              className="gw-input"
+              value={Number(cacheCfg.ttl_secs ?? 30)}
+              onChange={(e) =>
+                onUpdate({ cache: { ...cacheCfg, ttl_secs: Number(e.target.value) } })
+              }
+            />
+          </div>
+        )}
+        <div className="gw-toggle-row">
+          <span className="gw-toggle-row-label">Log Invocation</span>
+          <button
+            type="button"
+            className={`gw-switch blue ${logCfg.enabled !== false ? "on" : ""}`}
+            onClick={() =>
+              onUpdate({
+                log_invocation: { ...logCfg, enabled: !(logCfg.enabled !== false) },
+              })
+            }
+          >
+            <span className="gw-switch-thumb" />
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  if (stage === 7) {
+    const corsCfg =
+      config.cors && typeof config.cors === "object"
+        ? (config.cors as { allow_origins?: string[]; allow_methods?: string[] })
+        : { allow_origins: ["*"], allow_methods: ["GET", "POST"] };
+    const stripHeaders = Array.isArray(config.strip_headers)
+      ? config.strip_headers.map(String).join(", ")
+      : "Server, X-Powered-By";
+    return (
+      <>
+        <div className="gw-field">
+          <label>CORS Allow Origins (comma-separated)</label>
+          <input
+            className="gw-input"
+            value={(corsCfg.allow_origins ?? ["*"]).join(", ")}
+            onChange={(e) =>
+              onUpdate({
+                cors: {
+                  ...corsCfg,
+                  allow_origins: e.target.value
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                },
+              })
+            }
+          />
+        </div>
+        <div className="gw-field">
+          <label>CORS Allow Methods (comma-separated)</label>
+          <input
+            className="gw-input"
+            value={(corsCfg.allow_methods ?? ["GET", "POST"]).join(", ")}
+            onChange={(e) =>
+              onUpdate({
+                cors: {
+                  ...corsCfg,
+                  allow_methods: e.target.value
+                    .split(",")
+                    .map((s) => s.trim().toUpperCase())
+                    .filter(Boolean),
+                },
+              })
+            }
+          />
+        </div>
+        <div className="gw-field">
+          <label>Strip Response Headers</label>
+          <input
+            className="gw-input"
+            value={stripHeaders}
+            onChange={(e) =>
+              onUpdate({
+                strip_headers: e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="gw-field">
+        <label>Error Payload Format</label>
+        <input className="gw-input" value="RFC7807 (application/problem+json)" disabled />
+      </div>
+      <div className="gw-toggle-row">
+        <div>
+          <div className="gw-toggle-row-label">Hide Upstream Details</div>
+          <div className="gw-field-hint">
+            Strip stack traces and internal upstream host/IPs from error responses
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`gw-switch blue ${config.hide_upstream_details !== false ? "on" : ""}`}
+          onClick={() =>
+            onUpdate({
+              hide_upstream_details: !(config.hide_upstream_details !== false),
+            })
+          }
+        >
+          <span className="gw-switch-thumb" />
+        </button>
+      </div>
+    </>
+  );
+}

@@ -48,7 +48,13 @@
               "transport": {
                 "type": "object",
                 "required": ["require_https"],
-                "properties": { "require_https": { "type": "boolean" } }
+                "properties": {
+                  "require_https": { "type": "boolean" },
+                  "on_plain_http": {
+                    "type": "string",
+                    "enum": ["REJECT_403", "REDIRECT_308"]
+                  }
+                }
               },
               "identify_and_authorize": {
                 "type": "object",

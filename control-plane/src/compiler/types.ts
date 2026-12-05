@@ -1,5 +1,6 @@
 export type PolicyScope = "GLOBAL" | "API" | "RESOURCE" | "METHOD";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "HEAD";
+export type PlainHttpAction = "REJECT_403" | "REDIRECT_308";
 
 export interface ConfigSnapshot {
   version: number;
@@ -35,7 +36,10 @@ export interface RouteSpec {
     body?: unknown;
   };
   effective_policy: {
-    transport: { require_https: boolean };
+    transport: {
+      require_https: boolean;
+      on_plain_http?: PlainHttpAction;
+    };
     identify_and_authorize?: {
       methods: Array<"API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP">;
       lookup_mode: "REGISTERED_APPS" | "GLOBAL_APPS" | "DEFAULT_APP";

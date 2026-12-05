@@ -288,6 +288,12 @@ export function compileSnapshotFromInputs(params: {
       if (typeof tp.configJson.require_https === "boolean") {
         transport.require_https = tp.configJson.require_https;
       }
+      if (
+        tp.configJson.on_plain_http === "REJECT_403" ||
+        tp.configJson.on_plain_http === "REDIRECT_308"
+      ) {
+        transport.on_plain_http = tp.configJson.on_plain_http;
+      }
     }
 
     // Stage 3: Identify & Authorize (highest precedence wins)

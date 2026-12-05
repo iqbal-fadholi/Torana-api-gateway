@@ -219,6 +219,43 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
     expect(withGlobalAuth.routes[0].effective_policy.routing.upstreams[0].url).toBe(
       "http://orders-prod:8080"
     );
+
+    // Verify Stage 2 Transport (require_https + optional on_plain_http) follows GLOBAL > API precedence
+    const withTransport = compileSnapshotFromInputs({
+      version: 12,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        baseRoutingPolicy("API", testApi.id),
+        {
+          id: "pol_tp_api",
+          scopeType: "API",
+          scopeId: testApi.id,
+          stage: 2,
+          policyType: "TRANSPORT",
+          configJson: { require_https: true, on_plain_http: "REJECT_403" },
+          enabled: true,
+          priority: 0,
+        },
+        {
+          id: "pol_tp_global",
+          scopeType: "GLOBAL",
+          scopeId: null,
+          stage: 2,
+          policyType: "TRANSPORT",
+          configJson: { require_https: true, on_plain_http: "REDIRECT_308" },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [{ env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" }],
+      applications: [],
+    });
+    expect(withTransport.routes[0].effective_policy.transport).toEqual({
+      require_https: true,
+      on_plain_http: "REDIRECT_308",
+    });
   });
 
   it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {

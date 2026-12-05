@@ -1,13 +1,13 @@
 # Control Plane REST API & Security Reference
 
-Every `/api/v1/*` endpoint in the Next.js Control Plane validates request bodies with **Zod**, enforces **RBAC functional privileges** backed by PostgreSQL (`teams` and `team_members`), and writes an immutable entry to `audit_logs` on every mutation.
+Every `/api/v1/*` endpoint in the Next.js Control Plane validates request bodies with **Zod** (`control-plane/src/lib/validation.ts`), enforces **RBAC functional privileges** backed by PostgreSQL (`teams` and `team_members`), and writes an immutable entry to `audit_logs` on every mutation.
 
 ## Authentication & RBAC Headers
 
 Send caller identity using HTTP headers:
 
 - `x-actor-id`: Caller identifier (defaults to the seeded `"admin"` platform administrator when omitted locally).
-- `x-team-id`: Optional explicit team scope (when supplied together with a non-`admin` `x-actor-id`, membership in `team_members` is verified).
+- `x-team-id`: Optional explicit team scope. When supplied alongside a non-`admin` `x-actor-id`, membership in `team_members` is verified before granting the team's privileges.
 
 ### Functional Privileges
 
@@ -15,7 +15,7 @@ Send caller identity using HTTP headers:
 | --- | --- |
 | `MANAGE_APIS` | Create, update, delete APIs & Routes; import OpenAPI 3.0 specs; manage consumer applications; push analytics events |
 | `MANAGE_POLICIES` | Create, update, delete non-security policies & policy templates; preview & publish snapshots |
-| `MANAGE_SECURITY` | Mutate sensitive **Stage 1 Threat Protection** policies (`stage = 1` or `THREAT*` / `IP_DENY*`), **Aliases**, and **RBAC Teams** (missing actors receive **HTTP 403**) |
+| `MANAGE_SECURITY` | Mutate sensitive **Stage 1 Threat Protection** policies (`stage = 1` or `policyType` containing `THREAT` / `IP_DENY`), **Aliases**, and **RBAC Teams** (missing privilege returns **HTTP 403**) |
 | `MANAGE_PLANS` | Manage Monetization **Packages**, **Plans**, and **Subscriptions** |
 | `VIEW_ANALYTICS` | Query `/api/v1/analytics/summary` and telemetry aggregates |
 
@@ -24,59 +24,77 @@ Send caller identity using HTTP headers:
 
 ## Endpoint Catalog
 
-| Resource / Endpoint | Methods | Purpose | Required Privilege (Mutate) |
+| Resource / Endpoint | Methods | Query / Body Highlights | Required Privilege (Mutate) |
 | --- | --- | --- | --- |
-| `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Manage API definitions (`slug`, `basePath`, `version`, `status`) | `MANAGE_APIS` |
-| `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Manage per-method path patterns and API Mock responses | `MANAGE_APIS` |
-| `/api/v1/openapi/import` | `POST` | Import OpenAPI 3.0 spec into API + Routes + Stage 5 Routing policy | `MANAGE_APIS` |
-| `/api/v1/policies`, `/api/v1/policies/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Manage scoped policies (`GLOBAL`, `API`, `RESOURCE`, `METHOD`) across Stages 1–8 | `MANAGE_POLICIES` or `MANAGE_SECURITY` |
-| `/api/v1/policy-templates`, `/api/v1/policy-templates/[id]` | `GET`, `POST`, `DELETE` | Manage reusable multi-stage policy bundles | `MANAGE_POLICIES` / `MANAGE_SECURITY` |
-| `/api/v1/aliases`, `/api/v1/aliases/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Encrypted (`AES-256-GCM`) per-environment aliases (`DEV`, `STAGING`, `PROD`) | `MANAGE_SECURITY` |
-| `/api/v1/applications`, `/api/v1/applications/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Consumer applications with SHA-256 hashed API Keys (`gw_live_...`) & key rotation | `MANAGE_APIS` / `MANAGE_SECURITY` |
-| `/api/v1/packages`, `/api/v1/packages/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | API monetization packages grouping API IDs | `MANAGE_PLANS` |
-| `/api/v1/plans`, `/api/v1/plans/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Tiered plans (`rateLimitRpm`, `monthlyQuota`, `priceMonthlyCents`) | `MANAGE_PLANS` |
-| `/api/v1/subscriptions`, `/api/v1/subscriptions/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Bind consumer applications to active monetization plans | `MANAGE_PLANS` / `MANAGE_APIS` |
-| `/api/v1/teams`, `/api/v1/teams/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | RBAC teams, privilege assignments, and actor memberships | `MANAGE_SECURITY` |
-| `/api/v1/compiler/preview` | `POST` | Dry-run compile 4-level precedence policy snapshot without saving | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` |
-| `/api/v1/snapshots` | `GET` | List published snapshot versions and checksums | Any valid team privilege |
-| `/api/v1/snapshots/publish` | `POST` | Compile, persist to `config_snapshots`, record audit log, publish to Redis Pub/Sub | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
-| `/api/v1/analytics/summary` | `GET` | Aggregate top APIs, 4xx/5xx error rates, p50/p95/p99 latency, and quota usage | `VIEW_ANALYTICS` |
-| `/api/v1/analytics/ingest` | `POST` | Batch ingest telemetry events into Redis list `gw:analytics:events` | `VIEW_ANALYTICS` / `MANAGE_APIS` |
-| `/api/v1/audit-logs` | `GET` | Query recent asset mutations with actor, team, action, and resource ID | Any valid team privilege |
-| `/internal/config/snapshot` | `GET` | Data Plane snapshot pull endpoint (`?version=N`), guarded by `INTERNAL_CONFIG_TOKEN` if configured | `X-Internal-Token` (optional) |
+| `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `slug` (`^[a-z0-9-]+$`), `version`, `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `basePath` (`/...`), `status` (`DRAFT\|ACTIVE\|DEPRECATED`), `tags` | `MANAGE_APIS` |
+| `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`) | `MANAGE_APIS` |
+| `/api/v1/openapi/import` | `POST` | `spec` (JSON object or string, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |
+| `/api/v1/policies`, `/api/v1/policies/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `scopeType` (`GLOBAL\|API\|RESOURCE\|METHOD`), `scopeId`, `stage` (`1..8`), `policyType`, `configJson`, `enabled`, `priority` | `MANAGE_POLICIES` (or `MANAGE_SECURITY` for Stage 1 / Threat) |
+| `/api/v1/policy-templates`, `/api/v1/policy-templates/[id]` | `GET`, `POST`, `DELETE` | `name`, `description`, `policiesJson[]` (`stage`, `policy_type`, `config_json`, `enabled`) | `MANAGE_POLICIES` / `MANAGE_SECURITY` |
+| `/api/v1/aliases`, `/api/v1/aliases/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?env=DEV\|STAGING\|PROD`; `env`, `name` (`^[A-Z0-9_]+$`), `value` (AES-256-GCM encrypted), `isSecret` (masked as `"********"` on `GET`) | `MANAGE_SECURITY` |
+| `/api/v1/applications`, `/api/v1/applications/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, optional `apiKey` (auto-generates `gw_live_...` if omitted), `allowedIps`, `status` (`ACTIVE\|SUSPENDED`), `PATCH { rotateApiKey: true }` | `MANAGE_APIS` / `MANAGE_SECURITY` |
+| `/api/v1/packages`, `/api/v1/packages/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `description`, `apiIds[]`, `status` (`ACTIVE\|ARCHIVED`) | `MANAGE_PLANS` |
+| `/api/v1/plans`, `/api/v1/plans/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `packageId`, `name`, `rateLimitRpm >= 1`, `monthlyQuota >= 1`, `priceMonthlyCents >= 0`, `status` | `MANAGE_PLANS` |
+| `/api/v1/subscriptions`, `/api/v1/subscriptions/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `applicationId`, `planId`, `status` (`ACTIVE\|SUSPENDED\|CANCELLED`) | `MANAGE_PLANS` / `MANAGE_APIS` |
+| `/api/v1/teams`, `/api/v1/teams/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `privileges[]`, `members[]` (actor IDs) | `MANAGE_SECURITY` |
+| `/api/v1/compiler/preview` | `POST` | `{ env: "DEV" \| "STAGING" \| "PROD" }`; returns `{ valid: true, snapshot }` or `422 { valid: false, errors[] }` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` |
+| `/api/v1/snapshots` | `GET` | Lists latest 25 published `config_snapshots` ordered descending by `version` | Any valid team privilege |
+| `/api/v1/snapshots/publish` | `POST` | `{ env, publishedBy }`; compiles, stores `config_snapshots`, writes `audit_logs`, publishes Redis `{ version }`; returns `201 { snapshot, subscribersNotified }` or `422` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
+| `/api/v1/analytics/summary` | `GET` | `GET ?prefix=gw`; returns `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles`, `topApis`, `consumerQuotas` | `VIEW_ANALYTICS` |
+| `/api/v1/analytics/ingest` | `POST` | `{ prefix?, events[] }` batch push to Redis `{prefix}:analytics:events` (`LPUSH` + `LTRIM 0 4999`) | `VIEW_ANALYTICS` / `MANAGE_APIS` |
+| `/api/v1/audit-logs` | `GET` | Returns latest 100 `audit_logs` entries ordered descending by `createdAt` | Any valid team privilege |
+| `/internal/config/snapshot` | `GET` | Data Plane pull endpoint (`?version=N`), guarded by `INTERNAL_CONFIG_TOKEN` (`X-Internal-Token`) when configured; returns `404` if none published | `X-Internal-Token` *(optional)* |
 | `/api/health` | `GET` | Health probe for Control Plane availability | Public |
+
+> Note: `GET` endpoints across `/api/v1/*` require at least one valid team privilege (`ALL_FUNCTIONAL_PRIVILEGES`). Common PostgreSQL errors map to `409 Conflict` (unique constraint `23505`) and `400 Bad Request` (missing foreign key `23503`).
+
+## API Key Issuance & Rotation
+
+- On `POST /api/v1/applications`, the Control Plane returns the created record plus the plaintext `apiKey` (`gw_live_<48 hex>`) **once** in the HTTP `201` response while storing only `sha256:<64 hex>` in `applications.api_key_hash`.
+- On `PATCH /api/v1/applications/[id]` with `{ "rotateApiKey": true }`, a new `gw_live_...` key is generated, hashed, persisted, and returned in the response `data.apiKey`.
 
 ## Monetization Quota Synchronization
 
 When publishing a snapshot via `POST /api/v1/snapshots/publish`:
 
-1. Control Plane resolves every `ACTIVE` subscription joined against `ACTIVE` plans.
+1. Control Plane resolves every `ACTIVE` subscription joined against `ACTIVE` plans (taking `Math.max()` if an app holds multiple active subscriptions).
 2. Each application entry in `snapshot.applications[app_id]` receives `plan_rate_limit_rpm` and `plan_monthly_quota`.
-3. Pingora enforces both counters atomically inside Redis (`gw:rl:plan:<app_id>` and `gw:quota:<app_id>:current`) using Lua scripts and returns `HTTP 429` + `Retry-After` when exceeded.
+3. Pingora enforces both counters atomically inside Redis (`{prefix}:rl:plan:<app_id>` and `{prefix}:quota:<app_id>:current`) using Lua scripts and returns `HTTP 429` + `Retry-After` + `X-RateLimit-Remaining: 0` when exceeded.
 
 ## Observability & Telemetry Pipeline
 
-- **Data Plane Emission**: On request completion (`logging`), Pingora emits a structured JSON access log (`gateway_access_log`, masking `Authorization`, `X-API-Key`, `Cookie`, and PII fields) and non-blockingly pushes a compact telemetry record onto Redis `{key_prefix}:analytics:events` (capped at the latest 5,000 events).
+- **Data Plane Emission**: On request completion (`logging`), Pingora emits a structured JSON access log (`gateway_access_log`, masking `Authorization`, `X-API-Key`, `Cookie`, `Set-Cookie`, and configured `mask_fields`) and non-blockingly pushes a compact telemetry record onto Redis `{prefix}:analytics:events` (capped at the latest 5,000 events, `50ms` timeout).
 - **Analytics Summary (`GET /api/v1/analytics/summary`)**: Joins Redis event stream + monthly quota counters with PostgreSQL metadata to compute:
   - `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`
   - `latencyPercentiles`: `{ p50Ms, p95Ms, p99Ms, avgMs }`
-  - `topApis`: Sorted descending by request volume with per-API error rate & average latency
-  - `consumerQuotas`: `usedMonthlyQuota`, `planMonthlyQuota`, `utilizationPct`
+  - `topApis`: Top 10 APIs sorted descending by request volume with per-API error rate & average latency
+  - `consumerQuotas`: `usedMonthlyQuota`, `planMonthlyQuota`, `planRateLimitRpm`, `utilizationPct`
 
-## RFC 7807 Error Contract
+## RFC 7807 Error Contract (Data Plane)
 
-All Data Plane error responses (`401`, `403`, `404`, `413`, `429`, `502`, `504`) return `Content-Type: application/problem+json` along with an `X-Request-ID` header and zero upstream details:
+All Data Plane error responses (`400`, `401`, `403`, `404`, `413`, `429`, `502`, `504`) return `Content-Type: application/problem+json`, `Cache-Control: no-store`, an `X-Request-ID` header, and zero upstream details:
 
 ```json
 {
   "type": "https://custom-api-gateway.internal/errors/rate-limit-exceeded",
   "title": "Too Many Requests",
   "status": 429,
-  "detail": "Rate limit or monthly quota exceeded for this consumer",
+  "detail": "Request rate limit or plan quota has been exceeded",
   "instance": "/billing/invoices"
 }
 ```
 
+| Status | `type` URI Suffix | Trigger |
+| --- | --- | --- |
+| `400` | `bad-request`, `invalid-content-length`, `json-depth-exceeded` | Malformed `Content-Length` or JSON nesting > `max_json_depth` |
+| `401` | `unauthorized`, `invalid-credentials` | Missing, invalid, or expired API Key / JWT |
+| `403` | `forbidden`, `ip-denied`, `https-required`, `forbidden-application` | IP in `ip_denylist`, plain HTTP when `require_https=true` (`REJECT_403`), or app not in `allowed_app_ids` |
+| `404` | `not-found` | No matching method + path in `matchit` radix router |
+| `413` | `payload-too-large` | Request body or `Content-Length` > `max_body_bytes` |
+| `429` | `rate-limit-exceeded` | Global RPS limit, route token bucket, plan RPM, or monthly quota exceeded |
+| `502` | `bad-gateway`, `jwks-unavailable` | Upstream connection error, masked upstream `5xx`, or JWKS fetch failure |
+| `504` | `gateway-timeout` | Upstream connect, read, or write timeout |
+
 ---
 
-Back: [Architecture & 8-Stage Pipeline](./architecture.md) &middot; [Documentation Hub](./README.md)
+Back: [Control Plane Deep Dive](./control-plane.md) &middot; [Documentation Hub](./README.md)

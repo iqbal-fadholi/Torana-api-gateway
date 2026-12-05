@@ -365,9 +365,30 @@ impl EffectivePolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Action taken by Stage 2 Transport when `require_https` is `true` and an
+/// incoming request arrives over plain HTTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlainHttpAction {
+    #[default]
+    #[serde(rename = "REJECT_403")]
+    Reject403,
+    #[serde(rename = "REDIRECT_308")]
+    Redirect308,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportPolicy {
     pub require_https: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_plain_http: Option<PlainHttpAction>,
+}
+
+impl TransportPolicy {
+    /// Returns the configured plain-HTTP enforcement action, defaulting to
+    /// [`PlainHttpAction::Reject403`].
+    pub fn plain_http_action(&self) -> PlainHttpAction {
+        self.on_plain_http.unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -686,5 +707,43 @@ mod tests {
             ConfigSnapshot::from_json_str(&bad_method),
             Err(ConfigError::Json(_))
         ));
+    }
+
+    #[test]
+    fn transport_on_plain_http_defaults_safely_and_parses_redirect_308() {
+        let m1_snapshot = ConfigSnapshot::from_json_str(SAMPLE_SNAPSHOT).expect("M1 snapshot");
+        assert_eq!(
+            m1_snapshot.routes[0]
+                .effective_policy
+                .transport
+                .on_plain_http,
+            None
+        );
+        assert_eq!(
+            m1_snapshot.routes[0]
+                .effective_policy
+                .transport
+                .plain_http_action(),
+            PlainHttpAction::Reject403
+        );
+
+        let with_redirect = SAMPLE_SNAPSHOT.replacen(
+            r#""transport": { "require_https": false }"#,
+            r#""transport": { "require_https": true, "on_plain_http": "REDIRECT_308" }"#,
+            1,
+        );
+        let parsed = ConfigSnapshot::from_json_str(&with_redirect).expect("Phase 2 transport");
+        assert!(parsed.routes[0].effective_policy.transport.require_https);
+        assert_eq!(
+            parsed.routes[0].effective_policy.transport.on_plain_http,
+            Some(PlainHttpAction::Redirect308)
+        );
+        assert_eq!(
+            parsed.routes[0]
+                .effective_policy
+                .transport
+                .plain_http_action(),
+            PlainHttpAction::Redirect308
+        );
     }
 }

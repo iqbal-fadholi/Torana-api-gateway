@@ -5,6 +5,7 @@ pub mod response_transform;
 pub mod routing;
 pub mod threat_guard;
 pub mod traffic;
+pub mod transport;
 
 use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{HttpMethod, RouteSpec, UpstreamTarget};
@@ -22,9 +23,10 @@ use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
 };
 use crate::pipeline::traffic::{
-    build_cache_key, enforce_rate_limits, send_cached_response, AnalyticsEvent, CachedHttpResponse,
-    RedisTrafficClient,
+    build_cache_key, enforce_global_rps_limit, enforce_rate_limits, send_cached_response,
+    AnalyticsEvent, CachedHttpResponse, RedisTrafficClient,
 };
+use crate::pipeline::transport::enforce_transport;
 use crate::telemetry::{build_access_log, emit_access_log};
 use crate::variables::VariableContext;
 use async_trait::async_trait;
@@ -189,6 +191,31 @@ impl ProxyHttp for GatewayProxy {
             ctx.json_depth_scanner = Some(JsonDepthScanner::new(threat_policy.max_json_depth));
         }
 
+        // Stage 1: Global RPS Limit (atomic Redis Token Bucket before route lookup)
+        if let Err(outcome) = enforce_global_rps_limit(
+            &self.redis,
+            &self.redis_key_prefix,
+            threat_policy.global_rps_limit,
+        )
+        .await
+        {
+            let retry_str = outcome.retry_after_secs.to_string();
+            ctx.final_status = 429;
+            session.set_keepalive(None);
+            write_problem_response_with_headers(
+                session,
+                ProblemSpec::for_status(429),
+                &path,
+                &ctx.request_id,
+                &[
+                    ("Retry-After", retry_str.as_str()),
+                    ("X-RateLimit-Remaining", "0"),
+                ],
+            )
+            .await?;
+            return Ok(true);
+        }
+
         let Some(matched) = ctx.runtime.match_route_http(&method, &path) else {
             ctx.final_status = 404;
             write_problem_response(
@@ -203,6 +230,23 @@ impl ProxyHttp for GatewayProxy {
 
         let route = matched.route.clone();
         let path_params = matched.params;
+        let trust_xff = threat_policy.trust_x_forwarded_for;
+
+        // Stage 2: Transport Enforcement (require_https / X-Forwarded-Proto)
+        if let Some(status) = enforce_transport(
+            session,
+            &route.effective_policy.transport,
+            trust_xff,
+            &path,
+            &path_and_query,
+            &ctx.request_id,
+        )
+        .await?
+        {
+            ctx.matched_route = Some(route);
+            ctx.final_status = status;
+            return Ok(true);
+        }
 
         // Stage 3: Identify & Authorize
         if let Some(auth_policy) = &route.effective_policy.identify_and_authorize {

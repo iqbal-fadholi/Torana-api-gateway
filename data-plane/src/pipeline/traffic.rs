@@ -304,6 +304,37 @@ pub struct CachedHttpResponse {
     pub body: Vec<u8>,
 }
 
+/// Evaluates Stage 1 `global_threat_protection.global_rps_limit` atomically
+/// in Redis using a 1-second Token Bucket on `{key_prefix}:rl:global`.
+///
+/// Fails open on transient Redis outages so gateway availability is preserved.
+pub async fn enforce_global_rps_limit(
+    redis: &RedisTrafficClient,
+    key_prefix: &str,
+    global_rps_limit: u64,
+) -> std::result::Result<(), RateLimitOutcome> {
+    let bucket_key = format!("{key_prefix}:rl:global");
+    match redis
+        .check_token_bucket(&bucket_key, global_rps_limit, 1)
+        .await
+    {
+        Ok(outcome) => {
+            if !outcome.allowed {
+                return Err(outcome);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            warn!(
+                error = %err,
+                key = %bucket_key,
+                "Redis global RPS check failed; failing open"
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Evaluates route-level rate limit rules and application plan limits
 /// (`plan_rate_limit_rpm` & `plan_monthly_quota`) in Redis.
 pub async fn enforce_rate_limits(
@@ -597,6 +628,7 @@ mod tests {
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
                         require_https: false,
+                        on_plain_http: None,
                     },
                     identify_and_authorize: Some(IdentifyAndAuthorizePolicy {
                         methods: vec![AuthMethod::ApiKey],
@@ -693,6 +725,7 @@ mod tests {
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
                         require_https: false,
+                        on_plain_http: None,
                     },
                     identify_and_authorize: None,
                     request_processing: None,

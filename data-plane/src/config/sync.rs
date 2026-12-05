@@ -485,6 +485,7 @@ mod tests {
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
                         require_https: false,
+                        on_plain_http: None,
                     },
                     identify_and_authorize: None,
                     request_processing: None,

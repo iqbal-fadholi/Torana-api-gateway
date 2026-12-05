@@ -27,7 +27,9 @@
       "milestone": "M1",
       "title": "Local Docker / Podman Compose (PostgreSQL 16, Redis 7, Mock Upstream HTTP)",
       "owner_layer": "infra",
-      "dependencies": ["M1-01"],
+      "dependencies": [
+        "M1-01"
+      ],
       "acceptance_criteria": [
         "infra/docker-compose.yml menjalankan postgres:16, redis:7, dan mock-upstream dengan healthcheck",
         "Mock upstream dapat mengembalikan echo headers/path/body serta simulasi delay & status 500/502"
@@ -42,7 +44,9 @@
       "milestone": "M1",
       "title": "Shared JSON Schema ConfigSnapshot & EffectivePolicy",
       "owner_layer": "shared",
-      "dependencies": ["M1-01"],
+      "dependencies": [
+        "M1-01"
+      ],
       "acceptance_criteria": [
         "shared/schemas/config-snapshot.schema.json mendefinisikan version, checksum, global_threat_protection, routes[].effective_policy, dan applications",
         "Schema valid JSON Schema Draft 2020-12"
@@ -57,7 +61,9 @@
       "milestone": "M2",
       "title": "Rust Config Structs, matchit Radix Router & ArcSwap Runtime State",
       "owner_layer": "data-plane",
-      "dependencies": ["M1-03"],
+      "dependencies": [
+        "M1-03"
+      ],
       "acceptance_criteria": [
         "Struct ConfigSnapshot di Rust sesuai shared/schemas/config-snapshot.schema.json",
         "matchit::Router dipisah per HTTP method dan mengekstrak path parameters (/{id})",
@@ -73,7 +79,10 @@
       "milestone": "M2",
       "title": "Pingora ProxyHttp Core & Stage 5 Routing (Straight-Through + Weighted LB)",
       "owner_layer": "data-plane",
-      "dependencies": ["M2-01", "M1-02"],
+      "dependencies": [
+        "M2-01",
+        "M1-02"
+      ],
       "acceptance_criteria": [
         "Proxy meneruskan request HTTP ke mock upstream sesuai route match",
         "Mendukung Straight-Through dan Weighted Round-Robin Load Balancer dengan connect/read timeout",
@@ -89,7 +98,9 @@
       "milestone": "M2",
       "title": "Zero-Downtime Config Sync (Redis Pub/Sub + HTTP Snapshot Fetch + Checksum)",
       "owner_layer": "data-plane",
-      "dependencies": ["M2-02"],
+      "dependencies": [
+        "M2-02"
+      ],
       "acceptance_criteria": [
         "Listener Redis Pub/Sub (gateway:config:updated) dan fallback polling 30 detik mengambil snapshot baru",
         "Checksum SHA-256 divalidasi sebelum ArcSwap::store; snapshot korup ditolak dan state lama dipertahankan"
@@ -104,7 +115,9 @@
       "milestone": "M3",
       "title": "Stage 1 Threat Protection (IP Denylist, XFF, Max Body Bytes, JSON Depth)",
       "owner_layer": "data-plane",
-      "dependencies": ["M2-03"],
+      "dependencies": [
+        "M2-03"
+      ],
       "acceptance_criteria": [
         "Client IP diambil dari X-Forwarded-For jika trust_x_forwarded_for=true",
         "IP dalam ip_denylist ditolak dengan HTTP 403",
@@ -120,7 +133,9 @@
       "milestone": "M3",
       "title": "Stage 3 Identify & Authorize (API Key Constant-Time & JWT/JWKS)",
       "owner_layer": "data-plane",
-      "dependencies": ["M3-01"],
+      "dependencies": [
+        "M3-01"
+      ],
       "acceptance_criteria": [
         "Validasi API Key menggunakan SHA-256 + constant-time comparison",
         "Validasi JWT (RS256/ES256) dengan in-memory JWKS cache dan pengecekan exp/iss/aud",
@@ -136,7 +151,9 @@
       "milestone": "M3",
       "title": "Stage 8 Error Handling (RFC 7807 Problem Details & Zero Leakage)",
       "owner_layer": "data-plane",
-      "dependencies": ["M3-02"],
+      "dependencies": [
+        "M3-02"
+      ],
       "acceptance_criteria": [
         "Error 401/403/404/413/429/502/504 dikembalikan sebagai application/problem+json dengan X-Request-ID",
         "Tidak ada stack trace atau detail upstream internal yang bocor ke klien"
@@ -151,7 +168,9 @@
       "milestone": "M4",
       "title": "Variable Framework, Stage 4 Request Processing & API Mocking",
       "owner_layer": "data-plane",
-      "dependencies": ["M3-03"],
+      "dependencies": [
+        "M3-03"
+      ],
       "acceptance_criteria": [
         "Resolver mendukung ${request.*}, ${auth.*}, dan ${system.request_id}",
         "Request header injection/stripping dan strip_prefix bekerja akurat",
@@ -167,7 +186,9 @@
       "milestone": "M4",
       "title": "Stage 6 Traffic Monitoring (Redis Lua Token Bucket Rate Limit & Result Cache)",
       "owner_layer": "data-plane",
-      "dependencies": ["M4-01"],
+      "dependencies": [
+        "M4-01"
+      ],
       "acceptance_criteria": [
         "Rate limiter atomik di Redis mengembalikan HTTP 429 + Retry-After + X-RateLimit-Remaining",
         "Service Result Cache menyimpan respons GET sesuai TTL dan melewati upstream saat cache hit"
@@ -182,7 +203,9 @@
       "milestone": "M4",
       "title": "Stage 7 Response Processing (CORS, Strip Headers, PII Masking) & OTel Logging",
       "owner_layer": "data-plane",
-      "dependencies": ["M4-02"],
+      "dependencies": [
+        "M4-02"
+      ],
       "acceptance_criteria": [
         "CORS headers dan strip_headers (Server, X-Powered-By) diterapkan pada respons",
         "Structured JSON access log mencetak request_id, route_id, consumer_id, status, latency_ms dengan field sensitif ter-mask"
@@ -197,7 +220,10 @@
       "milestone": "M5",
       "title": "PostgreSQL Schema, Migrations & CRUD API Control Plane (Next.js)",
       "owner_layer": "control-plane",
-      "dependencies": ["M1-03", "M1-02"],
+      "dependencies": [
+        "M1-03",
+        "M1-02"
+      ],
       "acceptance_criteria": [
         "Skema DB mencakup apis, routes, policies, policy_templates, aliases, applications, config_snapshots, audit_logs",
         "Route Handlers /api/v1/* tervalidasi dengan Zod"
@@ -212,7 +238,9 @@
       "milestone": "M5",
       "title": "Policy Compiler (4-Level Precedence, Conflict Validator, Alias Resolver & Redis Publish)",
       "owner_layer": "control-plane",
-      "dependencies": ["M5-01"],
+      "dependencies": [
+        "M5-01"
+      ],
       "acceptance_criteria": [
         "Merge policy mengikuti prioritas Global > Method > Resource > API",
         "Menolak >1 Routing policy atau Traffic Optimization tanpa Identify & Authorize",
@@ -228,7 +256,10 @@
       "milestone": "M5",
       "title": "Next.js Admin UI (API Registry, OpenAPI Importer, Visual Policy Editor, Aliases)",
       "owner_layer": "control-plane",
-      "dependencies": ["M5-02", "M4-03"],
+      "dependencies": [
+        "M5-02",
+        "M4-03"
+      ],
       "acceptance_criteria": [
         "Admin dapat mengimpor OpenAPI 3.0, mengatur 8-stage policy, preview Effective Policy JSON, dan klik Publish",
         "E2E: perubahan dari UI diterapkan otomatis ke Data Plane Rust dalam < 1 detik"
@@ -243,7 +274,9 @@
       "milestone": "M6",
       "title": "Monetization Module (Packages, Plans, Subscriptions & Quota Sync)",
       "owner_layer": "control-plane",
-      "dependencies": ["M5-03"],
+      "dependencies": [
+        "M5-03"
+      ],
       "acceptance_criteria": [
         "CRUD Packages, Plans (rate limit & monthly quota), dan Subscriptions bekerja",
         "Limit plan tersinkronisasi ke snapshot Data Plane dan ditegakkan saat runtime"
@@ -258,7 +291,9 @@
       "milestone": "M6",
       "title": "RBAC (Teams & Functional Privileges) & Audit Trail",
       "owner_layer": "control-plane",
-      "dependencies": ["M6-01"],
+      "dependencies": [
+        "M6-01"
+      ],
       "acceptance_criteria": [
         "Mutasi sensitif (Threat Protection, Aliases) menolak user tanpa privilege MANAGE_SECURITY dengan HTTP 403",
         "Setiap perubahan aset tercatat di audit_logs"
@@ -273,7 +308,9 @@
       "milestone": "M6",
       "title": "Observability & Usage Analytics Dashboard",
       "owner_layer": "control-plane",
-      "dependencies": ["M6-02"],
+      "dependencies": [
+        "M6-02"
+      ],
       "acceptance_criteria": [
         "Dashboard menampilkan top APIs, error rate 4xx/5xx, p50/p95/p99 latency, dan konsumsi kuota consumer",
         "Seluruh verification gate M1–M6 lulus bersih"
@@ -282,6 +319,214 @@
       "status": "verified",
       "verified_at": "2026-12-04T23:08:30+07:00",
       "notes": "Implemented Data Plane Redis telemetry emission (record_analytics_event), Control Plane /api/v1/analytics/summary and /api/v1/analytics/ingest computing top APIs, 4xx/5xx rates, p50/p95/p99 latency, and consumer quota utilization, UI Analytics & Teams tabs, and full M1-M6 verification passing."
+    },
+    {
+      "id": "M7-01",
+      "milestone": "M7",
+      "title": "Stage 2 Transport Enforcement (require_https / X-Forwarded-Proto) & Stage 1 Global RPS Limit",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M6-03"
+      ],
+      "acceptance_criteria": [
+        "Route dengan transport.require_https=true menolak plain HTTP (403 atau 308 redirect sesuai config) kecuali X-Forwarded-Proto=https saat trust_x_forwarded_for=true",
+        "global_threat_protection.global_rps_limit ditegakkan secara atomik di Redis sebelum route lookup dan mengembalikan 429 + Retry-After saat terlampaui"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml transport_and_global_rps",
+      "status": "verified",
+      "verified_at": "2026-12-05T11:08:30+07:00",
+      "notes": "Implemented Stage 1 atomic Redis global_rps_limit (enforce_global_rps_limit on {prefix}:rl:global before route lookup) and Stage 2 Transport enforcement (pipeline/transport.rs: require_https via TLS ssl_digest or trusted X-Forwarded-Proto: https, supporting REJECT_403 RFC 7807 and REDIRECT_308). Synced optional on_plain_http across JSON Schema, Rust PlainHttpAction (#[serde(default)]), TypeScript compiler, and PolicyDesigner. Verified via cargo test transport_and_global_rps (3/3) and ./harness/verify.sh M7 (37 Rust tests + 11 Control Plane tests + lint/clippy/fmt/build)."
+    },
+    {
+      "id": "M7-02",
+      "milestone": "M7",
+      "title": "Stage 5 Conditional & Canary Routing, Regex Path Rewrite & Outbound Upstream Auth",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M7-01"
+      ],
+      "acceptance_criteria": [
+        "routing.conditions[] dapat mengarahkan trafik ke upstream pool tertentu berdasarkan header, query param, atau JWT claim",
+        "routing.path_rewrite mendukung regex rewrite dan routing.outbound_auth menyuntikkan kredensial upstream dari ${alias.*} tanpa membocorkannya ke log"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml routing::",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M7-03",
+      "milestone": "M7",
+      "title": "Upstream Resilience (Idempotent Retries, Passive Health Check, Circuit Breaker) & WebSocket Pass-Through",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M7-02"
+      ],
+      "acceptance_criteria": [
+        "Retry otomatis untuk request idempotent saat upstream 502/503/504 sesuai max_retries dan backoff",
+        "Circuit breaker menandai upstream tidak sehat sementara setelah N kegagalan beruntun dan pulih via half-open probe",
+        "Route bertipe WEBSOCKET meneruskan handshake Upgrade: websocket ke upstream"
+      ],
+      "verification_command": "./harness/verify.sh M7",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M8-01",
+      "milestone": "M8",
+      "title": "Stage 3 Extended Auth (HTTP Basic, IP Allowlist) & Fine-Grained JWT Scope/Claim Authorization",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M7-03"
+      ],
+      "acceptance_criteria": [
+        "Mendukung metode BASIC (constant-time hash check) dan IP allowlist CIDR per route",
+        "Route dengan required_scopes atau required_claims menolak JWT yang valid tapi tidak memiliki scope/claim yang disyaratkan dengan HTTP 403"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml auth::",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M8-02",
+      "milestone": "M8",
+      "title": "Deep Transform (Query Params, Response set_headers, Auto CORS Preflight & Response Body PII Masking)",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M8-01"
+      ],
+      "acceptance_criteria": [
+        "Stage 4 mendukung set_query dan strip_query dengan interpolasi ${var}",
+        "Stage 7 menangani CORS OPTIONS preflight secara otomatis di Data Plane, menyuntikkan response set_headers, dan menyensor PII di body respons JSON saat mask_response_body=true"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml response_transform::",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M8-03",
+      "milestone": "M8",
+      "title": "Conditional API Mocking & Custom Stage 8 RFC 7807 Error Templates",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M8-02"
+      ],
+      "acceptance_criteria": [
+        "mock.rules[] memilih status/headers/body mock berdasarkan header atau query param request",
+        "error_handling.custom_responses memetakan kode error (401/403/429/502/504) ke title/detail/type kustom sambil tetap mematuhi RFC 7807 dan X-Request-ID"
+      ],
+      "verification_command": "./harness/verify.sh M8",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M9-01",
+      "milestone": "M9",
+      "title": "Hybrid Policy Designer UX Upgrade (Lucide Icons, Tab Settings|Effective JSON|Diff, 1-Click Presets & Quick Fix)",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M8-03"
+      ],
+      "acceptance_criteria": [
+        "PolicyDesigner.tsx menampilkan 8 tahap vertikal dengan ikon Lucide + scope pills dan inspector kanan bertab Settings | Effective JSON | Diff",
+        "Tersedia minimal 3 Policy Presets 1-klik dan tombol Quick Fix untuk error konflik compiler (mis. Traffic Optimization tanpa Auth)"
+      ],
+      "verification_command": "pnpm --dir control-plane test",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M9-02",
+      "milestone": "M9",
+      "title": "Snapshot Diff, 1-Click Rollback & Cross-Environment Promotion (DEV -> STAGING -> PROD)",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M9-01"
+      ],
+      "acceptance_criteria": [
+        "GET /api/v1/snapshots/diff membandingkan dua versi snapshot (atau draft vs aktif)",
+        "POST /api/v1/snapshots/:version/rollback memublikasikan ulang snapshot lama ke Redis Pub/Sub dan mencatat audit_logs",
+        "Wizard Promote Environment melakukan pre-flight check kelengkapan ${alias.*} di target env sebelum publish"
+      ],
+      "verification_command": "pnpm --dir control-plane test snapshot-lifecycle",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M9-03",
+      "milestone": "M9",
+      "title": "Built-in 'Try It' Gateway Playground & Live Request Trace Viewer",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M9-02"
+      ],
+      "acceptance_criteria": [
+        "Admin dapat mengirim test request ke route aktif melalui Data Plane langsung dari UI (dengan pilihan API Key/headers/body)",
+        "UI menampilkan status code, latency, X-Request-ID, X-Cache, X-RateLimit-Remaining, dan body respons"
+      ],
+      "verification_command": "./harness/verify.sh M9",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M10-01",
+      "milestone": "M10",
+      "title": "GitOps Declarative Export/Import Bundle (JSON/YAML) & OpenAPI Re-Sync",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M9-03"
+      ],
+      "acceptance_criteria": [
+        "GET /api/v1/export dan POST /api/v1/import mendukung bundle deklaratif tanpa membocorkan nilai secret alias",
+        "OpenAPI Re-Sync memperbarui route tanpa menghapus policy yang sudah menempel pada route lama"
+      ],
+      "verification_command": "pnpm --dir control-plane test gitops",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M10-02",
+      "milestone": "M10",
+      "title": "Production Control Plane Session Auth & Multi-Key Rotation with Grace Period",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M10-01"
+      ],
+      "acceptance_criteria": [
+        "Control Plane mendukung login sesi/JWT untuk produksi sambil mempertahankan DEV_ACTOR_SWITCHER untuk mode lokal",
+        "Consumer application mendukung multiple active api_key_hashes dengan expires_at agar rotasi kunci tanpa downtime"
+      ],
+      "verification_command": "pnpm --dir control-plane test auth-rotation",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M10-03",
+      "milestone": "M10",
+      "title": "Data Plane Prometheus /metrics Endpoint & Time-Series Analytics Charts",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M10-02"
+      ],
+      "acceptance_criteria": [
+        "Data Plane mengekspos /metrics format Prometheus pada GATEWAY_ADMIN_ADDR (requests_total, duration_seconds, upstream_errors, cache_hits, config_version)",
+        "AnalyticsView.tsx menampilkan grafik time-series (throughput, error rate, p95 latency) dengan filter per API dan consumer",
+        "Seluruh verification gate M1-M10 lulus bersih"
+      ],
+      "verification_command": "./harness/verify.sh all",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
     }
-  ]
+  ],
+  "phase_2_plan": "docs/phase-2-enhancement-plan.md"
 }
