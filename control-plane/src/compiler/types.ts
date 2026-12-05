@@ -1,5 +1,6 @@
 export type PolicyScope = "GLOBAL" | "API" | "RESOURCE" | "METHOD";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "HEAD";
+export type ApiProtocol = "REST" | "WEBSOCKET" | "GRAPHQL" | "GRPC";
 export type PlainHttpAction = "REJECT_403" | "REDIRECT_308";
 export type ConditionSource = "HEADER" | "QUERY" | "JWT_CLAIM";
 export type ConditionOperator = "EQUALS" | "PREFIX" | "REGEX" | "EXISTS";
@@ -31,6 +32,20 @@ export interface OutboundAuthConfig {
   password?: string;
 }
 
+export interface RetryPolicy {
+  max_retries?: number;
+  backoff_ms?: number;
+  max_backoff_ms?: number;
+  retry_on_statuses?: number[];
+  retry_non_idempotent_with_header?: string;
+}
+
+export interface CircuitBreakerPolicy {
+  failure_threshold: number;
+  open_duration_ms: number;
+  half_open_max_requests?: number;
+}
+
 export interface ConfigSnapshot {
   version: number;
   checksum: string;
@@ -56,6 +71,7 @@ export interface ConfigSnapshot {
 export interface RouteSpec {
   route_id: string;
   api_id: string;
+  protocol?: ApiProtocol;
   method: HttpMethod;
   path_pattern: string;
   mock: {
@@ -91,6 +107,8 @@ export interface RouteSpec {
       path_rewrite?: PathRewriteConfig;
       conditions?: RoutingCondition[];
       outbound_auth?: OutboundAuthConfig;
+      retry?: RetryPolicy;
+      circuit_breaker?: CircuitBreakerPolicy;
       upstreams: Array<{ url: string; weight: number }>;
     };
     traffic_monitoring?: {

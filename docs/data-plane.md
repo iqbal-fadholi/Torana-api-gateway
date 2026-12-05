@@ -24,7 +24,8 @@ data-plane/src/
 │   ├── transport.rs                # Stage 2: require_https (TLS / X-Forwarded-Proto) REJECT_403 / REDIRECT_308
 │   ├── auth.rs                     # Stage 3: Constant-time API Key SHA-256 & RS256/ES256 JWKS JWT auth
 │   ├── request_transform.rs        # Stage 4: Header injection/stripping & API Mocking short-circuit
-│   ├── routing.rs                  # Stage 5: Straight-Through & Weighted Round-Robin LB, URL/path rewrite
+│   ├── resilience.rs               # Upstream retries (exponential backoff) & lock-free ArcSwap circuit breaker
+│   ├── routing.rs                  # Stage 5: Conditional/Canary/LB routing, regex rewrite, outbound auth & WS pass-through
 │   ├── traffic.rs                  # Stage 6: Redis Lua Token Bucket, monthly quota, GET cache, analytics push
 │   ├── response_transform.rs       # Stage 7: CORS, strip_headers, recursive JSON PII masking
 │   └── error_handler.rs            # Stage 8: RFC 7807 ProblemDetails, header sanitization, 5xx masking
@@ -159,6 +160,10 @@ Supports `API_KEY` and `JWT` authentication methods with three application looku
 - **Peer & Timeouts (`build_http_peer_for_request`)**: Parses `http://` / `https://` target URLs (`parse_upstream_url`), resolves socket addresses, sets TLS SNI when `https://`, and applies `connect_timeout_ms` (`connection_timeout` & `total_connection_timeout`) and `read_timeout_ms` (`read_timeout` & `write_timeout`).
 - **Path Rewriting (`rewrite_upstream_path_full`)**: Strips `routing.strip_prefix` (segment-boundary safe), applies optional regex `routing.path_rewrite` (`pattern` -> `replacement` with `$1` capture groups, pre-validated at snapshot load), prepends any upstream `base_path`, preserves query strings, and sets `Host` and `X-Request-ID`.
 - **Outbound Upstream Auth (`apply_outbound_auth`)**: Injects `routing.outbound_auth` (`BEARER`, `API_KEY`, `BASIC`, or `HEADER`, resolved from `${alias.*}` by the Control Plane) onto outgoing `upstream_request` headers. Custom `Debug` redaction and automatic inclusion of `outbound_auth` header names in `sanitize_logged_headers` prevent secret leakage into logs.
+- **Upstream Resilience (`pipeline/resilience.rs` & `ProxyHttp` hooks)**:
+  - **Idempotent Retries (`can_retry_request`, `backoff_duration`)**: Automatically retries idempotent methods (`GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`) — or non-idempotent requests carrying `X-Idempotency-Key`, `X-Retry-Enabled: true`, or configured `retry_non_idempotent_with_header` — on `502`/`503`/`504` (or `retry_on_statuses`), connect errors, and timeouts up to `routing.retry.max_retries` with exponential backoff (`backoff_ms * 2^(attempt-1)` capped by `max_backoff_ms`), failing over away from failed upstreams when alternates exist.
+  - **Passive Health Check & Circuit Breaker (`CircuitBreakerRegistry`)**: Lock-free `ArcSwap` + atomic per-upstream state machine (`Closed` -> `Open` after `failure_threshold` consecutive failures -> `HalfOpen` probe after `open_duration_ms` -> `Closed` on success or `Open` on probe failure).
+- **WebSocket Pass-Through (`is_websocket_upgrade`, `prepare_websocket_upstream_headers`)**: Routes with `protocol: "WEBSOCKET"` bypass GET response caching and JSON depth scanning when `Upgrade: websocket` is present, preserve `Upgrade`/`Connection`/`Sec-WebSocket-*` handshake headers, and stream HTTP/1.1 `101 Switching Protocols` duplex frames natively through Pingora.
 
 ### Stage 6: Traffic Monitoring (`pipeline/traffic.rs`)
 
@@ -224,7 +229,7 @@ Module test suites cover:
 - `pipeline::transport::transport_and_global_rps`: Stage 2 `require_https` (`403` / `308` redirect / trusted vs untrusted `X-Forwarded-Proto`) and Stage 1 Redis `global_rps_limit` pre-route enforcement (`429` + `Retry-After`).
 - `pipeline::auth::tests`: Constant-time API key auth, RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
 - `pipeline::request_transform::tests`: `${request.*}`, `${auth.*}`, `${system.*}` header injection, `strip_prefix`, and API Mock short-circuiting.
-- `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin distribution, conditional/canary routing (`HEADER`, `QUERY`, `JWT_CLAIM`, 10% canary split), regex `path_rewrite`, `outbound_auth` injection with log/Debug redaction, URL `base_path` rewrite, and `404`/`504` handling.
+- `pipeline::resilience::tests` & `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin, conditional/canary routing (`HEADER`, `QUERY`, `JWT_CLAIM`, 10% canary split), regex `path_rewrite`, `outbound_auth` with log/Debug redaction, idempotent retries with exponential backoff, lock-free circuit breaker (`Closed` -> `Open` -> `HalfOpen` -> `Closed`), WebSocket `101` duplex pass-through, URL `base_path` rewrite, and `404`/`504` handling.
 - `pipeline::traffic::tests`: Atomic Lua Token Bucket `429` + `Retry-After`, plan RPM/monthly quota enforcement, and GET cache hit/miss.
 - `pipeline::response_transform::tests`, `pipeline::error_handler::tests`, `variables::tests`, `telemetry::tests`: CORS, recursive PII masking, RFC 7807 `502`/`504` sanitization, and masked JSON access logging.
 

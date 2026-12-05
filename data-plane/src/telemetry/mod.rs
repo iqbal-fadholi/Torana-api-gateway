@@ -297,6 +297,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: "rt_cors".to_string(),
                 api_id: "api_web_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Post,
                 path_pattern: "/v1/checkout".to_string(),
                 mock: MockConfig {
@@ -329,6 +330,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,

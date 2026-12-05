@@ -617,6 +617,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: "rt_rl".to_string(),
                 api_id: "api_rl_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: "/v1/limited".to_string(),
                 mock: MockConfig {
@@ -649,6 +650,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,
@@ -717,6 +720,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: "rt_cache".to_string(),
                 api_id: "api_cache_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: "/v1/catalog/{id}".to_string(),
                 mock: MockConfig {
@@ -741,6 +745,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,

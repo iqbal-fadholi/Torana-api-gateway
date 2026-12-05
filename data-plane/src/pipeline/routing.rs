@@ -3,6 +3,7 @@ use crate::config::{
     OutboundAuthType, PathRewriteConfig, RouteSpec, RoutingCondition, RoutingConditionMatch,
     RoutingPolicy, RoutingStrategy, UpstreamTarget,
 };
+use crate::pipeline::resilience::{backoff_duration, CircuitBreakerRegistry};
 use crate::variables::VariableContext;
 use base64::Engine;
 use http::Uri;
@@ -294,6 +295,88 @@ pub fn build_http_peer_for_request(
         .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?
         .clone();
 
+    build_peer_from_target(&target, policy)
+}
+
+/// Builds a configured Pingora [`HttpPeer`] with exponential retry backoff,
+/// passive circuit-breaker filtering, and failover away from previously failed
+/// upstreams on retry attempts.
+pub async fn build_http_peer_resilient(
+    route: &RouteSpec,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+    circuit_breaker: &CircuitBreakerRegistry,
+    failed_upstreams: &[String],
+    retry_attempt: u32,
+) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
+    let policy = &route.effective_policy.routing;
+    if retry_attempt > 0 {
+        if let Some(retry_cfg) = &policy.retry {
+            let delay = backoff_duration(retry_cfg, retry_attempt);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+
+    let pool = resolve_candidate_pool(policy, sequence, var_ctx);
+    let healthy_pool: Vec<UpstreamTarget> = match &policy.circuit_breaker {
+        Some(cb_policy) => pool
+            .iter()
+            .filter(|u| circuit_breaker.allow_request(&u.url, cb_policy))
+            .cloned()
+            .collect(),
+        None => pool.to_vec(),
+    };
+
+    if healthy_pool.is_empty() {
+        return Err(Error::explain(
+            ErrorType::ConnectError,
+            "all upstream targets are currently open-circuit",
+        ));
+    }
+
+    let preferred_pool: Vec<UpstreamTarget> = if retry_attempt > 0 && !failed_upstreams.is_empty() {
+        let non_failed: Vec<UpstreamTarget> = healthy_pool
+            .iter()
+            .filter(|u| !failed_upstreams.iter().any(|failed| failed == &u.url))
+            .cloned()
+            .collect();
+        if non_failed.is_empty() {
+            healthy_pool
+        } else {
+            non_failed
+        }
+    } else {
+        healthy_pool
+    };
+
+    let target = select_upstream_from_pool(&route.route_id, policy, &preferred_pool, sequence)
+        .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?
+        .clone();
+
+    build_peer_from_target(&target, policy)
+}
+
+fn resolve_candidate_pool<'a>(
+    policy: &'a RoutingPolicy,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+) -> &'a [UpstreamTarget] {
+    if let Some(conditions) = &policy.conditions {
+        for cond in conditions {
+            if condition_matches(cond, sequence, var_ctx) && !cond.upstreams.is_empty() {
+                return &cond.upstreams;
+            }
+        }
+    }
+    &policy.upstreams
+}
+
+fn build_peer_from_target(
+    target: &UpstreamTarget,
+    policy: &RoutingPolicy,
+) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
     let endpoint = parse_upstream_url(&target.url)
         .map_err(|err| Error::explain(ErrorType::ConnectError, err.to_string()))?;
 
@@ -305,7 +388,41 @@ pub fn build_http_peer_for_request(
     peer.options.read_timeout = Some(read_timeout);
     peer.options.write_timeout = Some(read_timeout);
 
-    Ok((Box::new(peer), target, endpoint))
+    Ok((Box::new(peer), target.clone(), endpoint))
+}
+
+/// Returns `true` if `req` carries an HTTP `Upgrade: websocket` header.
+pub fn is_websocket_upgrade(req: &RequestHeader) -> bool {
+    req.headers
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+}
+
+/// Ensures WebSocket upgrade handshake headers (`Upgrade`, `Connection`, and
+/// `Sec-WebSocket-*`) from `orig_req` are preserved on `upstream_request`.
+pub fn prepare_websocket_upstream_headers(
+    upstream_request: &mut RequestHeader,
+    orig_req: &RequestHeader,
+) -> Result<(), Box<Error>> {
+    if !is_websocket_upgrade(orig_req) {
+        return Ok(());
+    }
+    for name in [
+        "upgrade",
+        "connection",
+        "sec-websocket-key",
+        "sec-websocket-version",
+        "sec-websocket-protocol",
+        "sec-websocket-extensions",
+    ] {
+        if let Some(val) = orig_req.headers.get(name) {
+            if let Ok(s) = val.to_str() {
+                upstream_request.insert_header(name.to_string(), s)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Computes the upstream path-and-query after applying optional `strip_prefix`
@@ -433,8 +550,9 @@ mod tests {
     use super::*;
     use crate::config::state::{new_shared_state, GatewayRuntimeState};
     use crate::config::{
-        ConfigSnapshot, EffectivePolicy, ErrorFormat, ErrorHandlingPolicy, GlobalThreatProtection,
-        HttpMethod, MockConfig, TransportPolicy,
+        ApiProtocol, CircuitBreakerPolicy, ConfigSnapshot, EffectivePolicy, ErrorFormat,
+        ErrorHandlingPolicy, GlobalThreatProtection, HttpMethod, MockConfig, RetryPolicy,
+        TransportPolicy,
     };
     use crate::pipeline::GatewayProxy;
     use pingora::protocols::http::ServerSession;
@@ -457,6 +575,7 @@ mod tests {
         RouteSpec {
             route_id: route_id.to_string(),
             api_id: "api_test_v1".to_string(),
+            protocol: None,
             method,
             path_pattern: path_pattern.to_string(),
             mock: MockConfig {
@@ -625,6 +744,8 @@ mod tests {
             path_rewrite: None,
             conditions: None,
             outbound_auth: None,
+            retry: None,
+            circuit_breaker: None,
             upstreams: upstreams.clone(),
         };
         for seq in 0..8 {
@@ -641,6 +762,8 @@ mod tests {
             path_rewrite: None,
             conditions: None,
             outbound_auth: None,
+            retry: None,
+            circuit_breaker: None,
             upstreams,
         };
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -667,6 +790,8 @@ mod tests {
                 path_rewrite: None,
                 conditions: None,
                 outbound_auth: None,
+                retry: None,
+                circuit_breaker: None,
                 upstreams: vec![UpstreamTarget {
                     url: "http://127.0.0.1:9000/base".to_string(),
                     weight: 1,
@@ -721,6 +846,8 @@ mod tests {
                 path_rewrite: None,
                 conditions: None,
                 outbound_auth: None,
+                retry: None,
+                circuit_breaker: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{upstream_addr}"),
                     weight: 1,
@@ -776,6 +903,8 @@ mod tests {
                     path_rewrite: None,
                     conditions: None,
                     outbound_auth: None,
+                    retry: None,
+                    circuit_breaker: None,
                     upstreams: vec![
                         UpstreamTarget {
                             url: format!("http://{u1_addr}"),
@@ -801,6 +930,8 @@ mod tests {
                     path_rewrite: None,
                     conditions: None,
                     outbound_auth: None,
+                    retry: None,
+                    circuit_breaker: None,
                     upstreams: vec![UpstreamTarget {
                         url: format!("http://{slow_addr}"),
                         weight: 1,
@@ -932,6 +1063,8 @@ mod tests {
                 },
             ]),
             outbound_auth: None,
+            retry: None,
+            circuit_breaker: None,
             upstreams: vec![UpstreamTarget {
                 url: "http://default:8080".to_string(),
                 weight: 1,
@@ -1132,6 +1265,8 @@ mod tests {
                     },
                 ]),
                 outbound_auth: Some(outbound_auth.clone()),
+                retry: None,
+                circuit_breaker: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{primary_addr}"),
                     weight: 1,
@@ -1204,6 +1339,317 @@ mod tests {
         let json_log = emit_access_log(&record);
         assert!(!json_log.contains(outbound_secret));
         assert!(json_log.contains("***MASKED***"));
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn retries_idempotent_requests_and_circuit_breaker_recovers_via_half_open() {
+        use std::sync::atomic::AtomicBool;
+
+        let upstream_a_unhealthy = Arc::new(AtomicBool::new(true));
+        let upstream_a_hits = Arc::new(AtomicUsize::new(0));
+        let listener_a = TcpListener::bind("127.0.0.1:0").await.expect("bind A");
+        let addr_a = listener_a.local_addr().expect("addr A");
+        let flag_a = Arc::clone(&upstream_a_unhealthy);
+        let hits_a = Arc::clone(&upstream_a_hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener_a.accept().await else {
+                    break;
+                };
+                let flag = Arc::clone(&flag_a);
+                let hits = Arc::clone(&hits_a);
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let resp = if flag.load(Ordering::SeqCst) {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nrecovered!"
+                    };
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let (addr_b, hits_b) = spawn_mock_http_server("healthy-b", Duration::ZERO).await;
+
+        let snapshot = make_snapshot(vec![
+            make_route(
+                "rt_retry_get",
+                HttpMethod::Get,
+                "/v1/retry-target",
+                RoutingPolicy {
+                    strategy: RoutingStrategy::LoadBalancer,
+                    algorithm: Some(LoadBalancerAlgorithm::RoundRobin),
+                    connect_timeout_ms: 500,
+                    read_timeout_ms: 1000,
+                    strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
+                    retry: Some(RetryPolicy {
+                        max_retries: Some(2),
+                        backoff_ms: Some(15),
+                        max_backoff_ms: Some(100),
+                        retry_on_statuses: Some(vec![502, 503, 504]),
+                        retry_non_idempotent_with_header: None,
+                    }),
+                    circuit_breaker: None,
+                    upstreams: vec![
+                        UpstreamTarget {
+                            url: format!("http://{addr_a}"),
+                            weight: 1,
+                        },
+                        UpstreamTarget {
+                            url: format!("http://{addr_b}"),
+                            weight: 1,
+                        },
+                    ],
+                },
+            ),
+            make_route(
+                "rt_retry_post",
+                HttpMethod::Post,
+                "/v1/retry-target",
+                RoutingPolicy {
+                    strategy: RoutingStrategy::LoadBalancer,
+                    algorithm: Some(LoadBalancerAlgorithm::RoundRobin),
+                    connect_timeout_ms: 500,
+                    read_timeout_ms: 1000,
+                    strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
+                    retry: Some(RetryPolicy {
+                        max_retries: Some(2),
+                        backoff_ms: Some(15),
+                        max_backoff_ms: Some(100),
+                        retry_on_statuses: Some(vec![502, 503, 504]),
+                        retry_non_idempotent_with_header: None,
+                    }),
+                    circuit_breaker: None,
+                    upstreams: vec![
+                        UpstreamTarget {
+                            url: format!("http://{addr_a}"),
+                            weight: 1,
+                        },
+                        UpstreamTarget {
+                            url: format!("http://{addr_b}"),
+                            weight: 1,
+                        },
+                    ],
+                },
+            ),
+            make_route(
+                "rt_cb",
+                HttpMethod::Get,
+                "/v1/cb",
+                RoutingPolicy {
+                    strategy: RoutingStrategy::StraightThrough,
+                    algorithm: None,
+                    connect_timeout_ms: 500,
+                    read_timeout_ms: 1000,
+                    strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
+                    retry: None,
+                    circuit_breaker: Some(CircuitBreakerPolicy {
+                        failure_threshold: 2,
+                        open_duration_ms: 150,
+                        half_open_max_requests: Some(1),
+                    }),
+                    upstreams: vec![UpstreamTarget {
+                        url: format!("http://{addr_a}"),
+                        weight: 1,
+                    }],
+                },
+            ),
+        ]);
+
+        let (proxy_addr, shutdown_tx) = spawn_gateway_proxy(snapshot).await;
+
+        // 1. GET hits unhealthy A first, retries with backoff, fails over to B -> 200 OK
+        let (st1, _, body1) = send_http_request(proxy_addr, "GET", "/v1/retry-target").await;
+        assert_eq!(st1, 200);
+        assert!(
+            body1.contains(r#""upstream":"healthy-b""#),
+            "body1: {body1}"
+        );
+        assert_eq!(upstream_a_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 1);
+
+        // 2. POST without X-Idempotency-Key does NOT retry when hitting unhealthy A -> 502
+        let (st_post_no_key, _, _) =
+            send_http_request(proxy_addr, "POST", "/v1/retry-target").await;
+        assert_eq!(st_post_no_key, 502);
+        assert_eq!(upstream_a_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 1);
+
+        // 3. POST WITH X-Idempotency-Key retries even after hitting A -> fails over to B -> 200 OK
+        let (st_post_b, _, _) = send_http_request(proxy_addr, "POST", "/v1/retry-target").await;
+        assert_eq!(st_post_b, 200);
+        let mut idem_stream = tokio::net::TcpStream::connect(proxy_addr)
+            .await
+            .expect("connect");
+        idem_stream
+            .write_all(
+                b"POST /v1/retry-target HTTP/1.1\r\nHost: localhost\r\nX-Idempotency-Key: k1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write");
+        let mut idem_resp = Vec::new();
+        idem_stream.read_to_end(&mut idem_resp).await.expect("read");
+        let idem_text = String::from_utf8_lossy(&idem_resp);
+        assert!(
+            idem_text.starts_with("HTTP/1.1 200 OK"),
+            "idem: {idem_text}"
+        );
+        assert!(idem_text.contains(r#""upstream":"healthy-b""#));
+
+        // 4. Circuit Breaker on /v1/cb: 2 consecutive failures trip circuit OPEN
+        let hits_before_cb = upstream_a_hits.load(Ordering::SeqCst);
+        let (cb1, _, _) = send_http_request(proxy_addr, "GET", "/v1/cb").await;
+        let (cb2, _, _) = send_http_request(proxy_addr, "GET", "/v1/cb").await;
+        assert_eq!(cb1, 502);
+        assert_eq!(cb2, 502);
+        assert_eq!(upstream_a_hits.load(Ordering::SeqCst), hits_before_cb + 2);
+
+        // Request 3 while circuit is OPEN -> fast-rejected with 502 WITHOUT hitting upstream A
+        let (cb3, _, _) = send_http_request(proxy_addr, "GET", "/v1/cb").await;
+        assert_eq!(cb3, 502);
+        assert_eq!(upstream_a_hits.load(Ordering::SeqCst), hits_before_cb + 2);
+
+        // Wait open_duration_ms (150ms), heal upstream A, verify half-open probe recovers to 200 OK
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        upstream_a_unhealthy.store(false, Ordering::SeqCst);
+        let (cb4, _, body4) = send_http_request(proxy_addr, "GET", "/v1/cb").await;
+        assert_eq!(cb4, 200);
+        assert_eq!(body4, "recovered!");
+        assert_eq!(upstream_a_hits.load(Ordering::SeqCst), hits_before_cb + 3);
+
+        // Subsequent request succeeds normally (circuit is CLOSED)
+        let (cb5, _, body5) = send_http_request(proxy_addr, "GET", "/v1/cb").await;
+        assert_eq!(cb5, 200);
+        assert_eq!(body5, "recovered!");
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn websocket_route_passes_through_upgrade_handshake_and_duplex_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");
+        let ws_addr = listener.local_addr().expect("ws addr");
+
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.to_ascii_lowercase().contains("upgrade: websocket"),
+                "upstream missing Upgrade: websocket in {req}"
+            );
+            assert!(
+                req.to_ascii_lowercase().contains("sec-websocket-key:"),
+                "upstream missing Sec-WebSocket-Key in {req}"
+            );
+
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.flush().await;
+
+            let mut ws_buf = [0_u8; 1024];
+            if let Ok(m) = socket.read(&mut ws_buf).await {
+                if m > 0 {
+                    let mut reply = b"echo:".to_vec();
+                    reply.extend_from_slice(&ws_buf[..m]);
+                    let _ = socket.write_all(&reply).await;
+                    let _ = socket.flush().await;
+                }
+            }
+            let _ = socket.shutdown().await;
+        });
+
+        let mut ws_route = make_route(
+            "rt_ws",
+            HttpMethod::Get,
+            "/ws/chat",
+            RoutingPolicy {
+                strategy: RoutingStrategy::StraightThrough,
+                algorithm: None,
+                connect_timeout_ms: 1000,
+                read_timeout_ms: 2000,
+                strip_prefix: None,
+                path_rewrite: None,
+                conditions: None,
+                outbound_auth: None,
+                retry: None,
+                circuit_breaker: None,
+                upstreams: vec![UpstreamTarget {
+                    url: format!("http://{ws_addr}"),
+                    weight: 1,
+                }],
+            },
+        );
+        ws_route.protocol = Some(ApiProtocol::WebSocket);
+
+        let snapshot = make_snapshot(vec![ws_route]);
+        let (proxy_addr, shutdown_tx) = spawn_gateway_proxy(snapshot).await;
+
+        let mut client = tokio::net::TcpStream::connect(proxy_addr)
+            .await
+            .expect("connect ws proxy");
+        let handshake = "GET /ws/chat HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        client
+            .write_all(handshake.as_bytes())
+            .await
+            .expect("write ws handshake");
+
+        let mut head_buf = Vec::new();
+        let mut tmp = [0_u8; 512];
+        loop {
+            let n = client.read(&mut tmp).await.expect("read 101");
+            assert!(n > 0, "unexpected EOF before 101");
+            head_buf.extend_from_slice(&tmp[..n]);
+            if head_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head_str = String::from_utf8_lossy(&head_buf);
+        assert!(
+            head_str.starts_with("HTTP/1.1 101 Switching Protocols"),
+            "expected 101 response: {head_str}"
+        );
+        assert!(head_str.to_ascii_lowercase().contains("upgrade: websocket"));
+
+        client
+            .write_all(b"hello-ws")
+            .await
+            .expect("write ws payload");
+
+        let mut echo_buf = [0_u8; 64];
+        let mut received = Vec::new();
+        while !String::from_utf8_lossy(&received).contains("echo:hello-ws") {
+            let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut echo_buf))
+                .await
+                .expect("timed out waiting for ws echo")
+                .expect("read ws echo");
+            assert!(n > 0, "unexpected EOF waiting for ws echo");
+            received.extend_from_slice(&echo_buf[..n]);
+        }
+        let _ = client.shutdown().await;
+        let full = format!("{}{}", head_str, String::from_utf8_lossy(&received));
+        assert!(
+            full.contains("echo:hello-ws"),
+            "expected tunneled WebSocket echo payload in: {full}"
+        );
 
         let _ = shutdown_tx.send(true);
     }

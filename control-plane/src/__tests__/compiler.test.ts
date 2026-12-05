@@ -317,6 +317,52 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
       auth_type: "BEARER",
       value: "prod-secret-token",
     });
+
+    // Verify Stage 5 retry, circuit_breaker, and WEBSOCKET protocol compilation
+    const withResilienceAndWs = compileSnapshotFromInputs({
+      version: 14,
+      env: "PROD",
+      apis: [{ id: "api_ws", basePath: "/ws", status: "ACTIVE", protocol: "WEBSOCKET" }],
+      routes: [
+        {
+          id: "rt_ws_chat",
+          apiId: "api_ws",
+          method: "GET",
+          pathPattern: "/ws/chat",
+          mockEnabled: false,
+          mockResponseJson: null,
+        },
+      ],
+      policies: [
+        {
+          id: "pol_ws_rt",
+          scopeType: "API",
+          scopeId: "api_ws",
+          stage: 5,
+          policyType: "ROUTING",
+          configJson: {
+            strategy: "STRAIGHT_THROUGH",
+            retry: { max_retries: 2, backoff_ms: 50, retry_on_statuses: [502, 503, 504] },
+            circuit_breaker: { failure_threshold: 3, open_duration_ms: 5000 },
+            upstreams: [{ url: "http://ws-backend:8080", weight: 1 }],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [],
+      applications: [],
+    });
+    expect(withResilienceAndWs.routes[0].protocol).toBe("WEBSOCKET");
+    expect(withResilienceAndWs.routes[0].effective_policy.routing.retry).toEqual({
+      max_retries: 2,
+      backoff_ms: 50,
+      retry_on_statuses: [502, 503, 504],
+    });
+    expect(withResilienceAndWs.routes[0].effective_policy.routing.circuit_breaker).toEqual({
+      failure_threshold: 3,
+      open_duration_ms: 5000,
+    });
   });
 
   it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {

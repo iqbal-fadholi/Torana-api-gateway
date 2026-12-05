@@ -211,6 +211,7 @@ mod transport_and_global_rps {
             routes: vec![RouteSpec {
                 route_id: "rt_secure".to_string(),
                 api_id: "api_secure_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: "/v1/orders".to_string(),
                 mock: MockConfig {
@@ -232,6 +233,8 @@ mod transport_and_global_rps {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: upstream_url.to_string(),
                             weight: 1,

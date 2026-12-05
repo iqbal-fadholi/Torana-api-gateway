@@ -32,6 +32,20 @@ pub enum ConfigError {
     },
 }
 
+/// Supported API protocol types in compiled route definitions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApiProtocol {
+    #[default]
+    #[serde(rename = "REST")]
+    Rest,
+    #[serde(rename = "WEBSOCKET")]
+    WebSocket,
+    #[serde(rename = "GRAPHQL")]
+    GraphQl,
+    #[serde(rename = "GRPC")]
+    Grpc,
+}
+
 /// Supported HTTP methods in compiled route definitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -298,6 +312,8 @@ impl Default for GlobalThreatProtection {
 pub struct RouteSpec {
     pub route_id: String,
     pub api_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ApiProtocol>,
     pub method: HttpMethod,
     pub path_pattern: String,
     pub mock: MockConfig,
@@ -305,6 +321,11 @@ pub struct RouteSpec {
 }
 
 impl RouteSpec {
+    /// Returns `true` when this route is configured for `WEBSOCKET` protocol.
+    pub fn is_websocket(&self) -> bool {
+        self.protocol == Some(ApiProtocol::WebSocket)
+    }
+
     fn validate(&self) -> Result<(), ConfigError> {
         if self.route_id.trim().is_empty() {
             return Err(ConfigError::Validation(
@@ -525,6 +546,65 @@ impl fmt::Debug for OutboundAuthConfig {
     }
 }
 
+/// Automatic retry policy for idempotent requests on upstream failures.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backoff_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_backoff_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_on_statuses: Option<Vec<u16>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_non_idempotent_with_header: Option<String>,
+}
+
+impl RetryPolicy {
+    /// Effective maximum retry attempts (`0..=15`, default `2`).
+    pub fn effective_max_retries(&self) -> u8 {
+        self.max_retries.unwrap_or(2).min(15)
+    }
+
+    /// Initial exponential backoff delay in milliseconds (default `50ms`).
+    pub fn effective_backoff_ms(&self) -> u64 {
+        self.backoff_ms.unwrap_or(50).max(1)
+    }
+
+    /// Maximum backoff cap in milliseconds (default `2000ms`).
+    pub fn effective_max_backoff_ms(&self) -> u64 {
+        self.max_backoff_ms
+            .unwrap_or(2000)
+            .max(self.effective_backoff_ms())
+    }
+
+    /// Returns `true` if `status` should trigger an automatic retry (defaults
+    /// to `502`, `503`, `504`).
+    pub fn matches_status(&self, status: u16) -> bool {
+        match &self.retry_on_statuses {
+            Some(list) if !list.is_empty() => list.contains(&status),
+            _ => matches!(status, 502..=504),
+        }
+    }
+}
+
+/// Passive health-check & circuit-breaker configuration per upstream target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircuitBreakerPolicy {
+    pub failure_threshold: u32,
+    pub open_duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub half_open_max_requests: Option<u32>,
+}
+
+impl CircuitBreakerPolicy {
+    /// Maximum concurrent probe requests allowed in `HALF_OPEN` state.
+    pub fn effective_half_open_max(&self) -> u32 {
+        self.half_open_max_requests.unwrap_or(1).max(1)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingPolicy {
     pub strategy: RoutingStrategy,
@@ -538,6 +618,10 @@ pub struct RoutingPolicy {
     pub conditions: Option<Vec<RoutingCondition>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound_auth: Option<OutboundAuthConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreakerPolicy>,
     pub upstreams: Vec<UpstreamTarget>,
 }
 
@@ -552,6 +636,8 @@ impl Default for RoutingPolicy {
             path_rewrite: None,
             conditions: None,
             outbound_auth: None,
+            retry: None,
+            circuit_breaker: None,
             upstreams: Vec::new(),
         }
     }
@@ -624,6 +710,57 @@ impl RoutingPolicy {
                             )));
                         }
                     }
+                }
+            }
+        }
+        if let Some(retry) = &self.retry {
+            if let Some(max) = retry.max_retries {
+                if max > 15 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.retry.max_retries must be <= 15"
+                    )));
+                }
+            }
+            if let Some(backoff) = retry.backoff_ms {
+                if backoff < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.retry.backoff_ms must be >= 1"
+                    )));
+                }
+            }
+            if let Some(max_backoff) = retry.max_backoff_ms {
+                if max_backoff < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.retry.max_backoff_ms must be >= 1"
+                    )));
+                }
+            }
+            if let Some(statuses) = &retry.retry_on_statuses {
+                for &status in statuses {
+                    if !(500..=599).contains(&status) {
+                        return Err(ConfigError::Validation(format!(
+                            "route '{route_id}' routing.retry.retry_on_statuses entry {status} must be 500..=599"
+                        )));
+                    }
+                }
+            }
+        }
+        if let Some(cb) = &self.circuit_breaker {
+            if cb.failure_threshold < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' routing.circuit_breaker.failure_threshold must be >= 1"
+                )));
+            }
+            if cb.open_duration_ms < 100 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' routing.circuit_breaker.open_duration_ms must be >= 100"
+                )));
+            }
+            if let Some(half_open) = cb.half_open_max_requests {
+                if half_open < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.circuit_breaker.half_open_max_requests must be >= 1"
+                    )));
                 }
             }
         }

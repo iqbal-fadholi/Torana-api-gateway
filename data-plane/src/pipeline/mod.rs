@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error_handler;
 pub mod request_transform;
+pub mod resilience;
 pub mod response_transform;
 pub mod routing;
 pub mod threat_guard;
@@ -17,9 +18,11 @@ use crate::pipeline::error_handler::{
 use crate::pipeline::request_transform::{
     apply_request_processing, build_mock_response, send_mock_response,
 };
+use crate::pipeline::resilience::{can_retry_request, is_retryable_error, CircuitBreakerRegistry};
 use crate::pipeline::response_transform::apply_response_processing;
 use crate::pipeline::routing::{
-    apply_outbound_auth, build_http_peer_for_request, rewrite_upstream_path_full, UpstreamEndpoint,
+    apply_outbound_auth, build_http_peer_resilient, is_websocket_upgrade,
+    prepare_websocket_upstream_headers, rewrite_upstream_path_full, UpstreamEndpoint,
 };
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
@@ -70,6 +73,10 @@ pub struct RequestCtx {
     pub final_status: u16,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
+    pub retry_attempt: u32,
+    pub failed_upstreams: Vec<String>,
+    pub attempt_recorded_cb: bool,
+    pub is_websocket_upgrade: bool,
 }
 
 /// Core Pingora HTTP reverse-proxy implementing the gateway pipeline.
@@ -78,6 +85,7 @@ pub struct GatewayProxy {
     jwks_cache: Arc<JwksCache>,
     redis: Arc<RedisTrafficClient>,
     redis_key_prefix: String,
+    circuit_breaker: Arc<CircuitBreakerRegistry>,
 }
 
 impl GatewayProxy {
@@ -103,6 +111,38 @@ impl GatewayProxy {
             jwks_cache: Arc::new(JwksCache::default()),
             redis: Arc::new(RedisTrafficClient::new(redis_url)),
             redis_key_prefix: redis_key_prefix.into(),
+            circuit_breaker: Arc::new(CircuitBreakerRegistry::default()),
+        }
+    }
+
+    fn handle_attempt_failure(&self, session: &Session, ctx: &mut RequestCtx, err: &mut Error) {
+        let Some(route) = &ctx.matched_route else {
+            err.set_retry(false);
+            return;
+        };
+        let routing = &route.effective_policy.routing;
+        if !ctx.attempt_recorded_cb {
+            if let (Some(cb_policy), Some(target)) =
+                (&routing.circuit_breaker, &ctx.selected_upstream)
+            {
+                self.circuit_breaker.record_failure(&target.url, cb_policy);
+                ctx.attempt_recorded_cb = true;
+            }
+        }
+
+        if can_retry_request(
+            session.req_header(),
+            routing.retry.as_ref(),
+            ctx.retry_attempt,
+        ) && is_retryable_error(err, routing.retry.as_ref())
+        {
+            ctx.retry_attempt = ctx.retry_attempt.saturating_add(1);
+            if let Some(target) = &ctx.selected_upstream {
+                ctx.failed_upstreams.push(target.url.clone());
+            }
+            err.set_retry(true);
+        } else {
+            err.set_retry(false);
         }
     }
 }
@@ -136,6 +176,10 @@ impl ProxyHttp for GatewayProxy {
             final_status: 500,
             selected_upstream: None,
             selected_endpoint: None,
+            retry_attempt: 0,
+            failed_upstreams: Vec::new(),
+            attempt_recorded_cb: false,
+            is_websocket_upgrade: false,
         }
     }
 
@@ -350,8 +394,12 @@ impl ProxyHttp for GatewayProxy {
             return Ok(true);
         }
 
-        // Stage 6 (Pre-Upstream): Service Result Cache lookup for GET
-        if route.method == HttpMethod::Get {
+        // Stage 6 (Pre-Upstream): Service Result Cache lookup for GET (skipped for WebSocket upgrades)
+        ctx.is_websocket_upgrade =
+            route.is_websocket() && is_websocket_upgrade(session.req_header());
+        if ctx.is_websocket_upgrade {
+            ctx.json_depth_scanner = None;
+        } else if route.method == HttpMethod::Get {
             if let Some(cache_cfg) = route
                 .effective_policy
                 .traffic_monitoring
@@ -429,6 +477,7 @@ impl ProxyHttp for GatewayProxy {
             )
         })?;
 
+        ctx.attempt_recorded_cb = false;
         let sequence = ctx.runtime.next_lb_sequence(&route.route_id);
         let (peer, target, endpoint) = {
             let req_header = session.req_header();
@@ -440,7 +489,15 @@ impl ProxyHttp for GatewayProxy {
                 &ctx.path_params,
                 ctx.auth_identity.as_ref(),
             );
-            build_http_peer_for_request(route, sequence, Some(&var_ctx))?
+            build_http_peer_resilient(
+                route,
+                sequence,
+                Some(&var_ctx),
+                &self.circuit_breaker,
+                &ctx.failed_upstreams,
+                ctx.retry_attempt,
+            )
+            .await?
         };
         ctx.selected_upstream = Some(target);
         ctx.selected_endpoint = Some(endpoint);
@@ -466,6 +523,10 @@ impl ProxyHttp for GatewayProxy {
                     ctx.auth_identity.as_ref(),
                 );
                 apply_request_processing(upstream_request, req_proc, &var_ctx)?;
+            }
+
+            if ctx.is_websocket_upgrade {
+                prepare_websocket_upstream_headers(upstream_request, session.req_header())?;
             }
 
             let strip_prefix = route.effective_policy.routing.strip_prefix.as_deref();
@@ -509,18 +570,73 @@ impl ProxyHttp for GatewayProxy {
         Ok(())
     }
 
+    async fn upstream_response_filter(
+        &self,
+        session: &mut Session,
+        upstream_response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        let status = upstream_response.status.as_u16();
+        let Some(route) = &ctx.matched_route else {
+            return Ok(());
+        };
+        let routing = &route.effective_policy.routing;
+        let is_cb_failure = matches!(status, 502..=504);
+        let is_retry_status = routing
+            .retry
+            .as_ref()
+            .is_some_and(|r| r.matches_status(status));
+
+        if is_cb_failure || is_retry_status {
+            if let (Some(cb_policy), Some(target)) =
+                (&routing.circuit_breaker, &ctx.selected_upstream)
+            {
+                self.circuit_breaker.record_failure(&target.url, cb_policy);
+                ctx.attempt_recorded_cb = true;
+            }
+            if is_retry_status
+                && can_retry_request(
+                    session.req_header(),
+                    routing.retry.as_ref(),
+                    ctx.retry_attempt,
+                )
+            {
+                return Err(Error::explain(
+                    ErrorType::HTTPStatus(status),
+                    "retryable upstream 5xx response",
+                ));
+            }
+        } else if (100..500).contains(&status) {
+            if let (Some(cb_policy), Some(target)) =
+                (&routing.circuit_breaker, &ctx.selected_upstream)
+            {
+                self.circuit_breaker.record_success(&target.url, cb_policy);
+                ctx.attempt_recorded_cb = true;
+            }
+        }
+
+        Ok(())
+    }
+
     async fn response_filter(
         &self,
         session: &mut Session,
         upstream_response: &mut ResponseHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        let status = upstream_response.status.as_u16();
+        if status == 101 {
+            sanitize_response_headers(upstream_response, &ctx.request_id, true)?;
+            ctx.final_status = 101;
+            ctx.cache_write_key = None;
+            return Ok(());
+        }
+
         let hide_upstream_details = ctx
             .matched_route
             .as_ref()
             .is_none_or(|r| r.effective_policy.error_handling.hide_upstream_details);
 
-        let status = upstream_response.status.as_u16();
         if hide_upstream_details && status >= 500 {
             let mapped = if status == 504 { 504 } else { 502 };
             return Err(Error::explain(
@@ -672,6 +788,30 @@ impl ProxyHttp for GatewayProxy {
                     .await;
             }
         }
+    }
+
+    fn fail_to_connect(
+        &self,
+        session: &mut Session,
+        _peer: &HttpPeer,
+        ctx: &mut Self::CTX,
+        mut e: Box<Error>,
+    ) -> Box<Error> {
+        self.handle_attempt_failure(session, ctx, &mut e);
+        e
+    }
+
+    fn error_while_proxy(
+        &self,
+        peer: &HttpPeer,
+        session: &mut Session,
+        e: Box<Error>,
+        ctx: &mut Self::CTX,
+        _client_reused: bool,
+    ) -> Box<Error> {
+        let mut e = e.more_context(format!("Peer: {}", peer));
+        self.handle_attempt_failure(session, ctx, &mut e);
+        e
     }
 
     async fn fail_to_proxy(

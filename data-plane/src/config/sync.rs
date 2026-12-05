@@ -474,6 +474,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: format!("rt_v{version}"),
                 api_id: "api_sync_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: route_path.to_string(),
                 mock: MockConfig {
@@ -498,6 +499,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: upstream_url.to_string(),
                             weight: 1,

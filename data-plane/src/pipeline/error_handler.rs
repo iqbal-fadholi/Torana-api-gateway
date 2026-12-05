@@ -244,6 +244,7 @@ mod tests {
         RouteSpec {
             route_id: route_id.to_string(),
             api_id: "api_m3_v1".to_string(),
+            protocol: None,
             method,
             path_pattern: path_pattern.to_string(),
             mock: MockConfig {
@@ -268,6 +269,8 @@ mod tests {
                     path_rewrite: None,
                     conditions: None,
                     outbound_auth: None,
+                    retry: None,
+                    circuit_breaker: None,
                     upstreams: vec![UpstreamTarget {
                         url: upstream_url.to_string(),
                         weight: 1,

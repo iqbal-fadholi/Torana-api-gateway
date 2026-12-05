@@ -242,6 +242,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: "rt_orders".to_string(),
                 api_id: "api_orders_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: "/v1/orders/{order_id}".to_string(),
                 mock: MockConfig {
@@ -277,6 +278,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,
@@ -332,6 +335,7 @@ mod tests {
             routes: vec![RouteSpec {
                 route_id: "rt_mock".to_string(),
                 api_id: "api_mock_v1".to_string(),
+                protocol: None,
                 method: HttpMethod::Get,
                 path_pattern: "/v1/mock/{id}".to_string(),
                 mock: MockConfig {
@@ -359,6 +363,8 @@ mod tests {
                         path_rewrite: None,
                         conditions: None,
                         outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,

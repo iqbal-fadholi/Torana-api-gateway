@@ -29,6 +29,7 @@
         "properties": {
           "route_id": { "type": "string", "minLength": 1 },
           "api_id": { "type": "string", "minLength": 1 },
+          "protocol": { "type": "string", "enum": ["REST", "WEBSOCKET", "GRAPHQL", "GRPC"] },
           "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] },
           "path_pattern": { "type": "string", "pattern": "^/" },
           "mock": {
@@ -132,6 +133,28 @@
                       "value": { "type": "string" },
                       "username": { "type": "string" },
                       "password": { "type": "string" }
+                    }
+                  },
+                  "retry": {
+                    "type": "object",
+                    "properties": {
+                      "max_retries": { "type": "integer", "minimum": 0, "maximum": 15 },
+                      "backoff_ms": { "type": "integer", "minimum": 1 },
+                      "max_backoff_ms": { "type": "integer", "minimum": 1 },
+                      "retry_on_statuses": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 500, "maximum": 599 }
+                      },
+                      "retry_non_idempotent_with_header": { "type": "string" }
+                    }
+                  },
+                  "circuit_breaker": {
+                    "type": "object",
+                    "required": ["failure_threshold", "open_duration_ms"],
+                    "properties": {
+                      "failure_threshold": { "type": "integer", "minimum": 1 },
+                      "open_duration_ms": { "type": "integer", "minimum": 100 },
+                      "half_open_max_requests": { "type": "integer", "minimum": 1 }
                     }
                   },
                   "upstreams": {

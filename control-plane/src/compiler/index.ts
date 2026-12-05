@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { desc } from "drizzle-orm";
-import type { ConfigSnapshot, HttpMethod, RouteSpec } from "./types";
+import type { ApiProtocol, ConfigSnapshot, HttpMethod, RouteSpec } from "./types";
 import {
   aliases,
   apis,
@@ -23,6 +23,7 @@ export interface CompilerApiInput {
   id: string;
   basePath: string;
   status: string;
+  protocol?: string;
 }
 
 export interface CompilerRouteInput {
@@ -182,6 +183,17 @@ export function compileSnapshotFromInputs(params: {
   const activeApiIds = new Set(
     params.apis.filter((a) => a.status !== "DEPRECATED").map((a) => a.id)
   );
+  const apiProtocolMap = new Map<string, ApiProtocol>();
+  for (const api of params.apis) {
+    if (
+      api.protocol === "REST" ||
+      api.protocol === "WEBSOCKET" ||
+      api.protocol === "GRAPHQL" ||
+      api.protocol === "GRPC"
+    ) {
+      apiProtocolMap.set(api.id, api.protocol);
+    }
+  }
 
   const aliasMap = new Map<string, string>();
   for (const alias of params.aliases) {
@@ -498,6 +510,85 @@ export function compileSnapshotFromInputs(params: {
         };
       }
 
+      let retryPolicy: RouteSpec["effective_policy"]["routing"]["retry"];
+      if (rc.retry !== null && typeof rc.retry === "object") {
+        const rp = rc.retry as Record<string, unknown>;
+        const maxRetries = typeof rp.max_retries === "number" ? rp.max_retries : undefined;
+        if (
+          maxRetries !== undefined &&
+          (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 15)
+        ) {
+          errors.push(
+            `Route '${route.id}' routing.retry.max_retries must be an integer in 0..15`
+          );
+        }
+        const backoffMs = typeof rp.backoff_ms === "number" ? rp.backoff_ms : undefined;
+        if (backoffMs !== undefined && (!Number.isInteger(backoffMs) || backoffMs < 1)) {
+          errors.push(`Route '${route.id}' routing.retry.backoff_ms must be >= 1`);
+        }
+        const maxBackoffMs =
+          typeof rp.max_backoff_ms === "number" ? rp.max_backoff_ms : undefined;
+        if (
+          maxBackoffMs !== undefined &&
+          (!Number.isInteger(maxBackoffMs) || maxBackoffMs < 1)
+        ) {
+          errors.push(`Route '${route.id}' routing.retry.max_backoff_ms must be >= 1`);
+        }
+        retryPolicy = {
+          ...(maxRetries !== undefined ? { max_retries: maxRetries } : {}),
+          ...(backoffMs !== undefined ? { backoff_ms: backoffMs } : {}),
+          ...(maxBackoffMs !== undefined ? { max_backoff_ms: maxBackoffMs } : {}),
+          ...(Array.isArray(rp.retry_on_statuses)
+            ? {
+                retry_on_statuses: rp.retry_on_statuses.filter(
+                  (s): s is number => typeof s === "number" && s >= 500 && s <= 599
+                ),
+              }
+            : {}),
+          ...(typeof rp.retry_non_idempotent_with_header === "string"
+            ? {
+                retry_non_idempotent_with_header: rp.retry_non_idempotent_with_header,
+              }
+            : {}),
+        };
+      }
+
+      let circuitBreaker: RouteSpec["effective_policy"]["routing"]["circuit_breaker"];
+      if (rc.circuit_breaker !== null && typeof rc.circuit_breaker === "object") {
+        const cb = rc.circuit_breaker as Record<string, unknown>;
+        const failureThreshold =
+          typeof cb.failure_threshold === "number" ? cb.failure_threshold : 3;
+        const openDurationMs =
+          typeof cb.open_duration_ms === "number" ? cb.open_duration_ms : 5000;
+        if (!Number.isInteger(failureThreshold) || failureThreshold < 1) {
+          errors.push(
+            `Route '${route.id}' routing.circuit_breaker.failure_threshold must be >= 1`
+          );
+        }
+        if (!Number.isInteger(openDurationMs) || openDurationMs < 100) {
+          errors.push(
+            `Route '${route.id}' routing.circuit_breaker.open_duration_ms must be >= 100`
+          );
+        }
+        const halfOpenMax =
+          typeof cb.half_open_max_requests === "number"
+            ? cb.half_open_max_requests
+            : undefined;
+        if (
+          halfOpenMax !== undefined &&
+          (!Number.isInteger(halfOpenMax) || halfOpenMax < 1)
+        ) {
+          errors.push(
+            `Route '${route.id}' routing.circuit_breaker.half_open_max_requests must be >= 1`
+          );
+        }
+        circuitBreaker = {
+          failure_threshold: failureThreshold,
+          open_duration_ms: openDurationMs,
+          ...(halfOpenMax !== undefined ? { half_open_max_requests: halfOpenMax } : {}),
+        };
+      }
+
       routing = {
         strategy:
           (rc.strategy as RouteSpec["effective_policy"]["routing"]["strategy"]) ??
@@ -516,6 +607,8 @@ export function compileSnapshotFromInputs(params: {
         ...(pathRewrite ? { path_rewrite: pathRewrite } : {}),
         ...(conditions ? { conditions } : {}),
         ...(outboundAuth ? { outbound_auth: outboundAuth } : {}),
+        ...(retryPolicy ? { retry: retryPolicy } : {}),
+        ...(circuitBreaker ? { circuit_breaker: circuitBreaker } : {}),
         upstreams:
           upstreams.length > 0
             ? upstreams
@@ -611,9 +704,11 @@ export function compileSnapshotFromInputs(params: {
       errors
     ) as RouteSpec["effective_policy"];
 
+    const compiledProtocol = apiProtocolMap.get(route.apiId);
     compiledRoutes.push({
       route_id: route.id,
       api_id: route.apiId,
+      ...(compiledProtocol ? { protocol: compiledProtocol } : {}),
       method: route.method.toUpperCase() as HttpMethod,
       path_pattern: route.pathPattern,
       mock: route.mockEnabled
