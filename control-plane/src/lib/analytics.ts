@@ -52,6 +52,7 @@ export interface AnalyticsSummary {
   };
   topApis: ApiStatsItem[];
   consumerQuotas: ConsumerQuotaItem[];
+  recentTraces: AnalyticsEvent[];
 }
 
 const DEFAULT_REDIS_URL = "redis://127.0.0.1:6379";
@@ -161,6 +162,7 @@ export function buildAnalyticsSummary(params: {
     },
     topApis,
     consumerQuotas,
+    recentTraces: events.slice(0, 100),
   };
 }
 

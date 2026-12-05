@@ -176,6 +176,17 @@ export const promoteSnapshotSchema = z.object({
   publishedBy: z.string().min(1).optional(),
 });
 
+export const executePlaygroundSchema = z.object({
+  method: httpMethodSchema,
+  path: z.string().min(1).startsWith("/"),
+  targetUrl: z.string().url().optional(),
+  headers: z.record(z.string()).optional(),
+  apiKey: z.string().optional(),
+  bearerToken: z.string().optional(),
+  body: z.string().optional(),
+  timeoutMs: z.number().int().min(500).max(30000).optional(),
+});
+
 export const openApiImportSchema = z.object({
   spec: z.union([z.record(z.unknown()), z.string().min(1)]),
   slug: z

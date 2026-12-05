@@ -1246,6 +1246,13 @@ textarea {
   font-size: 12.5px;
 }
 
+.gw-playground-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 @media (max-width: 1080px) {
   .gw-designer-layout {
     flex-direction: column;

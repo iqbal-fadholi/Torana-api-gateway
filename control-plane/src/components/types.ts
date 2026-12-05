@@ -141,6 +141,16 @@ export interface AnalyticsSummaryState {
     planMonthlyQuota: number | null;
     utilizationPct: number | null;
   }>;
+  recentTraces?: Array<{
+    api_id: string;
+    route_id: string;
+    consumer_id: string;
+    method: string;
+    path: string;
+    status: number;
+    latency_ms: number;
+    timestamp_ms: number;
+  }>;
 }
 
 export interface SnapshotRecord {

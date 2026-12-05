@@ -7,6 +7,7 @@ import ApisView from "./ApisView";
 import ConsumersView from "./ConsumersView";
 import PolicyDesigner from "./PolicyDesigner";
 import TemplatesView from "./TemplatesView";
+import TryItPlayground from "./TryItPlayground";
 import UserSettingsView from "./UserSettingsView";
 import {
   BrandLogoIcon,
@@ -60,6 +61,8 @@ export default function GatewayConsole() {
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
+  const [playgroundOpen, setPlaygroundOpen] = useState(false);
+  const [playgroundRoute, setPlaygroundRoute] = useState<RouteRecord | null>(null);
   const [promoteSourceEnv, setPromoteSourceEnv] = useState<EnvName>("DEV");
   const [promoteTargetEnv, setPromoteTargetEnv] = useState<EnvName>("STAGING");
   const [promotePreflight, setPromotePreflight] = useState<{
@@ -625,6 +628,10 @@ export default function GatewayConsole() {
             onTogglePolicy={handleTogglePolicy}
             onDeletePolicy={handleDeletePolicy}
             onRefreshPreview={() => refreshPreview(env, activeActor)}
+            onOpenPlayground={(rt) => {
+              setPlaygroundRoute(rt);
+              setPlaygroundOpen(true);
+            }}
           />
         )}
 
@@ -635,6 +642,10 @@ export default function GatewayConsole() {
             selectedApiId={selectedApiId}
             busy={busy}
             onSelectApi={setSelectedApiId}
+            onOpenPlayground={(rt) => {
+              setPlaygroundRoute(rt);
+              setPlaygroundOpen(true);
+            }}
             onCreateApi={async ({ name, slug, basePath }) => {
               try {
                 await apiCall("/api/v1/apis", {
@@ -1072,6 +1083,19 @@ export default function GatewayConsole() {
             </div>
           </div>
         )}
+        <TryItPlayground
+          open={playgroundOpen}
+          routes={routes}
+          apps={apps}
+          initialRoute={playgroundRoute}
+          activeActor={activeActor}
+          onClose={() => setPlaygroundOpen(false)}
+          onViewTraceInAnalytics={() => {
+            setPlaygroundOpen(false);
+            setNav("analytics");
+            void loadAll();
+          }}
+        />
       </div>
     </div>
   );

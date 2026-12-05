@@ -40,7 +40,8 @@ control-plane/
     │   ├── TemplatesView.tsx       # Reusable multi-stage policy template manager & 1-click apply
     │   ├── AliasesView.tsx         # DEV/STAGING/PROD alias manager with secret encryption toggle
     │   ├── ConsumersView.tsx       # Consumer Applications, API Key issuance, Packages, Plans, Subscriptions
-    │   ├── AnalyticsView.tsx       # Observability dashboard (KPIs, latency percentiles, top APIs, quotas)
+    │   ├── AnalyticsView.tsx       # Observability dashboard (KPIs, latency percentiles, top APIs, quotas, live traces)
+    │   ├── TryItPlayground.tsx     # Built-in "Try It" gateway request runner modal (X-Request-ID/X-Cache/RateLimit)
     │   ├── UserSettingsView.tsx    # RBAC actor simulator, Team management, Snapshot inspector, Audit Trail
     │   ├── types.ts                # UI view models & STAGE_DEFINITIONS metadata
     │   └── icons.tsx               # Lucide-backed stage & status icon primitives + navigation glyphs
@@ -196,12 +197,13 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 
 | View Component | Capabilities |
 | --- | --- |
-| **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, jump to Policy Designer for any API or route, and import OpenAPI 3.0 JSON specs. |
+| **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, launch **Try It Playground** on any route, jump to Policy Designer, and import OpenAPI 3.0 JSON specs. |
 | **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, and tabbed right inspector (`Settings \| Effective JSON \| Diff` comparing published snapshot vs draft preview). |
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
 | **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
-| **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, Top APIs volume bars, and Consumer Quota utilization bars. |
+| **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, Top APIs volume bars, Consumer Quota utilization bars, and **Live Request Trace Viewer**. |
+| **`TryItPlayground.tsx`** | Built-in test runner dispatching live requests to `GATEWAY_PUBLIC_URL` (`/api/v1/playground/execute`) with API Key / Bearer JWT / custom headers & body, inspecting `status`, `latencyMs`, `X-Request-ID`, `X-Cache`, `X-RateLimit-Remaining`, response payload, and linking to live traces. |
 | **`UserSettingsView.tsx`** | Switch simulated `x-actor-id` identity to test RBAC enforcement, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, run **Snapshot Diff** comparisons (`vN` vs `vM` or `Draft`), perform 1-click **Rollback**, and audit mutation logs (`audit_logs`). |
 
 ## Control Plane Test Suite (`src/__tests__/`)

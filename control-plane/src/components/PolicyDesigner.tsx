@@ -48,6 +48,7 @@ interface PolicyDesignerProps {
   onTogglePolicy: (policy: PolicyRecord) => Promise<void>;
   onDeletePolicy: (policyId: string) => Promise<void>;
   onRefreshPreview: () => Promise<void>;
+  onOpenPlayground?: (route: RouteRecord | null) => void;
 }
 
 const SCOPE_RANK: Record<PolicyScopeType, number> = {
@@ -210,6 +211,7 @@ export default function PolicyDesigner({
   onTogglePolicy,
   onDeletePolicy,
   onRefreshPreview,
+  onOpenPlayground,
 }: PolicyDesignerProps) {
   const [selectedStage, setSelectedStage] = useState<number>(3);
   const [inspectorTab, setInspectorTab] = useState<"settings" | "effective" | "diff">("settings");
@@ -504,20 +506,39 @@ export default function PolicyDesigner({
             <h1>API Gateway Policy Designer</h1>
             <p>Define execution stages and middleware for incoming traffic.</p>
           </div>
-          <button
-            type="button"
-            onClick={() => void onRefreshPreview()}
-            className={`gw-valid-pill ${conflictCount === 0 ? "ok" : "err"}`}
-            style={{ cursor: "pointer" }}
-            title="Click to re-validate policy compilation"
-          >
-            {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
-            <span>
-              {conflictCount === 0
-                ? "Valid - 0 Conflicts"
-                : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
-            </span>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {onOpenPlayground && (
+              <button
+                type="button"
+                className="gw-btn sm"
+                onClick={() => {
+                  const routeObj =
+                    target.kind === "ROUTE"
+                      ? routes.find((r) => r.id === target.routeId) ?? null
+                      : target.kind === "API"
+                        ? routes.find((r) => r.apiId === target.apiId) ?? null
+                        : routes[0] ?? null;
+                  onOpenPlayground(routeObj);
+                }}
+              >
+                Try It
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void onRefreshPreview()}
+              className={`gw-valid-pill ${conflictCount === 0 ? "ok" : "err"}`}
+              style={{ cursor: "pointer" }}
+              title="Click to re-validate policy compilation"
+            >
+              {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
+              <span>
+                {conflictCount === 0
+                  ? "Valid - 0 Conflicts"
+                  : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="gw-presets-bar" aria-label="1-Click Policy Presets">
