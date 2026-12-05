@@ -168,6 +168,20 @@ export interface AnalyticsSummaryState {
     latency_ms: number;
     timestamp_ms: number;
   }>;
+  timeSeries?: Array<{
+    bucketStartMs: number;
+    label: string;
+    requestCount: number;
+    count4xx: number;
+    count5xx: number;
+    errorRatePct: number;
+    p95LatencyMs: number;
+  }>;
+  availableConsumers?: string[];
+  filteredBy?: {
+    apiId: string | null;
+    consumerId: string | null;
+  };
 }
 
 export interface SnapshotRecord {

@@ -89,6 +89,10 @@ export default function GatewayConsole() {
   const [analytics, setAnalytics] = useState<AnalyticsSummaryState | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [analyticsFilters, setAnalyticsFilters] = useState<{ apiId: string; consumerId: string }>({
+    apiId: "",
+    consumerId: "",
+  });
   const [sessionInfo, setSessionInfo] = useState<SessionInfoState | null>(null);
 
   const [selectedApiId, setSelectedApiId] = useState<string>("");
@@ -125,6 +129,12 @@ export default function GatewayConsole() {
 
   const loadAll = useCallback(async () => {
     const actorHeaders = { "x-actor-id": activeActor || "admin" };
+    const analyticsQp = new URLSearchParams();
+    if (analyticsFilters.apiId) analyticsQp.set("apiId", analyticsFilters.apiId);
+    if (analyticsFilters.consumerId) analyticsQp.set("consumerId", analyticsFilters.consumerId);
+    const analyticsUrl = analyticsQp.toString()
+      ? `/api/v1/analytics/summary?${analyticsQp.toString()}`
+      : "/api/v1/analytics/summary";
     try {
       const [
         apiRes,
@@ -152,7 +162,7 @@ export default function GatewayConsole() {
         fetch("/api/v1/plans", { headers: actorHeaders }),
         fetch("/api/v1/subscriptions", { headers: actorHeaders }),
         fetch("/api/v1/teams", { headers: actorHeaders }),
-        fetch("/api/v1/analytics/summary", { headers: actorHeaders }),
+        fetch(analyticsUrl, { headers: actorHeaders }),
         fetch("/api/v1/snapshots", { headers: actorHeaders }),
         fetch("/api/v1/audit-logs", { headers: actorHeaders }),
         fetch("/api/v1/auth/session", { headers: actorHeaders }),
@@ -233,7 +243,7 @@ export default function GatewayConsole() {
         text: `Failed to load control plane data: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
-  }, [activeActor, env, refreshPreview, selectedApiId]);
+  }, [activeActor, analyticsFilters, env, refreshPreview, selectedApiId]);
 
   useEffect(() => {
     void loadAll();
@@ -977,6 +987,12 @@ export default function GatewayConsole() {
         {nav === "analytics" && (
           <AnalyticsView
             analytics={analytics}
+            apis={apis}
+            apps={apps}
+            filters={analyticsFilters}
+            onFilterChange={async (nextFilters) => {
+              setAnalyticsFilters(nextFilters);
+            }}
             busy={busy}
             onRefresh={loadAll}
           />

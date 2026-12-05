@@ -1,6 +1,9 @@
 use gateway_data_plane::config::state::load_initial_state;
 use gateway_data_plane::config::sync::{ConfigSyncConfig, ConfigSyncService};
 use gateway_data_plane::pipeline::GatewayProxy;
+use gateway_data_plane::telemetry::metrics::{
+    admin_addr_from_env, AdminMetricsService, GatewayMetrics,
+};
 use pingora::proxy::http_proxy_service;
 use pingora::server::Server;
 use pingora::services::background::background_service;
@@ -64,8 +67,27 @@ fn main() {
         }
     }
 
-    let mut proxy_service =
-        http_proxy_service(&server.configuration, GatewayProxy::new(shared_state));
+    let redis_url = std::env::var("REDIS_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "redis://127.0.0.1:6379".to_string());
+    let shared_metrics = Arc::new(GatewayMetrics::default());
+    let admin_addr = admin_addr_from_env();
+
+    server.add_service(background_service(
+        "admin-metrics",
+        AdminMetricsService::new(
+            admin_addr,
+            Arc::clone(&shared_metrics),
+            Arc::clone(&shared_state),
+        ),
+    ));
+
+    let mut proxy_service = http_proxy_service(
+        &server.configuration,
+        GatewayProxy::with_metrics(shared_state, shared_metrics, redis_url, "gw"),
+    );
     proxy_service.add_tcp(&listen_addr);
     server.add_service(proxy_service);
     server.run_forever();

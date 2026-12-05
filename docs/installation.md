@@ -95,6 +95,7 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 | Variable | Default | Description |
 | --- | --- | --- |
 | `GATEWAY_LISTEN_ADDR` | `0.0.0.0:8080` | TCP listener socket for incoming HTTP client requests |
+| `GATEWAY_ADMIN_ADDR` | `127.0.0.1:9090` | Admin TCP listener exposing Prometheus `GET /metrics` and `GET /health` |
 | `GATEWAY_CONFIG_PATH` | *Unset (starts empty)* | Optional bootstrap snapshot JSON file loaded into memory on startup |
 | `CONTROL_PLANE_URL` | *Unset (sync disabled)* | Control Plane base URL (e.g., `http://127.0.0.1:3000`) to enable `ConfigSyncService` |
 | `INTERNAL_CONFIG_TOKEN` | *Unset* | Value sent in `X-Internal-Token` when fetching snapshots |

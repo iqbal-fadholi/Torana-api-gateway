@@ -191,7 +191,7 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 `fetchAnalyticsSummary()` connects to Redis and PostgreSQL in parallel:
 - Reads the latest up to 5,000 events from Redis list `{prefix}:analytics:events` (`LRANGE 0 4999`).
 - Reads `{prefix}:quota:<appId>:current` counters via `MGET`.
-- Computes `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles` (`p50Ms`, `p95Ms`, `p99Ms`, `avgMs`), `topApis` (top 10 by request count), and `consumerQuotas` (`utilizationPct`).
+- Computes `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles` (`p50Ms`, `p95Ms`, `p99Ms`, `avgMs`), `topApis` (top 10 by request count), `consumerQuotas` (`utilizationPct`), and chronological `timeSeries[]` buckets (`requestCount`, `errorRatePct`, `p95LatencyMs`), with optional `apiId` & `consumerId` filtering.
 
 ## Admin Console UI (`src/components/`)
 
@@ -204,7 +204,7 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
 | **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), trigger zero-downtime API key rotation with configurable grace periods (`apiKeyEntries`) or immediate revocation, create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
-| **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, Top APIs volume bars, Consumer Quota utilization bars, and **Live Request Trace Viewer**. |
+| **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, interactive SVG **Time-Series Charts** (Throughput, Error Rate %, p95 Latency) with per-API and per-Consumer filters, Top APIs volume bars, Consumer Quota utilization bars, and **Live Request Trace Viewer**. |
 | **`TryItPlayground.tsx`** | Built-in test runner dispatching live requests to `GATEWAY_PUBLIC_URL` (`/api/v1/playground/execute`) with API Key / Bearer JWT / custom headers & body, inspecting `status`, `latencyMs`, `X-Request-ID`, `X-Cache`, `X-RateLimit-Remaining`, response payload, and linking to live traces. |
 | **`UserSettingsView.tsx`** | Sign in/out of Control Plane sessions (`gw_session`), switch simulated `x-actor-id` when `DEV_ACTOR_SWITCHER=true`, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, run **Snapshot Diff** comparisons (`vN` vs `vM` or `Draft`), perform 1-click **Rollback**, and audit mutation logs (`audit_logs`). |
 

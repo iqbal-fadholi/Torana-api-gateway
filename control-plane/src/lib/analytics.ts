@@ -38,6 +38,22 @@ export interface ConsumerQuotaItem {
   utilizationPct: number | null;
 }
 
+export interface AnalyticsTimeSeriesBucket {
+  bucketStartMs: number;
+  label: string;
+  requestCount: number;
+  count4xx: number;
+  count5xx: number;
+  errorRatePct: number;
+  p95LatencyMs: number;
+}
+
+export interface AnalyticsFilters {
+  apiId?: string;
+  consumerId?: string;
+  bucketSeconds?: number;
+}
+
 export interface AnalyticsSummary {
   totalRequests: number;
   count4xx: number;
@@ -53,6 +69,12 @@ export interface AnalyticsSummary {
   topApis: ApiStatsItem[];
   consumerQuotas: ConsumerQuotaItem[];
   recentTraces: AnalyticsEvent[];
+  timeSeries: AnalyticsTimeSeriesBucket[];
+  availableConsumers: string[];
+  filteredBy: {
+    apiId: string | null;
+    consumerId: string | null;
+  };
 }
 
 const DEFAULT_REDIS_URL = "redis://127.0.0.1:6379";
@@ -70,6 +92,13 @@ function roundTwo(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function formatBucketLabel(tsMs: number): string {
+  const d = new Date(tsMs);
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 export function buildAnalyticsSummary(params: {
   events: AnalyticsEvent[];
   apiNames: Map<string, string>;
@@ -80,8 +109,33 @@ export function buildAnalyticsSummary(params: {
     planMonthlyQuota: number | null;
     planRateLimitRpm: number | null;
   }>;
+  filters?: AnalyticsFilters;
 }): AnalyticsSummary {
-  const { events, apiNames, apps } = params;
+  const { events: rawEvents, apiNames, apps, filters } = params;
+  const activeApiId = filters?.apiId?.trim() || null;
+  const activeConsumerId = filters?.consumerId?.trim() || null;
+  const bucketSeconds = Math.max(10, filters?.bucketSeconds ?? 60);
+  const bucketMs = bucketSeconds * 1000;
+
+  const consumerSet = new Set<string>();
+  for (const app of apps) {
+    if (app.id) consumerSet.add(app.id);
+  }
+  for (const ev of rawEvents) {
+    if (ev.consumer_id && ev.consumer_id !== "anonymous") {
+      consumerSet.add(ev.consumer_id);
+    }
+  }
+  if (rawEvents.some((e) => e.consumer_id === "anonymous")) {
+    consumerSet.add("anonymous");
+  }
+
+  const events = rawEvents.filter((ev) => {
+    if (activeApiId && ev.api_id !== activeApiId) return false;
+    if (activeConsumerId && ev.consumer_id !== activeConsumerId) return false;
+    return true;
+  });
+
   const totalRequests = events.length;
 
   let count4xx = 0;
@@ -92,6 +146,10 @@ export function buildAnalyticsSummary(params: {
   const apiBuckets = new Map<
     string,
     { count: number; count4xx: number; count5xx: number; latencySum: number }
+  >();
+  const tsBuckets = new Map<
+    number,
+    { count: number; count4xx: number; count5xx: number; latencies: number[] }
   >();
 
   for (const ev of events) {
@@ -115,9 +173,41 @@ export function buildAnalyticsSummary(params: {
       bucket.latencySum += ev.latency_ms;
       apiBuckets.set(ev.api_id, bucket);
     }
+
+    const rawTs = Number.isFinite(ev.timestamp_ms) ? ev.timestamp_ms : 0;
+    const bucketStart = Math.floor(rawTs / bucketMs) * bucketMs;
+    const tsBucket = tsBuckets.get(bucketStart) ?? {
+      count: 0,
+      count4xx: 0,
+      count5xx: 0,
+      latencies: [],
+    };
+    tsBucket.count += 1;
+    if (is4xx) tsBucket.count4xx += 1;
+    if (is5xx) tsBucket.count5xx += 1;
+    tsBucket.latencies.push(ev.latency_ms);
+    tsBuckets.set(bucketStart, tsBucket);
   }
 
   latencies.sort((a, b) => a - b);
+
+  const timeSeries: AnalyticsTimeSeriesBucket[] = Array.from(tsBuckets.entries())
+    .sort((a, b) => a[0] - b[0])
+    .slice(-30)
+    .map(([bucketStartMs, bucket]) => {
+      const sorted = [...bucket.latencies].sort((a, b) => a - b);
+      const errCount = bucket.count4xx + bucket.count5xx;
+      return {
+        bucketStartMs,
+        label: formatBucketLabel(bucketStartMs),
+        requestCount: bucket.count,
+        count4xx: bucket.count4xx,
+        count5xx: bucket.count5xx,
+        errorRatePct:
+          bucket.count > 0 ? roundTwo((errCount / bucket.count) * 100) : 0,
+        p95LatencyMs: computePercentile(sorted, 95),
+      };
+    });
 
   const topApis: ApiStatsItem[] = Array.from(apiBuckets.entries())
     .map(([apiId, bucket]) => ({
@@ -132,7 +222,11 @@ export function buildAnalyticsSummary(params: {
     .sort((a, b) => b.requestCount - a.requestCount)
     .slice(0, 10);
 
-  const consumerQuotas: ConsumerQuotaItem[] = apps
+  const filteredApps = activeConsumerId
+    ? apps.filter((a) => a.id === activeConsumerId)
+    : apps;
+
+  const consumerQuotas: ConsumerQuotaItem[] = filteredApps
     .map((app) => ({
       applicationId: app.id,
       applicationName: app.name,
@@ -163,6 +257,12 @@ export function buildAnalyticsSummary(params: {
     topApis,
     consumerQuotas,
     recentTraces: events.slice(0, 100),
+    timeSeries,
+    availableConsumers: Array.from(consumerSet).sort(),
+    filteredBy: {
+      apiId: activeApiId,
+      consumerId: activeConsumerId,
+    },
   };
 }
 
@@ -189,7 +289,8 @@ export async function ingestAnalyticsEvents(
 
 export async function fetchAnalyticsSummary(
   prefix = "gw",
-  redisUrl = process.env.REDIS_URL ?? DEFAULT_REDIS_URL
+  redisUrl = process.env.REDIS_URL ?? DEFAULT_REDIS_URL,
+  filters?: AnalyticsFilters
 ): Promise<AnalyticsSummary> {
   await ensureDatabaseSchema();
   const db = getDb();
@@ -263,5 +364,6 @@ export async function fetchAnalyticsSummary(
         planRateLimitRpm: lim?.rateLimitRpm ?? null,
       };
     }),
+    filters,
   });
 }

@@ -32,7 +32,8 @@ data-plane/src/
 ├── variables/
 │   └── mod.rs                      # VariableContext & ${request.*}, ${auth.*}, ${system.*} resolver
 └── telemetry/
-    └── mod.rs                      # AccessLogRecord, header/body PII masking, tracing JSON span emission
+    ├── mod.rs                      # AccessLogRecord, header/body PII masking, tracing JSON span emission
+    └── metrics.rs                  # Lock-free atomic Prometheus registry & GATEWAY_ADMIN_ADDR /metrics listener
 ```
 
 ## Startup & Runtime Lifecycle (`src/main.rs`)
@@ -194,13 +195,20 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 - **Upstream 5xx Masking**: In `response_filter`, when `error_handling.hide_upstream_details` is `true`, any upstream `>= 500` status triggers an internal Pingora error mapped to `504` (if upstream returned `504`) or `502` (for all other `5xx`), replacing upstream stack traces/HTML bodies with sanitized RFC 7807 JSON via `handle_fail_to_proxy_with_policy`.
 - **Timeout Mapping (`ProblemSpec::from_pingora_error`)**: `ConnectTimedout`, `ReadTimedout`, and `WriteTimedout` map to **HTTP 504**; upstream/internal errors map to **HTTP 502**; downstream closed-socket errors return `None` without writing to a dead socket.
 
-### Telemetry & Structured Access Logging (`telemetry/mod.rs`)
+### Telemetry, Prometheus Metrics & Structured Access Logging (`telemetry/mod.rs`, `telemetry/metrics.rs`)
 
-In Pingora's `logging()` callback (unless `log_invocation.enabled == false`):
-1. Builds an `AccessLogRecord` (`request_id`, `route_id`, `api_id`, `consumer_id`, `method`, `path`, `status`, `latency_ms`, `masked_headers`, `masked_body`).
-2. `sanitize_logged_headers` always masks `Authorization`, `X-API-Key`, `Cookie`, `Set-Cookie`, plus any `mask_fields`. `req_body_sample` (captured up to `4096` bytes when `log_invocation.enabled` is `true`) is masked via `mask_json_bytes`.
-3. `emit_access_log` opens a `tracing::info_span!("http_request", ...)` and logs `"gateway_access_log"` with the serialized JSON payload.
-4. Pushes an `AnalyticsEvent` (`api_id`, `route_id`, `consumer_id`, `method`, `path`, `status`, `latency_ms`, `timestamp_ms`) to Redis via `record_analytics_event` (`LPUSH` + `LTRIM 0 4999` under a `50ms` timeout).
+1. **Prometheus `/metrics` Endpoint (`telemetry/metrics.rs`)**: `AdminMetricsService` binds `GATEWAY_ADMIN_ADDR` (default `127.0.0.1:9090`) as a Pingora `BackgroundService` serving `GET /metrics` (`text/plain; version=0.0.4`) and `GET /health`. Hot-path updates use lock-free atomics (`GatewayMetrics`) tracking:
+   - `gateway_requests_total{status_class="2xx|3xx|4xx|5xx|other"}`
+   - `gateway_request_duration_seconds_bucket`, `_sum`, `_count`
+   - `gateway_upstream_errors_total`
+   - `gateway_cache_hits_total`
+   - `gateway_config_version` and `gateway_routes_loaded` (read live from `ArcSwap<GatewayRuntimeState>`)
+
+2. **Structured JSON Access Logging (`telemetry/mod.rs`)**: In Pingora's `logging()` callback (unless `log_invocation.enabled == false`):
+   - Builds an `AccessLogRecord` (`request_id`, `route_id`, `api_id`, `consumer_id`, `method`, `path`, `status`, `latency_ms`, `masked_headers`, `masked_body`).
+   - `sanitize_logged_headers` always masks `Authorization`, `X-API-Key`, `Cookie`, `Set-Cookie`, plus any `mask_fields`. `req_body_sample` (captured up to `4096` bytes when `log_invocation.enabled` is `true`) is masked via `mask_json_bytes`.
+   - `emit_access_log` opens a `tracing::info_span!("http_request", ...)` and logs `"gateway_access_log"` with the serialized JSON payload.
+   - Pushes an `AnalyticsEvent` (`api_id`, `route_id`, `consumer_id`, `method`, `path`, `status`, `latency_ms`, `timestamp_ms`) to Redis via `record_analytics_event` (`LPUSH` + `LTRIM 0 4999` under a `50ms` timeout).
 
 ## Redis Keyspace Used by Data Plane
 

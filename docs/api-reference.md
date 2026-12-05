@@ -50,7 +50,7 @@ Control Plane requests authenticate via either **signed HMAC-SHA256 sessions** (
 | `/api/v1/snapshots/[version]/rollback` | `POST` | Restores historical snapshot `:version` under a new monotonic version, recomputes checksum, notifies Data Plane via Redis Pub/Sub, and records `ROLLBACK_CONFIG_SNAPSHOT` in `audit_logs` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
 | `/api/v1/snapshots/promote` | `POST` | `{ sourceEnv, targetEnv, action: "preflight"\|"promote" }`; validates required `${alias.*}` keys in `targetEnv` before publishing and logs `PROMOTE_ENVIRONMENT` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
 | `/api/v1/playground/execute` | `POST` | `{ method, path, targetUrl?, apiKey?, bearerToken?, headers?, body? }`; proxies test requests to `GATEWAY_PUBLIC_URL` (`127.0.0.1:8080`) returning `status`, `latencyMs`, `gatewayMeta` (`requestId`, `cacheStatus`, `rateLimitRemaining`), and body | Any valid team privilege |
-| `/api/v1/analytics/summary` | `GET` | `GET ?prefix=gw`; returns `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles`, `topApis`, `consumerQuotas` | `VIEW_ANALYTICS` |
+| `/api/v1/analytics/summary` | `GET` | `GET ?prefix=gw&apiId=...&consumerId=...`; returns `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles`, `topApis`, `consumerQuotas`, `timeSeries[]` | `VIEW_ANALYTICS` |
 | `/api/v1/analytics/ingest` | `POST` | `{ prefix?, events[] }` batch push to Redis `{prefix}:analytics:events` (`LPUSH` + `LTRIM 0 4999`) | `VIEW_ANALYTICS` / `MANAGE_APIS` |
 | `/api/v1/audit-logs` | `GET` | Returns latest 100 `audit_logs` entries ordered descending by `createdAt` | Any valid team privilege |
 | `/internal/config/snapshot` | `GET` | Data Plane pull endpoint (`?version=N`), guarded by `INTERNAL_CONFIG_TOKEN` (`X-Internal-Token`) when configured; returns `404` if none published | `X-Internal-Token` *(optional)* |
@@ -74,11 +74,13 @@ When publishing a snapshot via `POST /api/v1/snapshots/publish`:
 ## Observability & Telemetry Pipeline
 
 - **Data Plane Emission**: On request completion (`logging`), Pingora emits a structured JSON access log (`gateway_access_log`, masking `Authorization`, `X-API-Key`, `Cookie`, `Set-Cookie`, and configured `mask_fields`) and non-blockingly pushes a compact telemetry record onto Redis `{prefix}:analytics:events` (capped at the latest 5,000 events, `50ms` timeout).
-- **Analytics Summary (`GET /api/v1/analytics/summary`)**: Joins Redis event stream + monthly quota counters with PostgreSQL metadata to compute:
+- **Analytics Summary (`GET /api/v1/analytics/summary`)**: Joins Redis event stream + monthly quota counters with PostgreSQL metadata (supporting optional `?apiId=...&consumerId=...&bucketSeconds=...` filtering) to compute:
   - `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`
   - `latencyPercentiles`: `{ p50Ms, p95Ms, p99Ms, avgMs }`
+  - `timeSeries`: Chronological per-minute/bucket throughput (`requestCount`), `errorRatePct`, and `p95LatencyMs`
   - `topApis`: Top 10 APIs sorted descending by request volume with per-API error rate & average latency
   - `consumerQuotas`: `usedMonthlyQuota`, `planMonthlyQuota`, `planRateLimitRpm`, `utilizationPct`
+- **Data Plane Prometheus Metrics (`GATEWAY_ADMIN_ADDR/metrics`)**: Lock-free counters & histograms exposing `gateway_requests_total`, `gateway_request_duration_seconds`, `gateway_upstream_errors_total`, `gateway_cache_hits_total`, and `gateway_config_version`.
 
 ## RFC 7807 Error Contract (Data Plane)
 

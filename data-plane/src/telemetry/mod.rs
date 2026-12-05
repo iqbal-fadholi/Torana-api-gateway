@@ -1,3 +1,5 @@
+pub mod metrics;
+
 use crate::pipeline::response_transform::mask_json_bytes;
 use http::HeaderMap;
 use serde::Serialize;

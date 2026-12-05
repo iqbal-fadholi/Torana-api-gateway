@@ -35,6 +35,7 @@ use crate::pipeline::traffic::{
     AnalyticsEvent, CachedHttpResponse, RedisTrafficClient,
 };
 use crate::pipeline::transport::{enforce_transport_with_problem, https_required_problem};
+use crate::telemetry::metrics::GatewayMetrics;
 use crate::telemetry::{build_access_log, emit_access_log};
 use crate::variables::VariableContext;
 use async_trait::async_trait;
@@ -89,6 +90,7 @@ pub struct RequestCtx {
 /// Core Pingora HTTP reverse-proxy implementing the gateway pipeline.
 pub struct GatewayProxy {
     state: SharedGatewayState,
+    metrics: Arc<GatewayMetrics>,
     jwks_cache: Arc<JwksCache>,
     redis: Arc<RedisTrafficClient>,
     redis_key_prefix: String,
@@ -113,13 +115,34 @@ impl GatewayProxy {
         redis_url: impl Into<String>,
         redis_key_prefix: impl Into<String>,
     ) -> Self {
+        Self::with_metrics(
+            state,
+            Arc::new(GatewayMetrics::default()),
+            redis_url,
+            redis_key_prefix,
+        )
+    }
+
+    /// Creates a [`GatewayProxy`] sharing an existing [`GatewayMetrics`] registry.
+    pub fn with_metrics(
+        state: SharedGatewayState,
+        metrics: Arc<GatewayMetrics>,
+        redis_url: impl Into<String>,
+        redis_key_prefix: impl Into<String>,
+    ) -> Self {
         Self {
             state,
+            metrics,
             jwks_cache: Arc::new(JwksCache::default()),
             redis: Arc::new(RedisTrafficClient::new(redis_url)),
             redis_key_prefix: redis_key_prefix.into(),
             circuit_breaker: Arc::new(CircuitBreakerRegistry::default()),
         }
+    }
+
+    /// Returns a handle to the shared Prometheus metrics registry.
+    pub fn metrics(&self) -> Arc<GatewayMetrics> {
+        Arc::clone(&self.metrics)
     }
 
     fn handle_attempt_failure(&self, session: &Session, ctx: &mut RequestCtx, err: &mut Error) {
@@ -539,6 +562,7 @@ impl ProxyHttp for GatewayProxy {
                         build_cache_key(&self.redis_key_prefix, &route.route_id, &path_and_query);
                     if let Some(cached) = self.redis.get_cached_response(&cache_key).await {
                         ctx.final_status = cached.status;
+                        self.metrics.record_cache_hit();
                         send_cached_response(
                             session,
                             &cached,
@@ -921,6 +945,9 @@ impl ProxyHttp for GatewayProxy {
     }
 
     async fn logging(&self, session: &mut Session, e: Option<&Error>, ctx: &mut Self::CTX) {
+        self.metrics
+            .record_request(ctx.final_status, ctx.started_at.elapsed());
+
         if e.is_none() && !ctx.cache_body_overflow {
             if let (Some((cache_key, ttl_secs)), Some(status)) =
                 (ctx.cache_write_key.take(), ctx.pending_cache_status.take())
@@ -1041,6 +1068,7 @@ impl ProxyHttp for GatewayProxy {
             ctx.auth_identity.as_ref(),
         )
         .await;
+        self.metrics.record_upstream_error();
         ctx.final_status = res.error_code;
         res
     }
