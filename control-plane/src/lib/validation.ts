@@ -169,6 +169,13 @@ export const publishSnapshotSchema = z.object({
   publishedBy: z.string().min(1).default("admin"),
 });
 
+export const promoteSnapshotSchema = z.object({
+  sourceEnv: aliasEnvSchema.default("DEV"),
+  targetEnv: aliasEnvSchema,
+  action: z.enum(["preflight", "promote"]).default("preflight"),
+  publishedBy: z.string().min(1).optional(),
+});
+
 export const openApiImportSchema = z.object({
   spec: z.union([z.record(z.unknown()), z.string().min(1)]),
   slug: z

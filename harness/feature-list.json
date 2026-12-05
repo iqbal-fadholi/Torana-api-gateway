@@ -454,9 +454,9 @@
         "Wizard Promote Environment melakukan pre-flight check kelengkapan ${alias.*} di target env sebelum publish"
       ],
       "verification_command": "pnpm --dir control-plane test snapshot-lifecycle",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T05:20:49Z",
+      "notes": "Implemented GET /api/v1/snapshots/diff, POST /api/v1/snapshots/[version]/rollback (Redis Pub/Sub + audit_logs), POST /api/v1/snapshots/promote (with target env ${alias.*} pre-flight check), plus Snapshot Diff/Rollback & Promote Environment Wizard UI; snapshot-lifecycle.test.ts (3/3) and ./harness/verify.sh M9 passed."
     },
     {
       "id": "M9-03",

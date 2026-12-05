@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import type { ApiProtocol, ConfigSnapshot, HttpMethod, RouteSpec } from "./types";
 import {
   aliases,
@@ -111,6 +111,33 @@ function sortPoliciesLowToHigh(list: CompilerPolicyInput[]): CompilerPolicyInput
     if (scopeDiff !== 0) return scopeDiff;
     return a.priority - b.priority;
   });
+}
+
+export function extractReferencedAliasesInValue(
+  value: unknown,
+  out: Set<string> = new Set<string>()
+): Set<string> {
+  if (typeof value === "string") {
+    const regex = /\$\{alias\.([A-Za-z0-9_]+)\}/g;
+    let match: RegExpExecArray | null = regex.exec(value);
+    while (match) {
+      out.add(match[1]);
+      match = regex.exec(value);
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      extractReferencedAliasesInValue(item, out);
+    }
+    return out;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      extractReferencedAliasesInValue(v, out);
+    }
+  }
+  return out;
 }
 
 function substituteAliasesInValue(
@@ -985,4 +1012,157 @@ export async function publishSnapshotFromDatabase(params: {
   });
 
   return { snapshot, subscribersNotified };
+}
+
+export interface PromotePreflightResult {
+  ready: boolean;
+  sourceEnv: AliasEnv;
+  targetEnv: AliasEnv;
+  requiredAliases: string[];
+  presentAliases: string[];
+  missingAliases: Array<{ name: string; existsInSource: boolean }>;
+  compilerErrors: string[];
+}
+
+export async function preflightPromoteEnvironment(params: {
+  sourceEnv: AliasEnv;
+  targetEnv: AliasEnv;
+}): Promise<PromotePreflightResult> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const [apiRows, routeRows, policyRows, aliasRows] = await Promise.all([
+    db.select().from(apis),
+    db.select().from(routes),
+    db.select().from(policies),
+    db.select().from(aliases),
+  ]);
+
+  const activeApiIds = new Set(
+    apiRows.filter((a) => a.status !== "DEPRECATED").map((a) => a.id)
+  );
+  const activeRoutes = routeRows.filter((r) => activeApiIds.has(r.apiId));
+
+  const requiredAliasSet = new Set<string>();
+  for (const pol of policyRows) {
+    if (!pol.enabled) continue;
+    const isGlobal = pol.scopeType === "GLOBAL";
+    const matchesActiveRoute = activeRoutes.some((r) =>
+      isPolicyMatchingRoute(
+        { ...pol, scopeType: pol.scopeType as CompilerPolicyInput["scopeType"] },
+        r
+      )
+    );
+    if (isGlobal || matchesActiveRoute) {
+      extractReferencedAliasesInValue(pol.configJson, requiredAliasSet);
+    }
+  }
+
+  const sourceAliases = new Set(
+    aliasRows.filter((a) => a.env === params.sourceEnv).map((a) => a.name)
+  );
+  const targetAliases = new Set(
+    aliasRows.filter((a) => a.env === params.targetEnv).map((a) => a.name)
+  );
+
+  const requiredAliases = Array.from(requiredAliasSet).sort();
+  const presentAliases = requiredAliases.filter((name) => targetAliases.has(name));
+  const missingAliases = requiredAliases
+    .filter((name) => !targetAliases.has(name))
+    .map((name) => ({
+      name,
+      existsInSource: sourceAliases.has(name),
+    }));
+
+  let compilerErrors: string[] = [];
+  try {
+    await compileFromDatabase({ env: params.targetEnv });
+  } catch (err) {
+    if (err instanceof PolicyCompileError) {
+      compilerErrors = err.errors;
+    } else {
+      throw err;
+    }
+  }
+
+  return {
+    ready: missingAliases.length === 0 && compilerErrors.length === 0,
+    sourceEnv: params.sourceEnv,
+    targetEnv: params.targetEnv,
+    requiredAliases,
+    presentAliases,
+    missingAliases,
+    compilerErrors,
+  };
+}
+
+export async function rollbackSnapshotFromDatabase(params: {
+  targetVersion: number;
+  publishedBy: string;
+  actor?: string;
+  teamId?: string | null;
+  skipRedisPublish?: boolean;
+}): Promise<{
+  snapshot: ConfigSnapshot;
+  rolledBackFromVersion: number;
+  subscribersNotified: number;
+} | null> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const [targetRow, latestSnap] = await Promise.all([
+    db
+      .select()
+      .from(configSnapshots)
+      .where(eq(configSnapshots.version, params.targetVersion))
+      .limit(1),
+    db
+      .select({ version: configSnapshots.version })
+      .from(configSnapshots)
+      .orderBy(desc(configSnapshots.version))
+      .limit(1),
+  ]);
+
+  if (!targetRow[0]) {
+    return null;
+  }
+
+  const nextVersion = (latestSnap[0]?.version ?? params.targetVersion) + 1;
+  const restoredPayload = {
+    ...(targetRow[0].payloadJson as unknown as ConfigSnapshot),
+    version: nextVersion,
+    generated_at: new Date().toISOString(),
+  };
+  restoredPayload.checksum = computeSnapshotChecksum(restoredPayload);
+
+  await db.insert(configSnapshots).values({
+    version: restoredPayload.version,
+    checksumSha256: restoredPayload.checksum,
+    payloadJson: restoredPayload,
+    publishedBy: params.publishedBy,
+  });
+
+  let subscribersNotified = 0;
+  if (!params.skipRedisPublish) {
+    subscribersNotified = await publishConfigUpdated(restoredPayload.version);
+  }
+
+  await recordAuditLog({
+    actor: params.actor ?? params.publishedBy,
+    teamId: params.teamId ?? null,
+    action: "ROLLBACK_CONFIG_SNAPSHOT",
+    resourceType: "config_snapshot",
+    resourceId: String(restoredPayload.version),
+    details: {
+      rolledBackFromVersion: params.targetVersion,
+      checksum: restoredPayload.checksum,
+      routeCount: restoredPayload.routes.length,
+    },
+  });
+
+  return {
+    snapshot: restoredPayload,
+    rolledBackFromVersion: params.targetVersion,
+    subscribersNotified,
+  };
 }

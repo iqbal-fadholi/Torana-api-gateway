@@ -192,7 +192,7 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 
 ## Admin Console UI (`src/components/`)
 
-The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Active Actor Badge**, one-click **Publish Snapshot** trigger, and 7 modular views:
+The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 7 modular views:
 
 | View Component | Capabilities |
 | --- | --- |
@@ -202,7 +202,7 @@ The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operatio
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
 | **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |
 | **`AnalyticsView.tsx`** | Live observability dashboard rendering total throughput, 4xx/5xx error rate cards, `p50`/`p95`/`p99` latency metrics, Top APIs volume bars, and Consumer Quota utilization bars. |
-| **`UserSettingsView.tsx`** | Switch simulated `x-actor-id` identity to test RBAC enforcement, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, and audit mutation logs (`audit_logs`). |
+| **`UserSettingsView.tsx`** | Switch simulated `x-actor-id` identity to test RBAC enforcement, create/manage RBAC Teams and privilege assignments, inspect stored `config_snapshots` payloads, run **Snapshot Diff** comparisons (`vN` vs `vM` or `Draft`), perform 1-click **Rollback**, and audit mutation logs (`audit_logs`). |
 
 ## Control Plane Test Suite (`src/__tests__/`)
 

@@ -59,6 +59,18 @@ export default function GatewayConsole() {
   const [activeActor, setActiveActor] = useState<string>("admin");
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promoteSourceEnv, setPromoteSourceEnv] = useState<EnvName>("DEV");
+  const [promoteTargetEnv, setPromoteTargetEnv] = useState<EnvName>("STAGING");
+  const [promotePreflight, setPromotePreflight] = useState<{
+    ready: boolean;
+    sourceEnv: EnvName;
+    targetEnv: EnvName;
+    requiredAliases: string[];
+    presentAliases: string[];
+    missingAliases: Array<{ name: string; existsInSource: boolean }>;
+    compilerErrors: string[];
+  } | null>(null);
 
   const [apis, setApis] = useState<ApiRecord[]>([]);
   const [routes, setRoutes] = useState<RouteRecord[]>([]);
@@ -242,6 +254,42 @@ export default function GatewayConsole() {
       return json;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runPromotePreflight(sourceEnv: EnvName, targetEnv: EnvName) {
+    try {
+      const res = await apiCall("/api/v1/snapshots/promote", {
+        method: "POST",
+        body: JSON.stringify({ sourceEnv, targetEnv, action: "preflight" }),
+      });
+      setPromotePreflight(res.preflight as typeof promotePreflight);
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function handleExecutePromote() {
+    try {
+      const res = await apiCall("/api/v1/snapshots/promote", {
+        method: "POST",
+        body: JSON.stringify({
+          sourceEnv: promoteSourceEnv,
+          targetEnv: promoteTargetEnv,
+          action: "promote",
+          publishedBy: activeActor || "admin-ui",
+        }),
+      });
+      const snap = res.snapshot as { version?: number } | undefined;
+      setPromoteOpen(false);
+      setEnv(promoteTargetEnv);
+      setBanner({
+        kind: "success",
+        text: `Promoted ${promoteSourceEnv} -> ${promoteTargetEnv} as v${snap?.version ?? "?"} to Data Plane.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -517,6 +565,21 @@ export default function GatewayConsole() {
               }}
             >
               Cancel
+            </button>
+            <button
+              type="button"
+              className="gw-btn"
+              disabled={busy}
+              onClick={() => {
+                const src = env === "PROD" ? "STAGING" : env;
+                const dst: EnvName = src === "DEV" ? "STAGING" : "PROD";
+                setPromoteSourceEnv(src);
+                setPromoteTargetEnv(dst);
+                setPromoteOpen(true);
+                void runPromotePreflight(src, dst);
+              }}
+            >
+              Promote Env
             </button>
             <button
               type="button"
@@ -820,6 +883,7 @@ export default function GatewayConsole() {
 
         {nav === "settings" && (
           <UserSettingsView
+            env={env}
             activeActor={activeActor}
             onChangeActor={setActiveActor}
             teams={teams}
@@ -838,7 +902,175 @@ export default function GatewayConsole() {
                 setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
               }
             }}
+            onRollbackSnapshot={async (version) => {
+              try {
+                const res = await apiCall(`/api/v1/snapshots/${version}/rollback`, {
+                  method: "POST",
+                  body: JSON.stringify({ publishedBy: activeActor || "admin-ui" }),
+                });
+                const snap = res.snapshot as { version?: number } | undefined;
+                setBanner({
+                  kind: "success",
+                  text: `Rolled back to v${version} (re-published as v${snap?.version ?? "?"}).`,
+                });
+                await loadAll();
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+              }
+            }}
+            onLoadSnapshotDiff={async (fromVer, toTarget) => {
+              try {
+                const qp = new URLSearchParams({ env, to: String(toTarget) });
+                if (fromVer !== null) qp.set("from", String(fromVer));
+                const res = await fetch(`/api/v1/snapshots/diff?${qp.toString()}`, {
+                  headers: { "x-actor-id": activeActor || "admin" },
+                });
+                const json = (await res.json()) as Record<string, unknown>;
+                if (!res.ok) {
+                  throw new Error(typeof json.error === "string" ? json.error : `HTTP ${res.status}`);
+                }
+                return json as unknown as {
+                  from: { label: string; version: number | null };
+                  to: { label: string; version: number | null };
+                  summary: { added: number; removed: number; hasChanges: boolean };
+                  lines: Array<{ kind: "context" | "add" | "remove"; text: string }>;
+                };
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+                return null;
+              }
+            }}
           />
+        )}
+
+        {promoteOpen && (
+          <div className="gw-modal-backdrop" role="dialog" aria-modal="true" aria-label="Promote Environment Wizard">
+            <div className="gw-modal">
+              <div className="gw-modal-header">
+                <div>
+                  <h2>Promote Environment ({promoteSourceEnv} → {promoteTargetEnv})</h2>
+                  <p className="gw-field-hint">
+                    Pre-flight validates all <code>{"${alias.*}"}</code> values in {promoteTargetEnv} before publishing.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="gw-icon-btn"
+                  onClick={() => setPromoteOpen(false)}
+                  aria-label="Close Promote Wizard"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="gw-grid-2" style={{ marginBottom: "14px" }}>
+                <div className="gw-field">
+                  <label>Source Environment</label>
+                  <select
+                    className="gw-select"
+                    value={promoteSourceEnv}
+                    onChange={(e) => {
+                      const nextSrc = e.target.value as EnvName;
+                      setPromoteSourceEnv(nextSrc);
+                      void runPromotePreflight(nextSrc, promoteTargetEnv);
+                    }}
+                  >
+                    <option value="DEV">DEV</option>
+                    <option value="STAGING">STAGING</option>
+                    <option value="PROD">PROD</option>
+                  </select>
+                </div>
+                <div className="gw-field">
+                  <label>Target Environment</label>
+                  <select
+                    className="gw-select"
+                    value={promoteTargetEnv}
+                    onChange={(e) => {
+                      const nextDst = e.target.value as EnvName;
+                      setPromoteTargetEnv(nextDst);
+                      void runPromotePreflight(promoteSourceEnv, nextDst);
+                    }}
+                  >
+                    <option value="STAGING">STAGING</option>
+                    <option value="PROD">PROD</option>
+                    <option value="DEV">DEV</option>
+                  </select>
+                </div>
+              </div>
+
+              {promotePreflight && (
+                <div className="gw-preflight-panel">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+                    <strong>Pre-Flight Alias & Compiler Check</strong>
+                    <span className={`gw-badge ${promotePreflight.ready ? "ok" : "err"}`}>
+                      {promotePreflight.ready ? "Ready to Promote" : "Blocked"}
+                    </span>
+                  </div>
+
+                  {promotePreflight.requiredAliases.length === 0 ? (
+                    <div className="gw-field-hint">No {"${alias.*}"} variables referenced by active policies.</div>
+                  ) : (
+                    <div className="gw-preflight-aliases">
+                      {promotePreflight.requiredAliases.map((name) => {
+                        const isMissing = promotePreflight.missingAliases.some((m) => m.name === name);
+                        return (
+                          <div key={name} className="gw-preflight-row">
+                            <code>{`\${alias.${name}}`}</code>
+                            <span className={`gw-badge ${isMissing ? "err" : "ok"}`}>
+                              {isMissing ? `Missing in ${promotePreflight.targetEnv}` : `Configured`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {promotePreflight.compilerErrors.length > 0 && (
+                    <div className="gw-conflict-box" style={{ marginTop: "10px", marginBottom: 0 }}>
+                      <strong>Compiler Errors:</strong>
+                      <ul>
+                        {promotePreflight.compilerErrors.map((err, i) => (
+                          <li key={i}>{err}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="gw-modal-footer">
+                {promotePreflight && promotePreflight.missingAliases.length > 0 && (
+                  <button
+                    type="button"
+                    className="gw-btn"
+                    onClick={() => {
+                      setPromoteOpen(false);
+                      setEnv(promoteTargetEnv);
+                      setNav("aliases");
+                    }}
+                  >
+                    Configure Aliases in {promoteTargetEnv}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gw-btn"
+                  onClick={() => void runPromotePreflight(promoteSourceEnv, promoteTargetEnv)}
+                  disabled={busy}
+                >
+                  Re-check
+                </button>
+                <button
+                  type="button"
+                  className="gw-btn primary"
+                  disabled={busy || !promotePreflight?.ready}
+                  onClick={() => void handleExecutePromote()}
+                >
+                  Promote & Publish to {promoteTargetEnv}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

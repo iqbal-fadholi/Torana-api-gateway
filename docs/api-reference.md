@@ -39,7 +39,10 @@ Send caller identity using HTTP headers:
 | `/api/v1/teams`, `/api/v1/teams/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `privileges[]`, `members[]` (actor IDs) | `MANAGE_SECURITY` |
 | `/api/v1/compiler/preview` | `POST` | `{ env: "DEV" \| "STAGING" \| "PROD" }`; returns `{ valid: true, snapshot }` or `422 { valid: false, errors[] }` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` |
 | `/api/v1/snapshots` | `GET` | Lists latest 25 published `config_snapshots` ordered descending by `version` | Any valid team privilege |
+| `/api/v1/snapshots/diff` | `GET` | `GET ?from=N&to=M\|draft&env=DEV\|STAGING\|PROD`; computes line-level JSON diff summary & lines between snapshot versions or active vs draft | Any valid team privilege |
 | `/api/v1/snapshots/publish` | `POST` | `{ env, publishedBy }`; compiles, stores `config_snapshots`, writes `audit_logs`, publishes Redis `{ version }`; returns `201 { snapshot, subscribersNotified }` or `422` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
+| `/api/v1/snapshots/[version]/rollback` | `POST` | Restores historical snapshot `:version` under a new monotonic version, recomputes checksum, notifies Data Plane via Redis Pub/Sub, and records `ROLLBACK_CONFIG_SNAPSHOT` in `audit_logs` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
+| `/api/v1/snapshots/promote` | `POST` | `{ sourceEnv, targetEnv, action: "preflight"\|"promote" }`; validates required `${alias.*}` keys in `targetEnv` before publishing and logs `PROMOTE_ENVIRONMENT` | `MANAGE_POLICIES` / `MANAGE_APIS` / `MANAGE_SECURITY` / `MANAGE_PLANS` |
 | `/api/v1/analytics/summary` | `GET` | `GET ?prefix=gw`; returns `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles`, `topApis`, `consumerQuotas` | `VIEW_ANALYTICS` |
 | `/api/v1/analytics/ingest` | `POST` | `{ prefix?, events[] }` batch push to Redis `{prefix}:analytics:events` (`LPUSH` + `LTRIM 0 4999`) | `VIEW_ANALYTICS` / `MANAGE_APIS` |
 | `/api/v1/audit-logs` | `GET` | Returns latest 100 `audit_logs` entries ordered descending by `createdAt` | Any valid team privilege |
