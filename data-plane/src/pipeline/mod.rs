@@ -16,10 +16,13 @@ use crate::pipeline::error_handler::{
     write_problem_response_with_headers, ProblemSpec,
 };
 use crate::pipeline::request_transform::{
-    apply_request_processing, build_mock_response, send_mock_response,
+    apply_query_processing, apply_request_processing, build_mock_response, send_mock_response,
 };
 use crate::pipeline::resilience::{can_retry_request, is_retryable_error, CircuitBreakerRegistry};
-use crate::pipeline::response_transform::apply_response_processing;
+use crate::pipeline::response_transform::{
+    apply_response_processing_with_ctx, build_cors_preflight_response,
+    collect_response_mask_fields, mask_json_response_bytes, send_cors_preflight_response,
+};
 use crate::pipeline::routing::{
     apply_outbound_auth, build_http_peer_resilient, is_websocket_upgrade,
     prepare_websocket_upstream_headers, rewrite_upstream_path_full, UpstreamEndpoint,
@@ -48,6 +51,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const MAX_LOG_BODY_SAMPLE_BYTES: usize = 4096;
+const MAX_RESPONSE_MASK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Per-request context pinned to the active `GatewayRuntimeState` snapshot at
 /// the beginning of the connection/request.
@@ -70,6 +74,9 @@ pub struct RequestCtx {
     pub pending_cache_headers: Vec<(String, String)>,
     pub pending_cache_body: Vec<u8>,
     pub cache_body_overflow: bool,
+    pub mask_response_body: bool,
+    pub response_mask_fields: Vec<String>,
+    pub pending_masked_response_body: Vec<u8>,
     pub final_status: u16,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
@@ -173,6 +180,9 @@ impl ProxyHttp for GatewayProxy {
             pending_cache_headers: Vec::new(),
             pending_cache_body: Vec::new(),
             cache_body_overflow: false,
+            mask_response_body: false,
+            response_mask_fields: Vec::new(),
+            pending_masked_response_body: Vec::new(),
             final_status: 500,
             selected_upstream: None,
             selected_endpoint: None,
@@ -263,6 +273,55 @@ impl ProxyHttp for GatewayProxy {
         }
 
         let Some(matched) = ctx.runtime.match_route_http(&method, &path) else {
+            // Stage 7 (Short-Circuit): Automatic CORS OPTIONS preflight handling
+            if method == http::Method::OPTIONS {
+                let req_header = session.req_header();
+                let origin = req_header
+                    .headers
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok());
+                let req_method = req_header
+                    .headers
+                    .get("access-control-request-method")
+                    .and_then(|v| v.to_str().ok());
+                let req_headers = req_header
+                    .headers
+                    .get("access-control-request-headers")
+                    .and_then(|v| v.to_str().ok());
+                if origin.is_some() {
+                    if let Some(cors_matched) =
+                        ctx.runtime.match_cors_preflight_route(&path, req_method)
+                    {
+                        let cors_route = cors_matched.route.clone();
+                        let cors_params = cors_matched.params;
+                        if let Some(resp_proc) = &cors_route.effective_policy.response_processing {
+                            let preflight_header = {
+                                let var_ctx = VariableContext::new(
+                                    &ctx.request_id,
+                                    ctx.client_ip,
+                                    &req_header.headers,
+                                    req_header.uri.query(),
+                                    &cors_params,
+                                    None,
+                                );
+                                build_cors_preflight_response(
+                                    resp_proc,
+                                    origin,
+                                    req_headers,
+                                    &ctx.request_id,
+                                    Some(&var_ctx),
+                                )?
+                            };
+                            ctx.matched_route = Some(cors_route);
+                            ctx.path_params = cors_params;
+                            ctx.final_status = 204;
+                            send_cors_preflight_response(session, preflight_header).await?;
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+
             ctx.final_status = 404;
             write_problem_response(
                 session,
@@ -370,7 +429,7 @@ impl ProxyHttp for GatewayProxy {
 
         // Stage 4 (Short-Circuit): API Mocking
         if route.mock.enabled {
-            let (mut header, body_bytes) = {
+            let (mut header, mut body_bytes) = {
                 let req_header = session.req_header();
                 let var_ctx = VariableContext::new(
                     &ctx.request_id,
@@ -383,12 +442,37 @@ impl ProxyHttp for GatewayProxy {
                 build_mock_response(&route.mock, &var_ctx)?
             };
             if let Some(resp_proc) = &route.effective_policy.response_processing {
-                let origin = session
-                    .req_header()
+                let req_header = session.req_header();
+                let origin = req_header
                     .headers
                     .get("origin")
                     .and_then(|v| v.to_str().ok());
-                apply_response_processing(&mut header, resp_proc, origin)?;
+                let var_ctx = VariableContext::new(
+                    &ctx.request_id,
+                    ctx.client_ip,
+                    &req_header.headers,
+                    req_header.uri.query(),
+                    &ctx.path_params,
+                    ctx.auth_identity.as_ref(),
+                );
+                apply_response_processing_with_ctx(&mut header, resp_proc, origin, Some(&var_ctx))?;
+
+                if resp_proc.mask_response_body.unwrap_or(false) && !body_bytes.is_empty() {
+                    let resp_ct = header
+                        .headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok());
+                    if is_json_content_type(resp_ct) {
+                        let mask_fields = collect_response_mask_fields(&route);
+                        if !mask_fields.is_empty() {
+                            if let Some(masked) =
+                                mask_json_response_bytes(&body_bytes, &mask_fields)
+                            {
+                                body_bytes = masked;
+                            }
+                        }
+                    }
+                }
             }
             ctx.final_status = header.status.as_u16();
             send_mock_response(session, header, body_bytes).await?;
@@ -512,7 +596,9 @@ impl ProxyHttp for GatewayProxy {
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         if let Some(route) = &ctx.matched_route {
-            // Stage 4: Request Processing (header injection & stripping)
+            // Stage 4: Request Processing (header & query manipulation)
+            let mut transformed_query: Option<String> = None;
+            let mut has_query_rules = false;
             if let Some(req_proc) = &route.effective_policy.request_processing {
                 let orig_req = session.req_header();
                 let var_ctx = VariableContext::new(
@@ -524,6 +610,11 @@ impl ProxyHttp for GatewayProxy {
                     ctx.auth_identity.as_ref(),
                 );
                 apply_request_processing(upstream_request, req_proc, &var_ctx)?;
+                has_query_rules = req_proc.has_query_rules();
+                if has_query_rules {
+                    transformed_query =
+                        apply_query_processing(orig_req.uri.query(), req_proc, &var_ctx);
+                }
             }
 
             if ctx.is_websocket_upgrade {
@@ -538,12 +629,20 @@ impl ProxyHttp for GatewayProxy {
                 .map(|ep| ep.base_path.as_str())
                 .unwrap_or("");
 
-            if strip_prefix.is_some() || path_rewrite.is_some() || !base_path.is_empty() {
+            if strip_prefix.is_some()
+                || path_rewrite.is_some()
+                || !base_path.is_empty()
+                || has_query_rules
+            {
                 let orig_path = upstream_request.uri.path();
-                let orig_query = upstream_request.uri.query();
+                let effective_query = if has_query_rules {
+                    transformed_query.as_deref()
+                } else {
+                    upstream_request.uri.query()
+                };
                 let rewritten = rewrite_upstream_path_full(
                     orig_path,
-                    orig_query,
+                    effective_query,
                     strip_prefix,
                     path_rewrite,
                     base_path,
@@ -649,18 +748,53 @@ impl ProxyHttp for GatewayProxy {
         // Always strip internal leakage headers (Server, X-Powered-By) and inject X-Request-ID.
         sanitize_response_headers(upstream_response, &ctx.request_id, true)?;
 
-        // Stage 7: Response Processing (CORS & configured strip_headers)
-        if let Some(resp_proc) = ctx
-            .matched_route
-            .as_ref()
-            .and_then(|r| r.effective_policy.response_processing.as_ref())
-        {
-            let origin = session
-                .req_header()
-                .headers
-                .get("origin")
-                .and_then(|v| v.to_str().ok());
-            apply_response_processing(upstream_response, resp_proc, origin)?;
+        // Stage 7: Response Processing (CORS, strip_headers, set_headers, & JSON PII masking)
+        if let Some(route) = ctx.matched_route.clone() {
+            if let Some(resp_proc) = &route.effective_policy.response_processing {
+                let req_header = session.req_header();
+                let origin = req_header
+                    .headers
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok());
+                let var_ctx = VariableContext::new(
+                    &ctx.request_id,
+                    ctx.client_ip,
+                    &req_header.headers,
+                    req_header.uri.query(),
+                    &ctx.path_params,
+                    ctx.auth_identity.as_ref(),
+                );
+                apply_response_processing_with_ctx(
+                    upstream_response,
+                    resp_proc,
+                    origin,
+                    Some(&var_ctx),
+                )?;
+
+                if resp_proc.mask_response_body.unwrap_or(false)
+                    && !matches!(status, 204 | 304)
+                    && req_header.method != http::Method::HEAD
+                {
+                    let resp_ct = upstream_response
+                        .headers
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok());
+                    if is_json_content_type(resp_ct) {
+                        let mask_fields = collect_response_mask_fields(&route);
+                        if !mask_fields.is_empty() {
+                            ctx.mask_response_body = true;
+                            ctx.response_mask_fields = mask_fields;
+                            ctx.pending_masked_response_body.clear();
+                            upstream_response.remove_header("Content-Length");
+                            if upstream_response.version == http::Version::HTTP_11
+                                && !upstream_response.headers.contains_key("transfer-encoding")
+                            {
+                                upstream_response.insert_header("Transfer-Encoding", "chunked")?;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(remaining) = ctx.rate_limit_remaining {
@@ -695,9 +829,38 @@ impl ProxyHttp for GatewayProxy {
         &self,
         _session: &mut Session,
         body: &mut Option<Bytes>,
-        _end_of_stream: bool,
+        end_of_stream: bool,
         ctx: &mut Self::CTX,
     ) -> Result<Option<Duration>> {
+        if ctx.mask_response_body {
+            if let Some(chunk) = body.take() {
+                if ctx
+                    .pending_masked_response_body
+                    .len()
+                    .saturating_add(chunk.len())
+                    <= MAX_RESPONSE_MASK_BYTES
+                {
+                    ctx.pending_masked_response_body.extend_from_slice(&chunk);
+                } else {
+                    // Exceeded safe buffering ceiling: flush untransformed bytes cleanly.
+                    let mut combined = std::mem::take(&mut ctx.pending_masked_response_body);
+                    combined.extend_from_slice(&chunk);
+                    ctx.mask_response_body = false;
+                    *body = Some(Bytes::from(combined));
+                }
+            }
+
+            if ctx.mask_response_body && end_of_stream {
+                let raw = std::mem::take(&mut ctx.pending_masked_response_body);
+                ctx.mask_response_body = false;
+                if !raw.is_empty() {
+                    let output =
+                        mask_json_response_bytes(&raw, &ctx.response_mask_fields).unwrap_or(raw);
+                    *body = Some(Bytes::from(output));
+                }
+            }
+        }
+
         if ctx.cache_write_key.is_some()
             && ctx.pending_cache_status.is_some()
             && !ctx.cache_body_overflow

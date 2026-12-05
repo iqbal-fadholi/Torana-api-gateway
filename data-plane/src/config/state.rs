@@ -104,6 +104,59 @@ impl GatewayRuntimeState {
         self.match_route(parsed, path)
     }
 
+    /// Resolves a target route for automatic CORS `OPTIONS` preflight handling.
+    ///
+    /// Checks `Access-Control-Request-Method` first (if valid) and falls back
+    /// to scanning registered HTTP methods for a route at `path` with
+    /// `response_processing.cors` configured.
+    pub fn match_cors_preflight_route(
+        &self,
+        path: &str,
+        requested_method: Option<&str>,
+    ) -> Option<MatchedRoute<'_>> {
+        if let Some(raw_method) = requested_method {
+            if let Ok(parsed) = raw_method.trim().parse::<HttpMethod>() {
+                if let Some(matched) = self.match_route(parsed, path) {
+                    if matched
+                        .route
+                        .effective_policy
+                        .response_processing
+                        .as_ref()
+                        .and_then(|rp| rp.cors.as_ref())
+                        .is_some()
+                    {
+                        return Some(matched);
+                    }
+                }
+            }
+        }
+
+        const CANDIDATE_METHODS: [HttpMethod; 6] = [
+            HttpMethod::Get,
+            HttpMethod::Post,
+            HttpMethod::Put,
+            HttpMethod::Patch,
+            HttpMethod::Delete,
+            HttpMethod::Head,
+        ];
+        for method in CANDIDATE_METHODS {
+            if let Some(matched) = self.match_route(method, path) {
+                if matched
+                    .route
+                    .effective_policy
+                    .response_processing
+                    .as_ref()
+                    .and_then(|rp| rp.cors.as_ref())
+                    .is_some()
+                {
+                    return Some(matched);
+                }
+            }
+        }
+
+        None
+    }
+
     /// Atomically increments and returns the lock-free load-balancer sequence
     /// number for `route_id`.
     pub fn next_lb_sequence(&self, route_id: &str) -> usize {

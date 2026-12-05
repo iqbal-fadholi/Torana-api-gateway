@@ -149,8 +149,8 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
   - `${request.headers.<name>}`, `${request.query.<name>}`, `${request.path.<param>}`, `${request.client_ip}`
   - `${auth.application_id}`, `${auth.consumer_name}`, `${auth.jwt.claims.<claim>}` (supports nested dot-paths like `${auth.jwt.claims.org.tier}`)
   - `${system.request_id}`, `${system.timestamp}` (UTC RFC 3339 formatted via Howard Hinnant's civil-from-days algorithm)
-- **Header Manipulation (`apply_request_processing`)**: Runs in `upstream_request_filter` — removes headers listed in `strip_headers`, then inserts `set_headers` with `${...}` variable interpolation.
-- **API Mocking (`build_mock_response`, `send_mock_response`)**: If `route.mock.enabled` is `true`, Stage 4 short-circuits in `request_filter` before contacting any upstream: builds the configured `status_code` (default `200`), interpolates `${...}` in mock headers and string bodies, applies Stage 7 `response_processing` (CORS/strip), injects `Content-Length` and `X-Request-ID`, and writes the response directly to `session`.
+- **Header & Query Manipulation (`apply_request_processing`, `apply_query_processing`)**: Runs in `upstream_request_filter` — removes headers listed in `strip_headers`, inserts `set_headers` with `${...}` variable interpolation, strips query parameters listed in `strip_query`, and sets/overwrites query parameters in `set_query` with `${...}` interpolation and RFC 3986 percent-encoding before forwarding upstream.
+- **API Mocking (`build_mock_response`, `send_mock_response`)**: If `route.mock.enabled` is `true`, Stage 4 short-circuits in `request_filter` before contacting any upstream: builds the configured `status_code` (default `200`), interpolates `${...}` in mock headers and string bodies, applies Stage 7 `response_processing` (CORS, `strip_headers`, `set_headers`, and optional `mask_response_body`), injects `Content-Length` and `X-Request-ID`, and writes the response directly to `session`.
 
 ### Stage 5: Routing (`pipeline/routing.rs`)
 
@@ -182,8 +182,9 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 
 ### Stage 7: Response Processing (`pipeline/response_transform.rs`)
 
-- **`apply_response_processing`**: Strips configured `strip_headers` and injects CORS headers (`Access-Control-Allow-Origin`, `Vary: Origin` for non-wildcard origins, `Access-Control-Allow-Methods`, and `Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-Request-ID`) when the request `Origin` matches `allow_origins` (or `*`).
-- **Recursive PII Masking (`mask_json_value` / `mask_json_bytes`)**: Traverses JSON objects and arrays case-insensitively, replacing any key listed in `log_invocation.mask_fields` with `"***MASKED***"`.
+- **`apply_response_processing_with_ctx`**: Strips configured `strip_headers`, injects response `set_headers` (static security headers or `${...}` interpolated values), and injects CORS headers (`Access-Control-Allow-Origin`, `Vary: Origin` for non-wildcard origins, `Access-Control-Allow-Methods`, and `Access-Control-Allow-Headers` defaulting to `cors.allow_headers` or `Content-Type, Authorization, X-API-Key, X-Request-ID`) when the request `Origin` matches `allow_origins` (or `*`).
+- **Automatic CORS Preflight (`match_cors_preflight_route` + `build_cors_preflight_response`)**: Incoming `OPTIONS` requests carrying an `Origin` header (when no explicit `OPTIONS` route is defined) resolve the matching route's `response_processing.cors` directly inside the Data Plane in `request_filter` (bypassing Stage 3 Auth, Stage 6 rate limits, and upstream forwarding), responding with **HTTP 204 No Content**, `Access-Control-Allow-*`, `Access-Control-Max-Age` (default `86400`), `Content-Length: 0`, and `X-Request-ID`.
+- **Recursive PII Masking & Response Body Masking (`mask_json_value` / `mask_json_bytes` / `mask_json_response_bytes`)**: Traverses JSON objects and arrays case-insensitively, replacing any key listed in `response_processing.mask_fields` or `log_invocation.mask_fields` with `"***MASKED***"`. When `response_processing.mask_response_body` is `true` and the response `Content-Type` is JSON, `response_filter` switches HTTP/1.1 framing cleanly from `Content-Length` to chunked encoding and `response_body_filter` buffers up to `4 MiB` (`MAX_RESPONSE_MASK_BYTES`) before returning the masked JSON payload to clients (and downstream response caching).
 
 ### Stage 8: Error Handling & Zero Leakage (`pipeline/error_handler.rs`)
 

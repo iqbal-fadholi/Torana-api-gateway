@@ -436,10 +436,24 @@ pub struct IdentifyAndAuthorizePolicy {
     pub required_claims: Option<HashMap<String, serde_json::Value>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestProcessingPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_headers: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_query: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_query: Option<Vec<String>>,
+}
+
+impl RequestProcessingPolicy {
+    /// Returns `true` when any `set_query` or `strip_query` rule is configured.
+    pub fn has_query_rules(&self) -> bool {
+        self.set_query.as_ref().is_some_and(|m| !m.is_empty())
+            || self.strip_query.as_ref().is_some_and(|v| !v.is_empty())
+    }
 }
 
 /// Matching source for Stage 5 Conditional Routing rules.
@@ -843,18 +857,30 @@ pub struct LogInvocationPolicy {
     pub mask_fields: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResponseProcessingPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cors: Option<CorsPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_headers: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_response_body: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_fields: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorsPolicy {
     #[serde(default)]
     pub allow_origins: Vec<String>,
     #[serde(default)]
     pub allow_methods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

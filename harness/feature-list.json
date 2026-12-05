@@ -402,9 +402,9 @@
         "Stage 7 menangani CORS OPTIONS preflight secara otomatis di Data Plane, menyuntikkan response set_headers, dan menyensor PII di body respons JSON saat mask_response_body=true"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml response_transform::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T04:46:31Z",
+      "notes": "Implemented Stage 4 set_query/strip_query with ${var} interpolation and Stage 7 auto CORS OPTIONS preflight, response set_headers, and buffered JSON response body PII masking; 51/51 Rust tests, 6/6 Control Plane test files (12 tests), and ./harness/verify.sh M8 passed."
     },
     {
       "id": "M8-03",

@@ -101,6 +101,8 @@ export interface RouteSpec {
     request_processing?: {
       set_headers?: Record<string, string>;
       strip_headers?: string[];
+      set_query?: Record<string, string>;
+      strip_query?: string[];
     };
     routing: {
       strategy: "STRAIGHT_THROUGH" | "LOAD_BALANCER" | "CONDITIONAL" | "DYNAMIC";
@@ -121,8 +123,16 @@ export interface RouteSpec {
       log_invocation?: { enabled: boolean; mask_fields?: string[] };
     };
     response_processing?: {
-      cors?: { allow_origins: string[]; allow_methods: string[] };
+      cors?: {
+        allow_origins: string[];
+        allow_methods: string[];
+        allow_headers?: string[];
+        max_age_secs?: number;
+      };
       strip_headers?: string[];
+      set_headers?: Record<string, string>;
+      mask_response_body?: boolean;
+      mask_fields?: string[];
     };
     error_handling: {
       format: "RFC7807";

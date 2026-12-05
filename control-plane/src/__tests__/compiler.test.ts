@@ -598,5 +598,95 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
       expect(served.version).toBe(snapshot.version);
       expect(served.checksum).toBe(snapshot.checksum);
     });
+
+    it("compiles Stage 4 set_query/strip_query and Stage 7 set_headers/mask_response_body/mask_fields", () => {
+      const deepPolicies: CompilerPolicyInput[] = [
+        baseRoutingPolicy("API", testApi.id),
+        {
+          id: "pol_req_api",
+          scopeType: "API",
+          scopeId: testApi.id,
+          stage: 4,
+          policyType: "REQUEST_PROCESSING",
+          configJson: {
+            set_query: { version: "1", tenant: "${request.headers.X-Tenant}" },
+            strip_query: ["debug"],
+          },
+          enabled: true,
+          priority: 0,
+        },
+        {
+          id: "pol_req_method",
+          scopeType: "METHOD",
+          scopeId: testRoute.id,
+          stage: 4,
+          policyType: "REQUEST_PROCESSING",
+          configJson: {
+            set_query: { version: "2" },
+            strip_query: ["trace"],
+          },
+          enabled: true,
+          priority: 0,
+        },
+        {
+          id: "pol_resp_method",
+          scopeType: "METHOD",
+          scopeId: testRoute.id,
+          stage: 7,
+          policyType: "RESPONSE_PROCESSING",
+          configJson: {
+            cors: {
+              allow_origins: ["https://spa.example.com"],
+              allow_methods: ["GET", "POST"],
+              allow_headers: ["Content-Type", "X-API-Key"],
+              max_age_secs: 7200,
+            },
+            set_headers: {
+              "Strict-Transport-Security": "max-age=31536000",
+              "X-Content-Type-Options": "nosniff",
+            },
+            mask_response_body: true,
+            mask_fields: ["card_number", "ssn"],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ];
+
+      const compiled = compileSnapshotFromInputs({
+        version: 42,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: deepPolicies,
+        applications: [],
+        aliases: [
+          { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" },
+        ],
+      });
+
+      const rt = compiled.routes[0];
+      expect(rt.effective_policy.request_processing).toEqual({
+        set_headers: undefined,
+        strip_headers: undefined,
+        set_query: { version: "2", tenant: "${request.headers.X-Tenant}" },
+        strip_query: ["debug", "trace"],
+      });
+      expect(rt.effective_policy.response_processing).toEqual({
+        cors: {
+          allow_origins: ["https://spa.example.com"],
+          allow_methods: ["GET", "POST"],
+          allow_headers: ["Content-Type", "X-API-Key"],
+          max_age_secs: 7200,
+        },
+        strip_headers: ["Server", "X-Powered-By"],
+        set_headers: {
+          "Strict-Transport-Security": "max-age=31536000",
+          "X-Content-Type-Options": "nosniff",
+        },
+        mask_response_body: true,
+        mask_fields: ["card_number", "ssn"],
+      });
+    });
   });
 });

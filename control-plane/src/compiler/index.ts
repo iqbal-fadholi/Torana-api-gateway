@@ -374,6 +374,8 @@ export function compileSnapshotFromInputs(params: {
     if (reqProcPolicies.length > 0) {
       const mergedSetHeaders: Record<string, string> = {};
       const mergedStripHeaders = new Set<string>();
+      const mergedSetQuery: Record<string, string> = {};
+      const mergedStripQuery = new Set<string>();
       for (const rp of reqProcPolicies) {
         if (
           rp.configJson.set_headers !== null &&
@@ -390,6 +392,21 @@ export function compileSnapshotFromInputs(params: {
             if (typeof h === "string") mergedStripHeaders.add(h);
           }
         }
+        if (
+          rp.configJson.set_query !== null &&
+          typeof rp.configJson.set_query === "object"
+        ) {
+          for (const [k, v] of Object.entries(
+            rp.configJson.set_query as Record<string, unknown>
+          )) {
+            if (typeof v === "string") mergedSetQuery[k] = v;
+          }
+        }
+        if (Array.isArray(rp.configJson.strip_query)) {
+          for (const q of rp.configJson.strip_query) {
+            if (typeof q === "string") mergedStripQuery.add(q);
+          }
+        }
       }
       requestProcessing = {
         set_headers:
@@ -398,6 +415,10 @@ export function compileSnapshotFromInputs(params: {
           mergedStripHeaders.size > 0
             ? Array.from(mergedStripHeaders)
             : undefined,
+        set_query:
+          Object.keys(mergedSetQuery).length > 0 ? mergedSetQuery : undefined,
+        strip_query:
+          mergedStripQuery.size > 0 ? Array.from(mergedStripQuery) : undefined,
       };
     }
 
@@ -679,6 +700,8 @@ export function compileSnapshotFromInputs(params: {
     if (respProcPolicies.length > 0) {
       const rpOut: NonNullable<RouteSpec["effective_policy"]["response_processing"]> = {};
       const stripSet = new Set<string>(["Server", "X-Powered-By"]);
+      const mergedSetHeaders: Record<string, string> = {};
+      const maskFieldsSet = new Set<string>();
       for (const rp of respProcPolicies) {
         if (
           rp.configJson.cors !== undefined &&
@@ -692,8 +715,32 @@ export function compileSnapshotFromInputs(params: {
             if (typeof h === "string") stripSet.add(h);
           }
         }
+        if (
+          rp.configJson.set_headers !== null &&
+          typeof rp.configJson.set_headers === "object"
+        ) {
+          for (const [k, v] of Object.entries(
+            rp.configJson.set_headers as Record<string, unknown>
+          )) {
+            if (typeof v === "string") mergedSetHeaders[k] = v;
+          }
+        }
+        if (typeof rp.configJson.mask_response_body === "boolean") {
+          rpOut.mask_response_body = rp.configJson.mask_response_body;
+        }
+        if (Array.isArray(rp.configJson.mask_fields)) {
+          for (const f of rp.configJson.mask_fields) {
+            if (typeof f === "string") maskFieldsSet.add(f);
+          }
+        }
       }
       rpOut.strip_headers = Array.from(stripSet);
+      if (Object.keys(mergedSetHeaders).length > 0) {
+        rpOut.set_headers = mergedSetHeaders;
+      }
+      if (maskFieldsSet.size > 0) {
+        rpOut.mask_fields = Array.from(maskFieldsSet);
+      }
       responseProcessing = rpOut;
     } else {
       responseProcessing = {

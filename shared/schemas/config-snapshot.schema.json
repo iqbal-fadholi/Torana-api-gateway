@@ -80,7 +80,9 @@
                 "type": "object",
                 "properties": {
                   "set_headers": { "type": "object", "additionalProperties": { "type": "string" } },
-                  "strip_headers": { "type": "array", "items": { "type": "string" } }
+                  "strip_headers": { "type": "array", "items": { "type": "string" } },
+                  "set_query": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "strip_query": { "type": "array", "items": { "type": "string" } }
                 }
               },
               "routing": {
@@ -218,10 +220,15 @@
                     "type": "object",
                     "properties": {
                       "allow_origins": { "type": "array", "items": { "type": "string" } },
-                      "allow_methods": { "type": "array", "items": { "type": "string" } }
+                      "allow_methods": { "type": "array", "items": { "type": "string" } },
+                      "allow_headers": { "type": "array", "items": { "type": "string" } },
+                      "max_age_secs": { "type": "integer", "minimum": 0 }
                     }
                   },
-                  "strip_headers": { "type": "array", "items": { "type": "string" } }
+                  "strip_headers": { "type": "array", "items": { "type": "string" } },
+                  "set_headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "mask_response_body": { "type": "boolean" },
+                  "mask_fields": { "type": "array", "items": { "type": "string" } }
                 }
               },
               "error_handling": {

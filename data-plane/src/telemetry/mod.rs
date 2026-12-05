@@ -353,8 +353,10 @@ mod tests {
                         cors: Some(CorsPolicy {
                             allow_origins: vec!["https://app.example.com".to_string()],
                             allow_methods: vec!["GET".to_string(), "POST".to_string()],
+                            ..Default::default()
                         }),
                         strip_headers: Some(vec!["Server".to_string(), "X-Powered-By".to_string()]),
+                        ..Default::default()
                     }),
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,

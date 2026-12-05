@@ -83,6 +83,124 @@ pub fn apply_request_processing(
     Ok(())
 }
 
+/// Applies Stage 4 Request Processing query rules (`strip_query` and `set_query`
+/// with Variable Framework resolution), preserving order for untouched params.
+pub fn apply_query_processing(
+    orig_query: Option<&str>,
+    policy: &RequestProcessingPolicy,
+    ctx: &VariableContext<'_>,
+) -> Option<String> {
+    if !policy.has_query_rules() {
+        return orig_query
+            .filter(|q| !q.is_empty())
+            .map(ToString::to_string);
+    }
+
+    let mut pairs: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(raw) = orig_query {
+        for segment in raw.split('&') {
+            if segment.is_empty() {
+                continue;
+            }
+            match segment.split_once('=') {
+                Some((k, v)) => pairs.push((k.to_string(), Some(v.to_string()))),
+                None => pairs.push((segment.to_string(), None)),
+            }
+        }
+    }
+
+    if let Some(strip_query) = &policy.strip_query {
+        pairs.retain(|(k, _)| {
+            let decoded = percent_decode_query(k);
+            !strip_query.iter().any(|s| s == k || s == decoded.as_str())
+        });
+    }
+
+    if let Some(set_query) = &policy.set_query {
+        let mut keys: Vec<&String> = set_query.keys().collect();
+        keys.sort();
+        for key in keys {
+            if let Some(template) = set_query.get(key) {
+                let resolved = resolve_template(template, ctx);
+                let encoded_key = percent_encode_query(key);
+                let encoded_val = percent_encode_query(&resolved);
+                pairs.retain(|(k, _)| k != key && k != &encoded_key);
+                pairs.push((encoded_key, Some(encoded_val)));
+            }
+        }
+    }
+
+    if pairs.is_empty() {
+        None
+    } else {
+        let formatted: Vec<String> = pairs
+            .into_iter()
+            .map(|(k, v)| match v {
+                Some(val) => format!("{k}={val}"),
+                None => k,
+            })
+            .collect();
+        Some(formatted.join("&"))
+    }
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(*byte));
+            }
+            b => {
+                out.push('%');
+                let hi = (b >> 4) & 0x0f;
+                let lo = b & 0x0f;
+                out.push(hex_upper(hi));
+                out.push(hex_upper(lo));
+            }
+        }
+    }
+    out
+}
+
+fn hex_upper(nibble: u8) -> char {
+    match nibble {
+        0..=9 => char::from(b'0' + nibble),
+        _ => char::from(b'A' + (nibble - 10)),
+    }
+}
+
+fn percent_decode_query(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +387,7 @@ mod tests {
                     request_processing: Some(RequestProcessingPolicy {
                         set_headers: Some(set_headers),
                         strip_headers: Some(vec!["X-Internal-Debug".to_string()]),
+                        ..Default::default()
                     }),
                     routing: RoutingPolicy {
                         strategy: RoutingStrategy::StraightThrough,
@@ -402,5 +521,57 @@ mod tests {
         assert_eq!(parsed["status"], serde_json::json!("preview"));
 
         let _ = shutdown_tx.send(true);
+    }
+
+    #[test]
+    fn applies_strip_and_set_query_with_variable_interpolation() {
+        let req_hdr =
+            RequestHeader::build("GET", b"/v1/items?debug=true&keep=abc&override=old", None)
+                .expect("req header");
+        let mut path_params = HashMap::new();
+        path_params.insert("tenant".to_string(), "acme".to_string());
+        let identity = crate::pipeline::auth::AuthIdentity {
+            application_id: "app_m8_02".to_string(),
+            consumer_name: "TestConsumer".to_string(),
+            method: AuthMethod::ApiKey,
+            jwt_claims: HashMap::new(),
+        };
+        let var_ctx = VariableContext::new(
+            "req-q-123",
+            None,
+            &req_hdr.headers,
+            req_hdr.uri.query(),
+            &path_params,
+            Some(&identity),
+        );
+
+        let mut set_query = HashMap::new();
+        set_query.insert("app_id".to_string(), "${auth.application_id}".to_string());
+        set_query.insert("tenant".to_string(), "${request.path.tenant}".to_string());
+        set_query.insert("override".to_string(), "new val&more".to_string());
+
+        let policy = RequestProcessingPolicy {
+            set_headers: None,
+            strip_headers: None,
+            set_query: Some(set_query),
+            strip_query: Some(vec!["debug".to_string()]),
+        };
+
+        let rewritten = apply_query_processing(req_hdr.uri.query(), &policy, &var_ctx)
+            .expect("rewritten query");
+        assert_eq!(
+            rewritten,
+            "keep=abc&app_id=app_m8_02&override=new%20val%26more&tenant=acme"
+        );
+
+        let empty_after_strip = apply_query_processing(
+            Some("debug=1"),
+            &RequestProcessingPolicy {
+                strip_query: Some(vec!["debug".to_string()]),
+                ..Default::default()
+            },
+            &var_ctx,
+        );
+        assert!(empty_after_strip.is_none());
     }
 }
