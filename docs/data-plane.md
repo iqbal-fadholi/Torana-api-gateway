@@ -151,11 +151,14 @@ Supports `API_KEY` and `JWT` authentication methods with three application looku
 
 ### Stage 5: Routing (`pipeline/routing.rs`)
 
-- **Strategy & Load Balancing (`select_upstream`)**:
-  - `STRAIGHT_THROUGH`: always selects `upstreams[0]`.
-  - `LOAD_BALANCER` (as well as `CONDITIONAL` / `DYNAMIC`): supports `ROUND_ROBIN` (`sequence % len`) and `WEIGHTED_ROUND_ROBIN` (cumulative weight slot selection using `next_lb_sequence`).
-- **Peer & Timeouts (`build_http_peer`)**: Parses `http://` / `https://` target URLs (`parse_upstream_url`), resolves socket addresses, sets TLS SNI when `https://`, and applies `connect_timeout_ms` (`connection_timeout` & `total_connection_timeout`) and `read_timeout_ms` (`read_timeout` & `write_timeout`).
-- **Path Rewriting (`rewrite_upstream_path`)**: Strips `routing.strip_prefix` (segment-boundary safe), prepends any path prefix configured on the upstream target URL (`base_path`), preserves query strings, and sets `Host` and `X-Request-ID` on the outgoing request.
+- **Strategy, Conditional & Canary Routing (`select_upstream_for_request`)**:
+  - Evaluates `routing.conditions[]` in order before falling back to `routing.upstreams`:
+    - Predicate `match`: matches `HEADER` (`request.headers.<name>`), `QUERY` (`request.query.<name>`), or `JWT_CLAIM` (`${auth.jwt.claims.<path>}`) with `EQUALS`, `PREFIX`, `REGEX`, or `EXISTS` operators.
+    - Canary split `canary_percent` (`1..=100`): uses `(sequence % 100) < canary_percent` against the lock-free `AtomicUsize` sequence counter.
+  - Selects from the winning upstream pool (or default `upstreams`) via `STRAIGHT_THROUGH` (`pool[0]`), `ROUND_ROBIN` (`sequence % len`), or `WEIGHTED_ROUND_ROBIN`.
+- **Peer & Timeouts (`build_http_peer_for_request`)**: Parses `http://` / `https://` target URLs (`parse_upstream_url`), resolves socket addresses, sets TLS SNI when `https://`, and applies `connect_timeout_ms` (`connection_timeout` & `total_connection_timeout`) and `read_timeout_ms` (`read_timeout` & `write_timeout`).
+- **Path Rewriting (`rewrite_upstream_path_full`)**: Strips `routing.strip_prefix` (segment-boundary safe), applies optional regex `routing.path_rewrite` (`pattern` -> `replacement` with `$1` capture groups, pre-validated at snapshot load), prepends any upstream `base_path`, preserves query strings, and sets `Host` and `X-Request-ID`.
+- **Outbound Upstream Auth (`apply_outbound_auth`)**: Injects `routing.outbound_auth` (`BEARER`, `API_KEY`, `BASIC`, or `HEADER`, resolved from `${alias.*}` by the Control Plane) onto outgoing `upstream_request` headers. Custom `Debug` redaction and automatic inclusion of `outbound_auth` header names in `sanitize_logged_headers` prevent secret leakage into logs.
 
 ### Stage 6: Traffic Monitoring (`pipeline/traffic.rs`)
 
@@ -221,7 +224,7 @@ Module test suites cover:
 - `pipeline::transport::transport_and_global_rps`: Stage 2 `require_https` (`403` / `308` redirect / trusted vs untrusted `X-Forwarded-Proto`) and Stage 1 Redis `global_rps_limit` pre-route enforcement (`429` + `Retry-After`).
 - `pipeline::auth::tests`: Constant-time API key auth, RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
 - `pipeline::request_transform::tests`: `${request.*}`, `${auth.*}`, `${system.*}` header injection, `strip_prefix`, and API Mock short-circuiting.
-- `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin distribution, URL `base_path` rewrite, and `404`/`504` handling.
+- `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin distribution, conditional/canary routing (`HEADER`, `QUERY`, `JWT_CLAIM`, 10% canary split), regex `path_rewrite`, `outbound_auth` injection with log/Debug redaction, URL `base_path` rewrite, and `404`/`504` handling.
 - `pipeline::traffic::tests`: Atomic Lua Token Bucket `429` + `Retry-After`, plan RPM/monthly quota enforcement, and GET cache hit/miss.
 - `pipeline::response_transform::tests`, `pipeline::error_handler::tests`, `variables::tests`, `telemetry::tests`: CORS, recursive PII masking, RFC 7807 `502`/`504` sanitization, and masked JSON access logging.
 

@@ -413,6 +413,118 @@ pub struct RequestProcessingPolicy {
     pub strip_headers: Option<Vec<String>>,
 }
 
+/// Matching source for Stage 5 Conditional Routing rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionSource {
+    #[serde(rename = "HEADER")]
+    Header,
+    #[serde(rename = "QUERY")]
+    Query,
+    #[serde(rename = "JWT_CLAIM")]
+    JwtClaim,
+}
+
+/// Matching operator for Stage 5 Conditional Routing rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionOperator {
+    #[default]
+    #[serde(rename = "EQUALS")]
+    Equals,
+    #[serde(rename = "PREFIX")]
+    Prefix,
+    #[serde(rename = "REGEX")]
+    Regex,
+    #[serde(rename = "EXISTS")]
+    Exists,
+}
+
+/// Predicate matching a request header, query parameter, or JWT claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingConditionMatch {
+    pub source: ConditionSource,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<ConditionOperator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// Conditional / Canary routing rule targeting an alternate upstream pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingCondition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#match: Option<RoutingConditionMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canary_percent: Option<u8>,
+    pub upstreams: Vec<UpstreamTarget>,
+}
+
+/// Regex path rewrite rule for Stage 5 Routing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathRewriteConfig {
+    pub pattern: String,
+    pub replacement: String,
+}
+
+/// Outbound upstream authentication type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboundAuthType {
+    #[serde(rename = "BEARER")]
+    Bearer,
+    #[serde(rename = "API_KEY")]
+    ApiKey,
+    #[serde(rename = "BASIC")]
+    Basic,
+    #[default]
+    #[serde(rename = "HEADER")]
+    Header,
+}
+
+/// Outbound upstream credential injection config (resolved from `${alias.*}`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundAuthConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_type: Option<OutboundAuthType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl OutboundAuthConfig {
+    /// Returns the effective outbound header name injected toward upstream.
+    pub fn effective_header_name(&self) -> &str {
+        if let Some(name) = self.header_name.as_deref() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+        match self.auth_type.unwrap_or_default() {
+            OutboundAuthType::ApiKey => "X-API-Key",
+            OutboundAuthType::Bearer | OutboundAuthType::Basic | OutboundAuthType::Header => {
+                "Authorization"
+            }
+        }
+    }
+}
+
+impl fmt::Debug for OutboundAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutboundAuthConfig")
+            .field("auth_type", &self.auth_type)
+            .field("header_name", &self.header_name)
+            .field("value", &self.value.as_ref().map(|_| "[REDACTED]"))
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingPolicy {
     pub strategy: RoutingStrategy,
@@ -420,7 +532,29 @@ pub struct RoutingPolicy {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub strip_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_rewrite: Option<PathRewriteConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<RoutingCondition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_auth: Option<OutboundAuthConfig>,
     pub upstreams: Vec<UpstreamTarget>,
+}
+
+impl Default for RoutingPolicy {
+    fn default() -> Self {
+        Self {
+            strategy: RoutingStrategy::StraightThrough,
+            algorithm: None,
+            connect_timeout_ms: 2000,
+            read_timeout_ms: 5000,
+            strip_prefix: None,
+            path_rewrite: None,
+            conditions: None,
+            outbound_auth: None,
+            upstreams: Vec::new(),
+        }
+    }
 }
 
 impl RoutingPolicy {
@@ -441,20 +575,75 @@ impl RoutingPolicy {
             )));
         }
         for upstream in &self.upstreams {
-            if upstream.url.trim().is_empty() {
+            validate_upstream_target(route_id, upstream)?;
+        }
+        if let Some(pr) = &self.path_rewrite {
+            if pr.pattern.trim().is_empty() {
                 return Err(ConfigError::Validation(format!(
-                    "route '{route_id}' upstream url must not be empty"
+                    "route '{route_id}' routing.path_rewrite.pattern must not be empty"
                 )));
             }
-            if upstream.weight < 1 {
+            if let Err(err) = regex::Regex::new(&pr.pattern) {
                 return Err(ConfigError::Validation(format!(
-                    "route '{route_id}' upstream '{}' weight must be >= 1",
-                    upstream.url
+                    "route '{route_id}' routing.path_rewrite.pattern is invalid regex: {err}"
                 )));
+            }
+        }
+        if let Some(conditions) = &self.conditions {
+            for (idx, cond) in conditions.iter().enumerate() {
+                if cond.upstreams.is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.conditions[{idx}].upstreams must not be empty"
+                    )));
+                }
+                for upstream in &cond.upstreams {
+                    validate_upstream_target(route_id, upstream)?;
+                }
+                if let Some(pct) = cond.canary_percent {
+                    if !(1..=100).contains(&pct) {
+                        return Err(ConfigError::Validation(format!(
+                            "route '{route_id}' routing.conditions[{idx}].canary_percent must be in 1..=100"
+                        )));
+                    }
+                }
+                if let Some(m) = &cond.r#match {
+                    if m.key.trim().is_empty() {
+                        return Err(ConfigError::Validation(format!(
+                            "route '{route_id}' routing.conditions[{idx}].match.key must not be empty"
+                        )));
+                    }
+                    if m.operator == Some(ConditionOperator::Regex) {
+                        let pattern = m.value.as_deref().ok_or_else(|| {
+                            ConfigError::Validation(format!(
+                                "route '{route_id}' routing.conditions[{idx}].match.value is required for REGEX operator"
+                            ))
+                        })?;
+                        if let Err(err) = regex::Regex::new(pattern) {
+                            return Err(ConfigError::Validation(format!(
+                                "route '{route_id}' routing.conditions[{idx}].match.value is invalid regex: {err}"
+                            )));
+                        }
+                    }
+                }
             }
         }
         Ok(())
     }
+}
+
+fn validate_upstream_target(route_id: &str, upstream: &UpstreamTarget) -> Result<(), ConfigError> {
+    if upstream.url.trim().is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "route '{route_id}' upstream url must not be empty"
+        )));
+    }
+    if upstream.weight < 1 {
+        return Err(ConfigError::Validation(format!(
+            "route '{route_id}' upstream '{}' weight must be >= 1",
+            upstream.url
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

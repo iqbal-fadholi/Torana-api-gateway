@@ -350,9 +350,9 @@
         "routing.path_rewrite mendukung regex rewrite dan routing.outbound_auth menyuntikkan kredensial upstream dari ${alias.*} tanpa membocorkannya ke log"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml routing::",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T11:16:30+07:00",
+      "notes": "Implemented Stage 5 Conditional & Canary routing (routing.conditions[] matching HEADER/QUERY/JWT_CLAIM with EQUALS/PREFIX/REGEX/EXISTS and canary_percent), Regex path_rewrite (rewrite_upstream_path_full + snapshot regex validation), and Outbound Upstream Auth (BEARER/API_KEY/BASIC/HEADER from ${alias.*} with Debug redaction and access-log header masking). Synced backward-compatible schema, Rust config structs (#[serde(default)]), and TypeScript compiler. Verified with cargo test routing:: (8/8) and ./harness/verify.sh M7."
     },
     {
       "id": "M7-03",

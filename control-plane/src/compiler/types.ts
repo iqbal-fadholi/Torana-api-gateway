@@ -1,6 +1,35 @@
 export type PolicyScope = "GLOBAL" | "API" | "RESOURCE" | "METHOD";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "HEAD";
 export type PlainHttpAction = "REJECT_403" | "REDIRECT_308";
+export type ConditionSource = "HEADER" | "QUERY" | "JWT_CLAIM";
+export type ConditionOperator = "EQUALS" | "PREFIX" | "REGEX" | "EXISTS";
+export type OutboundAuthType = "BEARER" | "API_KEY" | "BASIC" | "HEADER";
+
+export interface RoutingConditionMatch {
+  source: ConditionSource;
+  key: string;
+  operator?: ConditionOperator;
+  value?: string;
+}
+
+export interface RoutingCondition {
+  match?: RoutingConditionMatch;
+  canary_percent?: number;
+  upstreams: Array<{ url: string; weight: number }>;
+}
+
+export interface PathRewriteConfig {
+  pattern: string;
+  replacement: string;
+}
+
+export interface OutboundAuthConfig {
+  auth_type?: OutboundAuthType;
+  header_name?: string;
+  value?: string;
+  username?: string;
+  password?: string;
+}
 
 export interface ConfigSnapshot {
   version: number;
@@ -59,6 +88,9 @@ export interface RouteSpec {
       connect_timeout_ms: number;
       read_timeout_ms: number;
       strip_prefix?: string;
+      path_rewrite?: PathRewriteConfig;
+      conditions?: RoutingCondition[];
+      outbound_auth?: OutboundAuthConfig;
       upstreams: Array<{ url: string; weight: number }>;
     };
     traffic_monitoring?: {

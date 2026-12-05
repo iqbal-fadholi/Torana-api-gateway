@@ -1,9 +1,15 @@
 use crate::config::{
-    LoadBalancerAlgorithm, RouteSpec, RoutingPolicy, RoutingStrategy, UpstreamTarget,
+    ConditionOperator, ConditionSource, LoadBalancerAlgorithm, OutboundAuthConfig,
+    OutboundAuthType, PathRewriteConfig, RouteSpec, RoutingCondition, RoutingConditionMatch,
+    RoutingPolicy, RoutingStrategy, UpstreamTarget,
 };
+use crate::variables::VariableContext;
+use base64::Engine;
 use http::Uri;
+use pingora::http::RequestHeader;
 use pingora::upstreams::peer::HttpPeer;
 use pingora::{Error, ErrorType};
+use regex::Regex;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
@@ -23,6 +29,9 @@ pub enum RoutingError {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("invalid path_rewrite regex '{pattern}': {reason}")]
+    InvalidPathRewriteRegex { pattern: String, reason: String },
 }
 
 /// Parsed and socket-resolved upstream target metadata.
@@ -105,33 +114,136 @@ pub fn parse_upstream_url(raw_url: &str) -> Result<UpstreamEndpoint, RoutingErro
 }
 
 /// Selects the target upstream according to Stage 5 Routing strategy and
-/// algorithm (`STRAIGHT_THROUGH`, `ROUND_ROBIN`, or `WEIGHTED_ROUND_ROBIN`).
+/// algorithm (`STRAIGHT_THROUGH`, `ROUND_ROBIN`, or `WEIGHTED_ROUND_ROBIN`),
+/// without evaluating conditional rules.
 pub fn select_upstream<'a>(
     route_id: &str,
     policy: &'a RoutingPolicy,
     sequence: usize,
 ) -> Result<&'a UpstreamTarget, RoutingError> {
-    if policy.upstreams.is_empty() {
+    select_upstream_from_pool(route_id, policy, &policy.upstreams, sequence)
+}
+
+/// Evaluates `routing.conditions[]` (header, query param, JWT claim, and/or
+/// Canary percentage) using `var_ctx` and falls back to `policy.upstreams`
+/// when no condition matches.
+pub fn select_upstream_for_request<'a>(
+    route_id: &str,
+    policy: &'a RoutingPolicy,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+) -> Result<&'a UpstreamTarget, RoutingError> {
+    if let Some(conditions) = &policy.conditions {
+        for cond in conditions {
+            if condition_matches(cond, sequence, var_ctx) && !cond.upstreams.is_empty() {
+                return select_upstream_from_pool(route_id, policy, &cond.upstreams, sequence);
+            }
+        }
+    }
+
+    select_upstream_from_pool(route_id, policy, &policy.upstreams, sequence)
+}
+
+fn condition_matches(
+    cond: &RoutingCondition,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+) -> bool {
+    if let Some(predicate) = &cond.r#match {
+        let Some(ctx) = var_ctx else {
+            return false;
+        };
+        if !evaluate_predicate(predicate, ctx) {
+            return false;
+        }
+    }
+
+    if let Some(pct) = cond.canary_percent {
+        if pct < 100 {
+            let bucket = sequence % 100;
+            if bucket >= usize::from(pct) {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn evaluate_predicate(predicate: &RoutingConditionMatch, ctx: &VariableContext<'_>) -> bool {
+    let actual: Option<String> = match predicate.source {
+        ConditionSource::Header => ctx.lookup(&format!("request.headers.{}", predicate.key)),
+        ConditionSource::Query => ctx.lookup(&format!("request.query.{}", predicate.key)),
+        ConditionSource::JwtClaim => {
+            let norm_key = normalize_claim_key(&predicate.key);
+            ctx.lookup(&format!("auth.jwt.claims.{norm_key}"))
+        }
+    };
+
+    let operator = predicate.operator.unwrap_or(if predicate.value.is_some() {
+        ConditionOperator::Equals
+    } else {
+        ConditionOperator::Exists
+    });
+
+    match operator {
+        ConditionOperator::Exists => actual.is_some(),
+        ConditionOperator::Equals => match (actual, predicate.value.as_deref()) {
+            (Some(val), Some(expected)) => val == expected,
+            _ => false,
+        },
+        ConditionOperator::Prefix => match (actual, predicate.value.as_deref()) {
+            (Some(val), Some(prefix)) => val.starts_with(prefix),
+            _ => false,
+        },
+        ConditionOperator::Regex => match (actual, predicate.value.as_deref()) {
+            (Some(val), Some(pattern)) => Regex::new(pattern)
+                .map(|re| re.is_match(&val))
+                .unwrap_or(false),
+            _ => false,
+        },
+    }
+}
+
+fn normalize_claim_key(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    unwrapped
+        .strip_prefix("auth.jwt.claims.")
+        .unwrap_or(unwrapped)
+}
+
+fn select_upstream_from_pool<'a>(
+    route_id: &str,
+    policy: &'a RoutingPolicy,
+    pool: &'a [UpstreamTarget],
+    sequence: usize,
+) -> Result<&'a UpstreamTarget, RoutingError> {
+    if pool.is_empty() {
         return Err(RoutingError::NoUpstreams {
             route_id: route_id.to_string(),
         });
     }
 
     match policy.strategy {
-        RoutingStrategy::StraightThrough => Ok(&policy.upstreams[0]),
+        RoutingStrategy::StraightThrough => Ok(&pool[0]),
         RoutingStrategy::LoadBalancer | RoutingStrategy::Conditional | RoutingStrategy::Dynamic => {
-            if policy.upstreams.len() == 1 {
-                return Ok(&policy.upstreams[0]);
+            if pool.len() == 1 {
+                return Ok(&pool[0]);
             }
 
             match policy.algorithm {
                 Some(LoadBalancerAlgorithm::RoundRobin) => {
-                    let idx = sequence % policy.upstreams.len();
-                    Ok(&policy.upstreams[idx])
+                    let idx = sequence % pool.len();
+                    Ok(&pool[idx])
                 }
                 Some(LoadBalancerAlgorithm::WeightedRoundRobin)
                 | Some(LoadBalancerAlgorithm::LeastConn)
-                | None => select_weighted_round_robin(&policy.upstreams, sequence),
+                | None => select_weighted_round_robin(pool, sequence),
             }
         }
     }
@@ -167,8 +279,18 @@ pub fn build_http_peer(
     route: &RouteSpec,
     sequence: usize,
 ) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
+    build_http_peer_for_request(route, sequence, None)
+}
+
+/// Builds a configured Pingora [`HttpPeer`] evaluating `routing.conditions[]`
+/// against `var_ctx` when provided.
+pub fn build_http_peer_for_request(
+    route: &RouteSpec,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
     let policy = &route.effective_policy.routing;
-    let target = select_upstream(&route.route_id, policy, sequence)
+    let target = select_upstream_for_request(&route.route_id, policy, sequence, var_ctx)
         .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?
         .clone();
 
@@ -194,6 +316,25 @@ pub fn rewrite_upstream_path(
     strip_prefix: Option<&str>,
     upstream_base_path: &str,
 ) -> String {
+    rewrite_upstream_path_full(
+        orig_path,
+        orig_query,
+        strip_prefix,
+        None,
+        upstream_base_path,
+    )
+    .unwrap_or_else(|_| orig_path.to_string())
+}
+
+/// Computes the upstream path-and-query after applying optional `strip_prefix`,
+/// optional regex `path_rewrite`, and prepending any upstream `base_path`.
+pub fn rewrite_upstream_path_full(
+    orig_path: &str,
+    orig_query: Option<&str>,
+    strip_prefix: Option<&str>,
+    path_rewrite: Option<&PathRewriteConfig>,
+    upstream_base_path: &str,
+) -> Result<String, RoutingError> {
     let stripped = match strip_prefix {
         Some(prefix) if !prefix.is_empty() && prefix != "/" => {
             let normalized_prefix = prefix.trim_end_matches('/');
@@ -212,18 +353,79 @@ pub fn rewrite_upstream_path(
         _ => orig_path,
     };
 
-    let combined_path = if upstream_base_path.is_empty() {
-        stripped.to_string()
-    } else if stripped == "/" {
-        upstream_base_path.to_string()
+    let rewritten_path = if let Some(pr) = path_rewrite {
+        let re = Regex::new(&pr.pattern).map_err(|err| RoutingError::InvalidPathRewriteRegex {
+            pattern: pr.pattern.clone(),
+            reason: err.to_string(),
+        })?;
+        let replaced = re.replace(stripped, pr.replacement.as_str()).into_owned();
+        if replaced.is_empty() {
+            "/".to_string()
+        } else if replaced.starts_with('/') {
+            replaced
+        } else {
+            format!("/{replaced}")
+        }
     } else {
-        format!("{upstream_base_path}{stripped}")
+        stripped.to_string()
     };
 
-    match orig_query {
+    let combined_path = if upstream_base_path.is_empty() {
+        rewritten_path
+    } else if rewritten_path == "/" {
+        upstream_base_path.to_string()
+    } else {
+        format!("{upstream_base_path}{rewritten_path}")
+    };
+
+    Ok(match orig_query {
         Some(query) if !query.is_empty() => format!("{combined_path}?{query}"),
         _ => combined_path,
-    }
+    })
+}
+
+/// Injects `routing.outbound_auth` credentials (compiled from `${alias.*}`)
+/// onto the outgoing `upstream_request` headers.
+pub fn apply_outbound_auth(
+    upstream_request: &mut RequestHeader,
+    outbound_auth: &OutboundAuthConfig,
+) -> Result<(), Box<Error>> {
+    let header_name = outbound_auth.effective_header_name();
+    let header_value = match outbound_auth.auth_type.unwrap_or_default() {
+        OutboundAuthType::Bearer => {
+            let raw = outbound_auth.value.as_deref().unwrap_or("");
+            if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
+                raw.to_string()
+            } else {
+                format!("Bearer {raw}")
+            }
+        }
+        OutboundAuthType::ApiKey | OutboundAuthType::Header => {
+            outbound_auth.value.as_deref().unwrap_or("").to_string()
+        }
+        OutboundAuthType::Basic => {
+            if outbound_auth.username.is_some() || outbound_auth.password.is_some() {
+                let creds = format!(
+                    "{}:{}",
+                    outbound_auth.username.as_deref().unwrap_or(""),
+                    outbound_auth.password.as_deref().unwrap_or("")
+                );
+                let encoded = base64::engine::general_purpose::STANDARD.encode(creds.as_bytes());
+                format!("Basic {encoded}")
+            } else {
+                let raw = outbound_auth.value.as_deref().unwrap_or("");
+                if raw.len() >= 6 && raw[..6].eq_ignore_ascii_case("basic ") {
+                    raw.to_string()
+                } else {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+                    format!("Basic {encoded}")
+                }
+            }
+        }
+    };
+
+    upstream_request.insert_header(header_name.to_string(), header_value)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -420,6 +622,9 @@ mod tests {
             connect_timeout_ms: 500,
             read_timeout_ms: 1500,
             strip_prefix: None,
+            path_rewrite: None,
+            conditions: None,
+            outbound_auth: None,
             upstreams: upstreams.clone(),
         };
         for seq in 0..8 {
@@ -433,6 +638,9 @@ mod tests {
             connect_timeout_ms: 500,
             read_timeout_ms: 1500,
             strip_prefix: None,
+            path_rewrite: None,
+            conditions: None,
+            outbound_auth: None,
             upstreams,
         };
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -456,6 +664,9 @@ mod tests {
                 connect_timeout_ms: 750,
                 read_timeout_ms: 3250,
                 strip_prefix: Some("/v1".to_string()),
+                path_rewrite: None,
+                conditions: None,
+                outbound_auth: None,
                 upstreams: vec![UpstreamTarget {
                     url: "http://127.0.0.1:9000/base".to_string(),
                     weight: 1,
@@ -507,6 +718,9 @@ mod tests {
                 connect_timeout_ms: 1000,
                 read_timeout_ms: 2000,
                 strip_prefix: Some("/v1".to_string()),
+                path_rewrite: None,
+                conditions: None,
+                outbound_auth: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{upstream_addr}"),
                     weight: 1,
@@ -559,6 +773,9 @@ mod tests {
                     connect_timeout_ms: 1000,
                     read_timeout_ms: 2000,
                     strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
                     upstreams: vec![
                         UpstreamTarget {
                             url: format!("http://{u1_addr}"),
@@ -581,6 +798,9 @@ mod tests {
                     connect_timeout_ms: 1000,
                     read_timeout_ms: 120,
                     strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
                     upstreams: vec![UpstreamTarget {
                         url: format!("http://{slow_addr}"),
                         weight: 1,
@@ -606,6 +826,384 @@ mod tests {
             .to_ascii_lowercase()
             .contains("content-type: application/problem+json"));
         assert!(body_timeout.contains(r#""status":504"#));
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    async fn spawn_echo_headers_upstream(tag: &'static str) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind echo upstream");
+        let addr = listener.local_addr().expect("echo addr");
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let body = serde_json::to_string(&serde_json::json!({
+                        "upstream": tag,
+                        "raw_request": raw
+                    }))
+                    .expect("json");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        addr
+    }
+
+    #[test]
+    fn conditional_and_canary_routing_selects_expected_upstreams() {
+        use crate::config::AuthMethod;
+        use crate::pipeline::auth::AuthIdentity;
+        use http::header::{HeaderName, HeaderValue};
+        use http::HeaderMap;
+        use serde_json::json;
+
+        let policy = RoutingPolicy {
+            strategy: RoutingStrategy::Conditional,
+            algorithm: Some(LoadBalancerAlgorithm::RoundRobin),
+            connect_timeout_ms: 1000,
+            read_timeout_ms: 2000,
+            strip_prefix: None,
+            path_rewrite: None,
+            conditions: Some(vec![
+                RoutingCondition {
+                    r#match: Some(RoutingConditionMatch {
+                        source: ConditionSource::Header,
+                        key: "X-Tenant-Tier".to_string(),
+                        operator: Some(ConditionOperator::Equals),
+                        value: Some("vip".to_string()),
+                    }),
+                    canary_percent: None,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://vip:8080".to_string(),
+                        weight: 1,
+                    }],
+                },
+                RoutingCondition {
+                    r#match: Some(RoutingConditionMatch {
+                        source: ConditionSource::JwtClaim,
+                        key: "${auth.jwt.claims.org.tier}".to_string(),
+                        operator: Some(ConditionOperator::Equals),
+                        value: Some("enterprise".to_string()),
+                    }),
+                    canary_percent: None,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://enterprise:8080".to_string(),
+                        weight: 1,
+                    }],
+                },
+                RoutingCondition {
+                    r#match: Some(RoutingConditionMatch {
+                        source: ConditionSource::Query,
+                        key: "beta".to_string(),
+                        operator: Some(ConditionOperator::Prefix),
+                        value: Some("v2".to_string()),
+                    }),
+                    canary_percent: None,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://beta:8080".to_string(),
+                        weight: 1,
+                    }],
+                },
+                RoutingCondition {
+                    r#match: None,
+                    canary_percent: Some(10),
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://canary:8080".to_string(),
+                        weight: 1,
+                    }],
+                },
+            ]),
+            outbound_auth: None,
+            upstreams: vec![UpstreamTarget {
+                url: "http://default:8080".to_string(),
+                weight: 1,
+            }],
+        };
+
+        let path_params = HashMap::new();
+
+        // 1. Header match -> vip
+        let mut vip_headers = HeaderMap::new();
+        vip_headers.insert(
+            HeaderName::from_static("x-tenant-tier"),
+            HeaderValue::from_static("vip"),
+        );
+        let vip_ctx = VariableContext::new("r1", None, &vip_headers, None, &path_params, None);
+        assert_eq!(
+            select_upstream_for_request("rt", &policy, 50, Some(&vip_ctx))
+                .expect("vip")
+                .url,
+            "http://vip:8080"
+        );
+
+        // 2. JWT claim match -> enterprise
+        let empty_headers = HeaderMap::new();
+        let mut claims = HashMap::new();
+        claims.insert("org".to_string(), json!({ "tier": "enterprise" }));
+        let auth = AuthIdentity {
+            application_id: "app_1".to_string(),
+            consumer_name: "Enterprise App".to_string(),
+            method: AuthMethod::Jwt,
+            jwt_claims: claims,
+        };
+        let jwt_ctx =
+            VariableContext::new("r2", None, &empty_headers, None, &path_params, Some(&auth));
+        assert_eq!(
+            select_upstream_for_request("rt", &policy, 50, Some(&jwt_ctx))
+                .expect("enterprise")
+                .url,
+            "http://enterprise:8080"
+        );
+
+        // 3. Query param match -> beta
+        let query_ctx = VariableContext::new(
+            "r3",
+            None,
+            &empty_headers,
+            Some("beta=v2-preview"),
+            &path_params,
+            None,
+        );
+        assert_eq!(
+            select_upstream_for_request("rt", &policy, 50, Some(&query_ctx))
+                .expect("beta")
+                .url,
+            "http://beta:8080"
+        );
+
+        // 4. Canary 10% split across 100 requests -> exactly 10 canary, 90 default
+        let plain_ctx = VariableContext::new("r4", None, &empty_headers, None, &path_params, None);
+        let mut canary_hits = 0usize;
+        let mut default_hits = 0usize;
+        for seq in 0..100 {
+            let target = select_upstream_for_request("rt", &policy, seq, Some(&plain_ctx))
+                .expect("canary/default");
+            if target.url == "http://canary:8080" {
+                canary_hits += 1;
+            } else if target.url == "http://default:8080" {
+                default_hits += 1;
+            }
+        }
+        assert_eq!(canary_hits, 10);
+        assert_eq!(default_hits, 90);
+    }
+
+    #[test]
+    fn regex_path_rewrite_and_outbound_auth_redaction() {
+        let rewrite = PathRewriteConfig {
+            pattern: r"^/v1/orders/([0-9]+)$".to_string(),
+            replacement: "/internal/v2/orders/$1".to_string(),
+        };
+        assert_eq!(
+            rewrite_upstream_path_full(
+                "/v1/orders/987",
+                Some("expand=lines"),
+                None,
+                Some(&rewrite),
+                "/svc"
+            )
+            .expect("rewrite"),
+            "/svc/internal/v2/orders/987?expand=lines"
+        );
+
+        let bad_rewrite = PathRewriteConfig {
+            pattern: "[unclosed".to_string(),
+            replacement: "/x".to_string(),
+        };
+        assert!(matches!(
+            rewrite_upstream_path_full("/a", None, None, Some(&bad_rewrite), ""),
+            Err(RoutingError::InvalidPathRewriteRegex { .. })
+        ));
+
+        // Outbound auth Bearer, Basic, and custom Debug redaction
+        let bearer = OutboundAuthConfig {
+            auth_type: Some(OutboundAuthType::Bearer),
+            header_name: None,
+            value: Some("tok-secret-999".to_string()),
+            username: None,
+            password: None,
+        };
+        assert!(!format!("{bearer:?}").contains("tok-secret-999"));
+        assert!(format!("{bearer:?}").contains("[REDACTED]"));
+
+        let mut req = RequestHeader::build("GET", b"/v1/test", None).expect("req");
+        apply_outbound_auth(&mut req, &bearer).expect("bearer auth");
+        assert_eq!(
+            req.headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer tok-secret-999")
+        );
+
+        let basic = OutboundAuthConfig {
+            auth_type: Some(OutboundAuthType::Basic),
+            header_name: None,
+            value: None,
+            username: Some("gw".to_string()),
+            password: Some("s3cr3t".to_string()),
+        };
+        assert!(!format!("{basic:?}").contains("s3cr3t"));
+        let mut req_basic = RequestHeader::build("GET", b"/v1/test", None).expect("req");
+        apply_outbound_auth(&mut req_basic, &basic).expect("basic auth");
+        assert_eq!(
+            req_basic
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Basic Z3c6czNjcjN0")
+        );
+    }
+
+    #[tokio::test]
+    async fn proxies_conditional_routing_regex_rewrite_and_outbound_auth_without_log_leakage() {
+        use crate::telemetry::{build_access_log, emit_access_log};
+
+        let primary_addr = spawn_echo_headers_upstream("primary").await;
+        let vip_addr = spawn_echo_headers_upstream("vip").await;
+        let canary_addr = spawn_echo_headers_upstream("canary").await;
+
+        let outbound_secret = "sk_upstream_alias_secret_987654";
+        let outbound_auth = OutboundAuthConfig {
+            auth_type: Some(OutboundAuthType::ApiKey),
+            header_name: Some("X-Upstream-Secret".to_string()),
+            value: Some(outbound_secret.to_string()),
+            username: None,
+            password: None,
+        };
+
+        let snapshot = make_snapshot(vec![make_route(
+            "rt_cond",
+            HttpMethod::Get,
+            "/v1/items/{id}",
+            RoutingPolicy {
+                strategy: RoutingStrategy::Conditional,
+                algorithm: None,
+                connect_timeout_ms: 1000,
+                read_timeout_ms: 2000,
+                strip_prefix: None,
+                path_rewrite: Some(PathRewriteConfig {
+                    pattern: r"^/v1/items/([0-9]+)$".to_string(),
+                    replacement: "/api/v2/catalog/$1".to_string(),
+                }),
+                conditions: Some(vec![
+                    RoutingCondition {
+                        r#match: Some(RoutingConditionMatch {
+                            source: ConditionSource::Header,
+                            key: "X-Tier".to_string(),
+                            operator: Some(ConditionOperator::Equals),
+                            value: Some("vip".to_string()),
+                        }),
+                        canary_percent: None,
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{vip_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                    RoutingCondition {
+                        r#match: Some(RoutingConditionMatch {
+                            source: ConditionSource::Query,
+                            key: "canary".to_string(),
+                            operator: Some(ConditionOperator::Equals),
+                            value: Some("1".to_string()),
+                        }),
+                        canary_percent: None,
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{canary_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                ]),
+                outbound_auth: Some(outbound_auth.clone()),
+                upstreams: vec![UpstreamTarget {
+                    url: format!("http://{primary_addr}"),
+                    weight: 1,
+                }],
+            },
+        )]);
+
+        let (proxy_addr, shutdown_tx) = spawn_gateway_proxy(snapshot).await;
+
+        // 1. Default request -> primary, regex path rewrite, outbound secret header injected
+        let (status_p, _, body_p) =
+            send_http_request(proxy_addr, "GET", "/v1/items/42?foo=bar").await;
+        assert_eq!(status_p, 200);
+        assert!(body_p.contains(r#""upstream":"primary""#), "body: {body_p}");
+        assert!(
+            body_p.contains("GET /api/v2/catalog/42?foo=bar HTTP/1.1"),
+            "expected regex rewritten path in {body_p}"
+        );
+        assert!(
+            body_p
+                .to_ascii_lowercase()
+                .contains("x-upstream-secret: sk_upstream_alias_secret_987654"),
+            "expected injected outbound auth header in {body_p}"
+        );
+
+        // 2. Header X-Tier: vip -> vip upstream
+        let mut vip_stream = tokio::net::TcpStream::connect(proxy_addr)
+            .await
+            .expect("connect");
+        vip_stream
+            .write_all(
+                b"GET /v1/items/77 HTTP/1.1\r\nHost: localhost\r\nX-Tier: vip\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write");
+        let mut vip_resp = Vec::new();
+        vip_stream.read_to_end(&mut vip_resp).await.expect("read");
+        let vip_text = String::from_utf8_lossy(&vip_resp);
+        assert!(vip_text.contains(r#""upstream":"vip""#), "vip: {vip_text}");
+
+        // 3. Query ?canary=1 -> canary upstream
+        let (status_c, _, body_c) =
+            send_http_request(proxy_addr, "GET", "/v1/items/88?canary=1").await;
+        assert_eq!(status_c, 200);
+        assert!(
+            body_c.contains(r#""upstream":"canary""#),
+            "canary: {body_c}"
+        );
+
+        // 4. Verify access log masks outbound_auth header name and never leaks secret
+        let mut logged_headers = http::HeaderMap::new();
+        logged_headers.insert(
+            http::header::HeaderName::from_static("x-upstream-secret"),
+            http::HeaderValue::from_static(outbound_secret),
+        );
+        let mask_fields = vec![outbound_auth.effective_header_name().to_string()];
+        let record = build_access_log(
+            "req-outbound-test",
+            Some("rt_cond"),
+            Some("api_test_v1"),
+            Some("anonymous"),
+            "GET",
+            "/v1/items/42",
+            200,
+            5,
+            &logged_headers,
+            b"",
+            &mask_fields,
+        );
+        let json_log = emit_access_log(&record);
+        assert!(!json_log.contains(outbound_secret));
+        assert!(json_log.contains("***MASKED***"));
 
         let _ = shutdown_tx.send(true);
     }

@@ -370,19 +370,134 @@ export function compileSnapshotFromInputs(params: {
     };
     if (routingPolicies.length === 1) {
       const rc = routingPolicies[0].configJson;
+      const parseUpstreamsList = (raw: unknown): Array<{ url: string; weight: number }> =>
+        Array.isArray(raw)
+          ? raw
+              .filter(
+                (u): u is { url: string; weight?: number } =>
+                  typeof u === "object" &&
+                  u !== null &&
+                  typeof (u as { url?: unknown }).url === "string"
+              )
+              .map((u) => ({
+                url: u.url,
+                weight: typeof u.weight === "number" && u.weight >= 1 ? u.weight : 1,
+              }))
+          : [];
+
       const upstreams = Array.isArray(rc.upstreams)
-        ? rc.upstreams
-            .filter(
-              (u): u is { url: string; weight?: number } =>
-                typeof u === "object" && u !== null && typeof (u as { url?: unknown }).url === "string"
-            )
-            .map((u) => ({
-              url: u.url,
-              weight: typeof u.weight === "number" && u.weight >= 1 ? u.weight : 1,
-            }))
+        ? parseUpstreamsList(rc.upstreams)
         : typeof rc.upstream_url === "string" && rc.upstream_url.trim().length > 0
           ? [{ url: rc.upstream_url.trim(), weight: 1 }]
           : [];
+
+      let pathRewrite: RouteSpec["effective_policy"]["routing"]["path_rewrite"];
+      if (rc.path_rewrite !== null && typeof rc.path_rewrite === "object") {
+        const pr = rc.path_rewrite as Record<string, unknown>;
+        if (typeof pr.pattern === "string" && pr.pattern.length > 0) {
+          try {
+            new RegExp(pr.pattern);
+          } catch {
+            errors.push(
+              `Route '${route.id}' routing.path_rewrite.pattern is not a valid regex`
+            );
+          }
+          pathRewrite = {
+            pattern: pr.pattern,
+            replacement: typeof pr.replacement === "string" ? pr.replacement : "",
+          };
+        }
+      }
+
+      let conditions: RouteSpec["effective_policy"]["routing"]["conditions"];
+      if (Array.isArray(rc.conditions) && rc.conditions.length > 0) {
+        const parsedConditions: NonNullable<
+          RouteSpec["effective_policy"]["routing"]["conditions"]
+        > = [];
+        for (const rawCond of rc.conditions) {
+          if (rawCond === null || typeof rawCond !== "object") continue;
+          const cond = rawCond as Record<string, unknown>;
+          const condUpstreams = parseUpstreamsList(cond.upstreams);
+          if (condUpstreams.length === 0) {
+            errors.push(
+              `Route '${route.id}' routing.conditions[] entry must specify at least 1 upstream`
+            );
+            continue;
+          }
+          let matchSpec: NonNullable<
+            RouteSpec["effective_policy"]["routing"]["conditions"]
+          >[number]["match"];
+          if (cond.match !== null && typeof cond.match === "object") {
+            const m = cond.match as Record<string, unknown>;
+            if (
+              (m.source === "HEADER" || m.source === "QUERY" || m.source === "JWT_CLAIM") &&
+              typeof m.key === "string" &&
+              m.key.trim().length > 0
+            ) {
+              const operator =
+                m.operator === "EQUALS" ||
+                m.operator === "PREFIX" ||
+                m.operator === "REGEX" ||
+                m.operator === "EXISTS"
+                  ? m.operator
+                  : undefined;
+              if (operator === "REGEX" && typeof m.value === "string") {
+                try {
+                  new RegExp(m.value);
+                } catch {
+                  errors.push(
+                    `Route '${route.id}' routing.conditions[].match.value is not a valid regex`
+                  );
+                }
+              }
+              matchSpec = {
+                source: m.source,
+                key: m.key.trim(),
+                ...(operator ? { operator } : {}),
+                ...(typeof m.value === "string" ? { value: m.value } : {}),
+              };
+            }
+          }
+          const canaryPercent =
+            typeof cond.canary_percent === "number" ? cond.canary_percent : undefined;
+          if (
+            canaryPercent !== undefined &&
+            (!Number.isInteger(canaryPercent) || canaryPercent < 1 || canaryPercent > 100)
+          ) {
+            errors.push(
+              `Route '${route.id}' routing.conditions[].canary_percent must be an integer in 1..100`
+            );
+          }
+          parsedConditions.push({
+            ...(matchSpec ? { match: matchSpec } : {}),
+            ...(canaryPercent !== undefined ? { canary_percent: canaryPercent } : {}),
+            upstreams: condUpstreams,
+          });
+        }
+        if (parsedConditions.length > 0) {
+          conditions = parsedConditions;
+        }
+      }
+
+      let outboundAuth: RouteSpec["effective_policy"]["routing"]["outbound_auth"];
+      if (rc.outbound_auth !== null && typeof rc.outbound_auth === "object") {
+        const oa = rc.outbound_auth as Record<string, unknown>;
+        const authType =
+          oa.auth_type === "BEARER" ||
+          oa.auth_type === "API_KEY" ||
+          oa.auth_type === "BASIC" ||
+          oa.auth_type === "HEADER"
+            ? oa.auth_type
+            : undefined;
+        outboundAuth = {
+          ...(authType ? { auth_type: authType } : {}),
+          ...(typeof oa.header_name === "string" ? { header_name: oa.header_name } : {}),
+          ...(typeof oa.value === "string" ? { value: oa.value } : {}),
+          ...(typeof oa.username === "string" ? { username: oa.username } : {}),
+          ...(typeof oa.password === "string" ? { password: oa.password } : {}),
+        };
+      }
+
       routing = {
         strategy:
           (rc.strategy as RouteSpec["effective_policy"]["routing"]["strategy"]) ??
@@ -398,6 +513,9 @@ export function compileSnapshotFromInputs(params: {
               : 5000,
         strip_prefix:
           typeof rc.strip_prefix === "string" ? rc.strip_prefix : undefined,
+        ...(pathRewrite ? { path_rewrite: pathRewrite } : {}),
+        ...(conditions ? { conditions } : {}),
+        ...(outboundAuth ? { outbound_auth: outboundAuth } : {}),
         upstreams:
           upstreams.length > 0
             ? upstreams

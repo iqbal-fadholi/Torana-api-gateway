@@ -256,6 +256,67 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
       require_https: true,
       on_plain_http: "REDIRECT_308",
     });
+
+    // Verify Stage 5 conditions[], path_rewrite, and outbound_auth with ${alias.*} resolution
+    const withAdvancedRouting = compileSnapshotFromInputs({
+      version: 13,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        {
+          id: "pol_rt_adv",
+          scopeType: "API",
+          scopeId: testApi.id,
+          stage: 5,
+          policyType: "ROUTING",
+          configJson: {
+            strategy: "CONDITIONAL",
+            connect_timeout_ms: 1500,
+            read_timeout_ms: 4000,
+            path_rewrite: {
+              pattern: "^/v1/orders/(.*)$",
+              replacement: "/api/v2/orders/$1",
+            },
+            conditions: [
+              {
+                match: { source: "HEADER", key: "X-Tier", operator: "EQUALS", value: "vip" },
+                upstreams: [{ url: "${alias.VIP_BACKEND_URL}", weight: 1 }],
+              },
+              {
+                canary_percent: 10,
+                upstreams: [{ url: "${alias.CANARY_BACKEND_URL}", weight: 1 }],
+              },
+            ],
+            outbound_auth: {
+              auth_type: "BEARER",
+              value: "${alias.UPSTREAM_TOKEN}",
+            },
+            upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [
+        { env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" },
+        { env: "PROD", name: "VIP_BACKEND_URL", value: "http://orders-vip:8080" },
+        { env: "PROD", name: "CANARY_BACKEND_URL", value: "http://orders-canary:8080" },
+        { env: "PROD", name: "UPSTREAM_TOKEN", value: "prod-secret-token" },
+      ],
+      applications: [],
+    });
+    const advRouting = withAdvancedRouting.routes[0].effective_policy.routing;
+    expect(advRouting.path_rewrite).toEqual({
+      pattern: "^/v1/orders/(.*)$",
+      replacement: "/api/v2/orders/$1",
+    });
+    expect(advRouting.conditions?.[0].upstreams[0].url).toBe("http://orders-vip:8080");
+    expect(advRouting.conditions?.[1].canary_percent).toBe(10);
+    expect(advRouting.outbound_auth).toEqual({
+      auth_type: "BEARER",
+      value: "prod-secret-token",
+    });
   });
 
   it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {

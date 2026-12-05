@@ -190,6 +190,9 @@ mod tests {
                     connect_timeout_ms: 1000,
                     read_timeout_ms: 5000,
                     strip_prefix: None,
+                    path_rewrite: None,
+                    conditions: None,
+                    outbound_auth: None,
                     upstreams: vec![UpstreamTarget {
                         url: "http://127.0.0.1:9000".to_string(),
                         weight: 1,

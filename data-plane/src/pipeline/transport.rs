@@ -229,6 +229,9 @@ mod transport_and_global_rps {
                         connect_timeout_ms: 1000,
                         read_timeout_ms: 2000,
                         strip_prefix: None,
+                        path_rewrite: None,
+                        conditions: None,
+                        outbound_auth: None,
                         upstreams: vec![UpstreamTarget {
                             url: upstream_url.to_string(),
                             weight: 1,

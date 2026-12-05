@@ -84,6 +84,56 @@
                   "connect_timeout_ms": { "type": "integer", "minimum": 100 },
                   "read_timeout_ms": { "type": "integer", "minimum": 100 },
                   "strip_prefix": { "type": "string" },
+                  "path_rewrite": {
+                    "type": "object",
+                    "required": ["pattern", "replacement"],
+                    "properties": {
+                      "pattern": { "type": "string", "minLength": 1 },
+                      "replacement": { "type": "string" }
+                    }
+                  },
+                  "conditions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["upstreams"],
+                      "properties": {
+                        "match": {
+                          "type": "object",
+                          "required": ["source", "key"],
+                          "properties": {
+                            "source": { "type": "string", "enum": ["HEADER", "QUERY", "JWT_CLAIM"] },
+                            "key": { "type": "string", "minLength": 1 },
+                            "operator": { "type": "string", "enum": ["EQUALS", "PREFIX", "REGEX", "EXISTS"] },
+                            "value": { "type": "string" }
+                          }
+                        },
+                        "canary_percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+                        "upstreams": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "required": ["url", "weight"],
+                            "properties": {
+                              "url": { "type": "string" },
+                              "weight": { "type": "integer", "minimum": 1 }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "outbound_auth": {
+                    "type": "object",
+                    "properties": {
+                      "auth_type": { "type": "string", "enum": ["BEARER", "API_KEY", "BASIC", "HEADER"] },
+                      "header_name": { "type": "string" },
+                      "value": { "type": "string" },
+                      "username": { "type": "string" },
+                      "password": { "type": "string" }
+                    }
+                  },
                   "upstreams": {
                     "type": "array",
                     "minItems": 1,

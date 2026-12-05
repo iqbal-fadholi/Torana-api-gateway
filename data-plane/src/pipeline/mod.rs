@@ -18,7 +18,9 @@ use crate::pipeline::request_transform::{
     apply_request_processing, build_mock_response, send_mock_response,
 };
 use crate::pipeline::response_transform::apply_response_processing;
-use crate::pipeline::routing::{build_http_peer, rewrite_upstream_path, UpstreamEndpoint};
+use crate::pipeline::routing::{
+    apply_outbound_auth, build_http_peer_for_request, rewrite_upstream_path_full, UpstreamEndpoint,
+};
 use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
 };
@@ -417,7 +419,7 @@ impl ProxyHttp for GatewayProxy {
 
     async fn upstream_peer(
         &self,
-        _session: &mut Session,
+        session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
         let route = ctx.matched_route.as_ref().ok_or_else(|| {
@@ -428,7 +430,18 @@ impl ProxyHttp for GatewayProxy {
         })?;
 
         let sequence = ctx.runtime.next_lb_sequence(&route.route_id);
-        let (peer, target, endpoint) = build_http_peer(route, sequence)?;
+        let (peer, target, endpoint) = {
+            let req_header = session.req_header();
+            let var_ctx = VariableContext::new(
+                &ctx.request_id,
+                ctx.client_ip,
+                &req_header.headers,
+                req_header.uri.query(),
+                &ctx.path_params,
+                ctx.auth_identity.as_ref(),
+            );
+            build_http_peer_for_request(route, sequence, Some(&var_ctx))?
+        };
         ctx.selected_upstream = Some(target);
         ctx.selected_endpoint = Some(endpoint);
         Ok(peer)
@@ -456,17 +469,24 @@ impl ProxyHttp for GatewayProxy {
             }
 
             let strip_prefix = route.effective_policy.routing.strip_prefix.as_deref();
+            let path_rewrite = route.effective_policy.routing.path_rewrite.as_ref();
             let base_path = ctx
                 .selected_endpoint
                 .as_ref()
                 .map(|ep| ep.base_path.as_str())
                 .unwrap_or("");
 
-            if strip_prefix.is_some() || !base_path.is_empty() {
+            if strip_prefix.is_some() || path_rewrite.is_some() || !base_path.is_empty() {
                 let orig_path = upstream_request.uri.path();
                 let orig_query = upstream_request.uri.query();
-                let rewritten =
-                    rewrite_upstream_path(orig_path, orig_query, strip_prefix, base_path);
+                let rewritten = rewrite_upstream_path_full(
+                    orig_path,
+                    orig_query,
+                    strip_prefix,
+                    path_rewrite,
+                    base_path,
+                )
+                .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?;
                 let parsed: Uri = rewritten.parse().map_err(|err| {
                     Error::explain(
                         ErrorType::InternalError,
@@ -474,6 +494,11 @@ impl ProxyHttp for GatewayProxy {
                     )
                 })?;
                 upstream_request.set_uri(parsed);
+            }
+
+            // Stage 5: Outbound Upstream Auth credential injection
+            if let Some(outbound_auth) = &route.effective_policy.routing.outbound_auth {
+                apply_outbound_auth(upstream_request, outbound_auth)?;
             }
         }
 
@@ -596,9 +621,18 @@ impl ProxyHttp for GatewayProxy {
 
         let should_log = log_cfg.is_none_or(|cfg| cfg.enabled);
         if should_log {
-            let mask_fields = log_cfg
-                .and_then(|cfg| cfg.mask_fields.as_deref())
-                .unwrap_or(&[]);
+            let mut mask_fields: Vec<String> = log_cfg
+                .and_then(|cfg| cfg.mask_fields.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            if let Some(outbound_header) = ctx
+                .matched_route
+                .as_ref()
+                .and_then(|r| r.effective_policy.routing.outbound_auth.as_ref())
+                .map(|oa| oa.effective_header_name().to_string())
+            {
+                mask_fields.push(outbound_header);
+            }
             let latency_ms =
                 u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let req = session.req_header();
@@ -615,7 +649,7 @@ impl ProxyHttp for GatewayProxy {
                 latency_ms,
                 &req.headers,
                 &ctx.req_body_sample,
-                mask_fields,
+                &mask_fields,
             );
             let _ = emit_access_log(&record);
             if ctx.final_status > 0 {

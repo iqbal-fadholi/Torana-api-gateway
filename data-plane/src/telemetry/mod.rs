@@ -34,6 +34,7 @@ pub fn sanitize_logged_headers(
     for (name, value) in headers {
         let key = name.as_str();
         let is_sensitive = key.eq_ignore_ascii_case("authorization")
+            || key.eq_ignore_ascii_case("proxy-authorization")
             || key.eq_ignore_ascii_case("x-api-key")
             || key.eq_ignore_ascii_case("cookie")
             || key.eq_ignore_ascii_case("set-cookie")
@@ -325,6 +326,9 @@ mod tests {
                         connect_timeout_ms: 1000,
                         read_timeout_ms: 2000,
                         strip_prefix: None,
+                        path_rewrite: None,
+                        conditions: None,
+                        outbound_auth: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,
