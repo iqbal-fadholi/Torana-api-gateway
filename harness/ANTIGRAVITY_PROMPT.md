@@ -1,38 +1,25 @@
 # Prompt Starter untuk Antigravity IDE + Harness Agent
 
-Gunakan prompt di bawah ini di Antigravity IDE agar agen bekerja terstruktur, disiplin terhadap *verification gates*, dan tidak keluar dari arsitektur yang sudah disepakati.
+Gunakan prompt di bawah ini di Antigravity IDE agar agen bekerja terstruktur, disiplin terhadap *verification gates*, dan mematuhi seluruh *Hard Invariants* di `AGENTS.md`.
 
-## 1. Prompt Sesi Pertama (Initializer Agent — Milestone 1)
-
-```text
-Baca AGENTS.md, docs/api-gateway-knowledge-base.md, dan harness/feature-list.json secara penuh sebelum melakukan perubahan apa pun.
-
-Tugas sesi ini:
-1. Konfirmasi semua Hard Invariants dari AGENTS.md.
-2. Kerjakan Milestone 1 secara berurutan (M1-01, M1-02, M1-03) sesuai acceptance_criteria di harness/feature-list.json.
-3. Update status setiap fitur yang selesai menjadi "in_progress" lalu "verified" di harness/feature-list.json setelah lulus `./harness/verify.sh M1`.
-4. Commit setiap fitur secara bersih dengan format `feat(M1-XX): ...`.
-5. Setelah M1 lulus penuh, berhenti dan tampilkan ringkasan singkat + status `harness/feature-list.json`.
-```
-
-## 2. Prompt Sesi Berikutnya (Autonomous Coding Loop — M2 s.d. M6)
+## 1. Prompt Eksekusi Phase 2 (Autonomous Coding Loop — M7 s.d. M10)
 
 ```text
-Ikuti protokol di AGENTS.md:
-1. Baca harness/feature-list.json, `git status`, dan `git log -n 5 --oneline`.
-2. Ambil SATU fitur berikutnya yang berstatus "pending" dengan semua dependencies sudah "verified".
-3. Baca bagian relevan di docs/api-gateway-knowledge-base.md untuk fitur tersebut.
-4. Implementasikan fitur + unit/integration test yang menguji semua acceptance_criteria. Jika fitur mengubah instalasi, env vars, endpoint `/api/v1/*`, atau perilaku pipeline/arsitektur, perbarui file Markdown terkait di `README.md` dan `docs/*.md`.
-5. Jalankan verification_command fitur dan `./harness/verify.sh <MILESTONE>`.
-6. Jika exit code 0: update harness/feature-list.json menjadi "verified" dan lakukan git commit. Jika gagal 2x dengan error yang sama, berhenti dan catat akar masalahnya.
+Ikuti protokol di AGENTS.md secara ketat:
+1. Baca `AGENTS.md`, `docs/phase-2-enhancement-plan.md`, `harness/feature-list.json`, `git status`, dan `git log -n 5 --oneline`.
+2. Ambil SATU fitur berikutnya yang berstatus "pending" (dimulai dari M7-01) dengan semua `dependencies` sudah "verified".
+3. Ubah status fitur tersebut menjadi "in_progress" di `harness/feature-list.json`.
+4. Implementasikan fitur tersebut secara modular (pastikan semua penambahan field di `shared/schemas/config-snapshot.schema.json` bersifat opsional / backward-compatible dengan `#[serde(default)]` di Rust dan optional `?` di TypeScript).
+5. Tulis unit/integration test yang mencakup seluruh `acceptance_criteria`, lalu jalankan `verification_command` fitur dan `./harness/verify.sh <MILESTONE>`.
+6. Perbarui dokumentasi GitHub-ready terkait (`README.md`, `docs/data-plane.md`, `docs/control-plane.md`, `docs/api-reference.md`) jika ada perubahan schema, env, atau endpoint.
+7. Jika seluruh gate exit code 0: ubah status fitur di `harness/feature-list.json` menjadi "verified" dan lakukan git commit `feat(<ID>): <ringkasan>`. Jika gagal 2x dengan error yang sama, berhenti dan catat akar masalahnya.
 ```
 
-## 3. Prompt Audit & Review Sebelum Merge
+## 2. Prompt Audit & Review Sebelum Merge
 
 ```text
 Jalankan audit menyeluruh terhadap perubahan terakhir:
 1. Jalankan `./harness/verify.sh all`.
-2. Periksa kepatuhan terhadap 6 Hard Invariants di AGENTS.md (terutama zero DB di data-plane, lock-free ArcSwap, RFC 7807 error format, dan constant-time API key check).
-3. Pastikan `README.md` dan `docs/*.md` tetap mutakhir serta seluruh relative links valid apabila ada perubahan fitur yang memengaruhi dokumentasi instalasi, arsitektur, atau referensi API.
-4. Laporkan temuan apa pun beserta file dan nomor barisnya sebelum saya merge.
+2. Periksa kepatuhan terhadap 6 Hard Invariants di `AGENTS.md` (zero DB di data-plane, lock-free ArcSwap, zero `.unwrap()` pada hot path, RFC 7807 error format, constant-time API key check, dan backward compatibility schema).
+3. Laporkan temuan apa pun beserta file dan nomor barisnya sebelum saya merge.
 ```

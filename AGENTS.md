@@ -7,8 +7,9 @@ Dokumen ini adalah kontrak kerja wajib untuk setiap sesi **Antigravity IDE / Har
 Sebelum menulis atau mengubah satu baris kode pun, agen **wajib** membaca:
 1. `docs/api-gateway-knowledge-base.md` — Spesifikasi fitur lengkap, 8-Stage Policy Pipeline, skema PostgreSQL, dan kontrak JSON `ConfigSnapshot`.
 2. `README.md` & `docs/README.md` (`docs/installation.md`, `docs/architecture.md`, `docs/api-reference.md`) — Dokumentasi teknis GitHub-ready & panduan instalasi.
-3. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M6`), status terkini, dependensi, dan kriteria penerimaan.
-4. `git status` dan `git log -n 5 --oneline` — Konteks perubahan terakhir.
+3. `docs/phase-2-enhancement-plan.md` — Rencana penyempurnaan Phase 2 (`M7`–`M10`) untuk fleksibilitas konfigurasi & UX.
+4. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M10`), status terkini, dependensi, dan kriteria penerimaan.
+5. `git status` dan `git log -n 5 --oneline` — Konteks perubahan terakhir.
 
 ## 2. Aturan Arsitektur Tidak Bisa Ditawar (Hard Invariants)
 
@@ -66,6 +67,6 @@ Setiap sesi agen harus mengikuti siklus ketat ini:
 - **Container Runtime (`infra/`):**
   - Gunakan `docker compose` atau `podman compose` sesuai runtime yang tersedia di environment (pada shell non-interaktif tanpa alias `docker=podman`, gunakan `podman compose -f infra/docker-compose.yml ...` jika Podman yang terpasang).
 - **Shared Contract (`shared/schemas/`):**
-  - Setiap perubahan pada `config-snapshot.schema.json` wajib disinkronkan secara bersamaan pada struct Rust (`data-plane/src/config/mod.rs`) dan tipe TypeScript (`control-plane/src/compiler/types.ts`).
+  - Setiap perubahan pada `config-snapshot.schema.json` wajib disinkronkan secara bersamaan pada struct Rust (`data-plane/src/config/mod.rs`) dan tipe TypeScript (`control-plane/src/compiler/types.ts`), serta menjaga backward compatibility (`#[serde(default)]` pada field baru Phase 2).
 - **Dokumentasi (`README.md` & `docs/*.md`):**
   - Setiap perubahan fitur yang berdampak pada instalasi, konfigurasi env, endpoint API, RBAC/monetisasi, atau arsitektur wajib memperbarui file Markdown terkait (`README.md`, `docs/installation.md`, `docs/architecture.md`, `docs/api-reference.md`) dengan gaya GitHub Flavored Markdown (Mermaid, Alerts, tanpa URL gambar eksternal) dan tautan relatif valid (`harness/verify.sh`).

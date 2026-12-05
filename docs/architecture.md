@@ -1,71 +1,75 @@
-# Architecture & 8-Stage Policy Pipeline
+# System Architecture & 8-Stage Policy Pipeline
 
-Custom API Gateway strictly isolates runtime request handling (**Rust Data Plane**) from configuration authoring, policy compilation, and analytics aggregation (**Next.js Control Plane**).
+Custom API Gateway strictly isolates runtime request handling (**[Rust Data Plane](./data-plane.md)**) from configuration authoring, policy compilation, monetization, RBAC governance, and analytics aggregation (**[Next.js Control Plane](./control-plane.md)**).
 
 ## System Architecture
 
 ```mermaid
 flowchart TB
-  subgraph Edge["Runtime Hot Path (Stateless)"]
-    C["Client"] --> P["Rust Data Plane (:8080)<br/>Cloudflare Pingora ProxyHttp<br/>matchit Router + ArcSwap Runtime State"]
+  subgraph Edge["Runtime Hot Path (Stateless Rust / Pingora)"]
+    C["Client (HTTP/JSON)"] --> P["Rust Data Plane (:8080)<br/>Cloudflare Pingora ProxyHttp<br/>matchit Radix Router + ArcSwap&lt;GatewayRuntimeState&gt;"]
     P --> U["Upstream Services (:9000+)"]
   end
 
   subgraph Shared["Shared Distributed State"]
-    R["Redis 7 (:6379)<br/>Pub/Sub (gateway:config:updated)<br/>Lua Token Bucket &middot; Quotas &middot; Cache &middot; Analytics List"]
+    R["Redis 7 (:6379)<br/>Pub/Sub (gateway:config:updated)<br/>Lua Token Bucket &middot; Monthly Quotas &middot; GET Cache &middot; Analytics List"]
   end
 
-  subgraph Orchestration["Management & Compiler Plane"]
-    CP["Next.js 15 Control Plane (:3000)<br/>Admin UI &middot; OpenAPI Importer &middot; Policy Compiler &middot; RBAC"]
-    DB["PostgreSQL 16 (:5432)<br/>APIs &middot; Policies &middot; Plans &middot; Snapshots &middot; Audit Logs"]
+  subgraph Orchestration["Management & Compiler Plane (Next.js 15)"]
+    CP["Next.js Control Plane (:3000)<br/>Admin Console UI &middot; OpenAPI 3.0 Importer &middot; Policy Compiler &middot; RBAC"]
+    DB["PostgreSQL 16 (:5432)<br/>13 Tables: APIs &middot; Routes &middot; Policies &middot; Plans &middot; Snapshots &middot; Audit Logs"]
     CP <--> DB
   end
 
   P <--> R
-  CP -->|"Publish Snapshot Event"| R
+  CP -->|"Publish Snapshot Event {version}"| R
   P -.->|"GET /internal/config/snapshot"| CP
 ```
 
 ## Architectural Hard Invariants
 
-1. **Zero DB on Hot Path**: `data-plane/Cargo.toml` must never include PostgreSQL crates (`sqlx`, `tokio-postgres`, `diesel`, `sea-orm`). Every request is routed and authorized strictly from memory.
-2. **Lock-Free Hot Reload**: Snapshot state uses `arc_swap::ArcSwap<GatewayRuntimeState>` rather than blocking `Mutex`/`RwLock` guards on the request path. Corrupt JSON or SHA-256 checksum mismatches are rejected while retaining the previous active state.
-3. **No `.unwrap()` / `.expect()` in Pipeline**: Runtime errors inside `data-plane/src/pipeline/` return `Result` and map through Stage 8 (`error_handler.rs`).
+1. **Zero DB on Hot Path**: [`data-plane/Cargo.toml`](../data-plane/Cargo.toml) never includes PostgreSQL crates (`sqlx`, `tokio-postgres`, `diesel`, `sea-orm`). Every request is routed, authenticated, and shaped strictly from in-memory `ArcSwap<GatewayRuntimeState>` snapshots.
+2. **Lock-Free Hot Reload**: Snapshot reads use `arc_swap::ArcSwap::load_full` per request rather than blocking `Mutex`/`RwLock` guards. Invalid JSON or SHA-256 checksum mismatches are rejected while retaining the previous active state.
+3. **No `.unwrap()` / `.expect()` in Pipeline**: Runtime errors inside `data-plane/src/pipeline/` return `Result` and map through Stage 8 ([`error_handler.rs`](../data-plane/src/pipeline/error_handler.rs)).
 4. **Deterministic Policy Precedence**: Scope conflicts compile with strict ordering `GLOBAL > METHOD > RESOURCE > API`, rejecting multiple Stage 5 `ROUTING` policies or `TRAFFIC_OPTIMIZATION` / `MONITOR_SLA` without an active Stage 3 `IDENTIFY_AND_AUTHORIZE` policy.
-5. **RFC 7807 & Zero Leakage**: Errors `401`, `403`, `404`, `413`, `429`, `502`, and `504` always emit `Content-Type: application/problem+json` with `X-Request-ID`, stripping `Server` and `X-Powered-By` headers and hiding upstream internals.
-6. **Security Hygiene**: API Key hash verification uses constant-time comparison (`subtle::ConstantTimeEq`). Control Plane `/api/v1/*` handlers validate payloads with Zod and enforce RBAC privileges.
+5. **RFC 7807 & Zero Leakage**: Errors `401`, `403`, `404`, `413`, `429`, `502`, and `504` always emit `Content-Type: application/problem+json` with `X-Request-ID`, stripping `Server`, `X-Powered-By`, `X-AspNet-Version`, and `X-AspNetMvc-Version` headers and hiding upstream internals.
+6. **Security Hygiene**: API Key hash verification uses constant-time comparison (`subtle::ConstantTimeEq`). Control Plane `/api/v1/*` handlers validate payloads with Zod and enforce RBAC functional privileges.
 
 ## Monorepo Layout
 
 ```text
 custom-api-gateway-m1-starter/
-├── AGENTS.md                        # Mandatory agent rules & harness loop
-├── README.md                        # Project overview & quick start
+├── AGENTS.md                            # Mandatory agent rules & harness loop
+├── README.md                            # Project overview & quick start
 ├── docs/
-│   ├── README.md                    # Documentation hub
-│   ├── installation.md              # Local setup, env vars, smoke test
-│   ├── architecture.md              # This file
-│   ├── api-reference.md             # REST endpoints, RBAC & error contracts
-│   └── api-gateway-knowledge-base.md# Original full design spec (Indonesian)
+│   ├── README.md                        # Documentation hub & M1-M6 wrap-up
+│   ├── installation.md                  # Local setup, env vars, smoke test
+│   ├── architecture.md                  # This file
+│   ├── data-plane.md                    # Rust Pingora Data Plane deep dive
+│   ├── control-plane.md                 # Next.js Control Plane & UI deep dive
+│   ├── api-reference.md                 # REST endpoints, Zod schemas, RBAC & RFC 7807
+│   └── api-gateway-knowledge-base.md    # Original full design spec (Indonesian)
 ├── shared/schemas/
-│   ├── config-snapshot.schema.json  # JSON Schema Draft 2020-12 contract
+│   ├── config-snapshot.schema.json      # JSON Schema Draft 2020-12 contract
 │   └── sample-snapshot.json
-├── data-plane/                      # Rust Pingora crate (gateway-data-plane)
+├── data-plane/                          # Rust Pingora crate (gateway-data-plane)
 │   └── src/
-│       ├── main.rs                  # Pingora server + ConfigSyncService
-│       ├── config/                  # mod.rs, state.rs (ArcSwap/matchit), sync.rs
-│       ├── pipeline/                # 8-stage pipeline modules + ProxyHttp
-│       ├── variables/mod.rs         # ${request.*}, ${auth.*}, ${system.*}
-│       └── telemetry/mod.rs         # Structured JSON access logs & masking
-├── control-plane/                   # Next.js 15 App Router + TypeScript + Drizzle
-│   ├── drizzle/                     # SQL migrations (0000..0002)
+│       ├── main.rs                      # Pingora server + ConfigSyncService
+│       ├── config/                      # mod.rs, state.rs (ArcSwap/matchit), sync.rs
+│       ├── pipeline/                    # ProxyHttp + Stage 1..8 modules
+│       ├── variables/mod.rs             # ${request.*}, ${auth.*}, ${system.*}
+│       └── telemetry/mod.rs             # Structured JSON access logs & masking
+├── control-plane/                       # Next.js 15 App Router + TypeScript + Drizzle
+│   ├── drizzle/                         # SQL migrations (0000..0002)
 │   └── src/
-│       ├── app/                     # Admin UI + /api/v1/* + /internal/*
-│       ├── compiler/                # 4-level policy compiler & checksum
-│       ├── db/                      # Schema definitions & bootstrap
-│       └── lib/                     # OpenAPI parser, Redis, RBAC, Analytics
+│       ├── app/                         # /api/health, /api/v1/*, /internal/config/snapshot
+│       ├── compiler/                    # 4-level policy compiler & SHA-256 checksum
+│       ├── components/                  # GatewayConsole & 7 modular Admin UI views
+│       ├── db/                          # Drizzle schema & ensureDatabaseSchema()
+│       ├── lib/                         # OpenAPI parser, crypto, Redis, RBAC, Analytics, Zod
+│       └── __tests__/                   # Vitest unit, compiler, RBAC, monetization & E2E tests
 ├── infra/
-│   ├── docker-compose.yml           # postgres:16, redis:7, mock-upstream
+│   ├── docker-compose.yml               # postgres:16, redis:7, mock-upstream
 │   └── mock-upstream/server.mjs
 └── harness/
     ├── ANTIGRAVITY_PROMPT.md
@@ -73,29 +77,44 @@ custom-api-gateway-m1-starter/
     └── verify.sh
 ```
 
+## Shared `ConfigSnapshot` Contract
+
+The boundary between Control Plane and Data Plane is defined in [`shared/schemas/config-snapshot.schema.json`](../shared/schemas/config-snapshot.schema.json) and kept in lockstep across TypeScript ([`control-plane/src/compiler/types.ts`](../control-plane/src/compiler/types.ts)) and Rust ([`data-plane/src/config/mod.rs`](../data-plane/src/config/mod.rs)):
+
+- `version` (`u64 >= 1`) & `generated_at` (ISO-8601)
+- `checksum` (`sha256:<64 hex>`, computed over canonical key-sorted JSON with `"checksum": ""`)
+- `global_threat_protection`: `trust_x_forwarded_for`, `max_body_bytes`, `max_json_depth`, `global_rps_limit`, `ip_denylist`
+- `routes[]`: `route_id`, `api_id`, `method`, `path_pattern`, `mock`, and compiled `effective_policy`
+- `applications`: map of `app_id -> { api_key_hashes, plan_rate_limit_rpm?, plan_monthly_quota? }`
+
 ## 8-Stage Policy Pipeline
 
 | Stage | Name | Pingora Hook | Implemented Behavior |
 | --- | --- | --- | --- |
-| **1** | **Threat Protection** | `early_request_filter` / `request_filter` | `trust_x_forwarded_for` client IP extraction, exact/CIDR `ip_denylist` (`403`), `max_body_bytes` (`413`), streaming JSON depth scanner (`400`) |
-| **2** | **Transport** | `request_filter` | HTTPS enforcement flag (`require_https`) |
-| **3** | **Identify & Access** | `request_filter` | Constant-time SHA-256 API Key check, RS256/ES256 JWT validation with lock-free `ArcSwap` JWKS cache (`exp`/`iss`/`aud`), and `REGISTERED_APPS`, `GLOBAL_APPS`, `DEFAULT_APP` modes |
-| **4** | **Request Processing** | `request_filter` / `upstream_request_filter` | Variable-aware header injection & stripping, `strip_prefix`, and short-circuit API Mocking without contacting upstreams |
-| **5** | **Routing** | `upstream_peer` | Mutually exclusive `STRAIGHT_THROUGH` or weighted round-robin `LOAD_BALANCER` with connect & read timeouts |
-| **6** | **Traffic Monitoring** | `request_filter` + `logging` | Atomic Redis Lua Token Bucket (`429` + `Retry-After` + `X-RateLimit-Remaining`), plan monthly quota check, GET Service Result Cache, access logging & analytics push |
-| **7** | **Response Processing** | `response_filter` | CORS headers, response header stripping (`Server`, `X-Powered-By`), recursive JSON PII masking |
-| **8** | **Error Handling** | `fail_to_proxy` / guards | Normalizes 401/403/404/413/429/502/504 responses to RFC 7807 `application/problem+json` with `X-Request-ID` |
+| **1** | **Threat Protection** | `request_filter` + `request_body_filter` | `trust_x_forwarded_for` client IP extraction, exact & IPv4/IPv6 CIDR `ip_denylist` (`403`), `max_body_bytes` header & streaming enforcement (`413`), streaming `JsonDepthScanner` (`400`) |
+| **2** | **Transport** | `request_filter` *(policy contract)* | Compiled `require_https` flag per route (`GLOBAL > METHOD > RESOURCE > API`) |
+| **3** | **Identify & Access** | `request_filter` | Constant-time SHA-256 API Key verification (`subtle::ConstantTimeEq`), RS256/ES256 JWT validation with lock-free `ArcSwap` `JwksCache` (`exp`/`iss`/`aud` + `kid` rotation), and `REGISTERED_APPS` / `GLOBAL_APPS` / `DEFAULT_APP` lookup modes |
+| **4** | **Request Processing** | `request_filter` + `upstream_request_filter` | Variable-aware header injection & stripping (`${request.*}`, `${auth.*}`, `${system.*}`), and short-circuit API Mocking without touching upstreams |
+| **5** | **Routing** | `upstream_peer` + `upstream_request_filter` | Mutually exclusive `STRAIGHT_THROUGH` or `LOAD_BALANCER` (`ROUND_ROBIN`, `WEIGHTED_ROUND_ROBIN`) with connect/read timeouts, `strip_prefix`, and upstream `base_path` rewrite |
+| **6** | **Traffic Monitoring** | `request_filter` + `response_body_filter` + `logging` | Atomic Redis Lua Token Bucket (`429` + `Retry-After` + `X-RateLimit-Remaining`), plan RPM & monthly quota enforcement, GET Service Result Cache (`X-Cache: HIT/MISS`), access logging & Redis analytics push |
+| **7** | **Response Processing** | `response_filter` | CORS headers (`Access-Control-Allow-Origin`, `Vary: Origin`, `Access-Control-Allow-Methods`), response header stripping, recursive JSON PII masking |
+| **8** | **Error Handling** | `response_filter` + `fail_to_proxy` | Normalizes 400/401/403/404/413/429/502/504 responses to RFC 7807 `application/problem+json` with `X-Request-ID`, masking upstream `5xx` details and stripping `Server`/`X-Powered-By` |
+
+> See [Data Plane Deep Dive](./data-plane.md) for exact Rust symbols, Lua scripts, and Redis keys.
 
 ## Policy Compiler Rules
 
 The compiler in [`control-plane/src/compiler/index.ts`](../control-plane/src/compiler/index.ts) turns relational tables into one signed `ConfigSnapshot`:
 
-- **4-Level Scope Precedence**: Merges policies ordered low-to-high (`API < RESOURCE < METHOD < GLOBAL`), ensuring `GLOBAL` security or transport overrides cannot be bypassed by API-level settings.
-- **Conflict & Dependency Validation**: Rejects snapshots (HTTP `422`) when:
+- **4-Level Scope Precedence**: Merges policies ordered low-to-high (`API < RESOURCE < METHOD < GLOBAL`, tie-broken by `priority`), ensuring `GLOBAL` security or transport overrides cannot be bypassed by API-level settings.
+- **Conflict & Dependency Validation**: Rejects snapshots (`HTTP 422`) when:
   - A route matches more than one active Stage 5 `ROUTING` policy.
+  - A route has zero Stage 5 `ROUTING` policies and `mockEnabled` is `false`.
   - A route activates `TRAFFIC_OPTIMIZATION`, `MONITOR_SLA`, or `rate_limits` without an active Stage 3 `IDENTIFY_AND_AUTHORIZE` policy.
-  - A referenced `${alias.NAME}` has no value defined for the target environment.
+  - A referenced `${alias.NAME}` has no value defined for the target environment (`DEV`, `STAGING`, `PROD`).
 - **Canonical Checksum**: Recursively sorts JSON object keys with `"checksum": ""` and hashes compact UTF-8 JSON with SHA-256 (`sha256:<64 hex>`), verified identically by Rust `verify_raw_snapshot_checksum`.
+
+> See [Control Plane Deep Dive](./control-plane.md) for Drizzle tables, AES-256-GCM alias encryption, RBAC, and Admin UI views.
 
 ## Variable Framework & Environment Aliases
 
@@ -103,8 +122,8 @@ The compiler in [`control-plane/src/compiler/index.ts`](../control-plane/src/com
 | --- | --- | --- |
 | `${request.headers.<name>}`, `${request.query.<name>}`, `${request.path.<param>}`, `${request.client_ip}` | Runtime (Rust) | Header propagation & mock payloads |
 | `${auth.application_id}`, `${auth.consumer_name}`, `${auth.jwt.claims.<claim>}` | Runtime (Rust) | Forwarding authenticated caller metadata downstream |
-| `${system.request_id}`, `${system.timestamp}` | Runtime (Rust) | Correlation ID injection & mock timestamps |
-| `${alias.<ALIAS_NAME>}` | Compile time (Next.js) | Environment-specific upstream URLs (`DEV` / `STAGING` / `PROD`) |
+| `${system.request_id}`, `${system.timestamp}` | Runtime (Rust) | Correlation ID injection & UTC RFC 3339 mock timestamps |
+| `${alias.<ALIAS_NAME>}` | Compile time (Next.js) | Environment-specific upstream URLs or secrets (`DEV` / `STAGING` / `PROD`) |
 
 ## Zero-Downtime Hot Reload
 
@@ -124,8 +143,8 @@ sequenceDiagram
   DP->>DP: ArcSwap::store(new GatewayRuntimeState)
 ```
 
-If Redis Pub/Sub is temporarily unavailable, `ConfigSyncService` falls back to HTTP polling every `CONFIG_POLL_INTERVAL_SECS` (default `30s`) while active proxy requests continue uninterrupted.
+If Redis Pub/Sub is temporarily unavailable, `ConfigSyncService` falls back to HTTP polling every `CONFIG_POLL_INTERVAL_SECS` (default `30s`) while active proxy requests continue uninterrupted on their pinned `Arc<GatewayRuntimeState>`.
 
 ---
 
-Back: [Installation Guide](./installation.md) &middot; Next: [REST API Reference](./api-reference.md)
+Back: [Installation Guide](./installation.md) &middot; Next: [Data Plane Deep Dive](./data-plane.md) &middot; [Control Plane Deep Dive](./control-plane.md)

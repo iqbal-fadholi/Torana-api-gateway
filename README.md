@@ -75,9 +75,11 @@ flowchart LR
 
 | Document | Scope |
 | --- | --- |
-| [`docs/README.md`](./docs/README.md) | Documentation hub and topic index |
+| [`docs/README.md`](./docs/README.md) | Documentation hub, topic index, and M1–M6 milestone wrap-up |
 | [`docs/installation.md`](./docs/installation.md) | Prerequisites, step-by-step setup, environment variables, smoke test, and verification gates |
-| [`docs/architecture.md`](./docs/architecture.md) | Architecture invariants, monorepo layout, 8-stage pipeline, policy compiler, and hot reload |
-| [`docs/api-reference.md`](./docs/api-reference.md) | Control Plane REST endpoints, RBAC privileges, monetization, analytics, and RFC 7807 errors |
+| [`docs/architecture.md`](./docs/architecture.md) | Architecture invariants, monorepo layout, shared contract, 8-stage pipeline, and hot reload |
+| [`docs/data-plane.md`](./docs/data-plane.md) | Rust Pingora Data Plane internals (`ProxyHttp`, `ArcSwap`, `matchit`, Stages 1–8, Lua & Redis) |
+| [`docs/control-plane.md`](./docs/control-plane.md) | Next.js Control Plane internals (13-table DB schema, Policy Compiler, RBAC, Admin UI views) |
+| [`docs/api-reference.md`](./docs/api-reference.md) | Control Plane REST endpoints, Zod schemas, RBAC privileges, monetization, analytics, and RFC 7807 errors |
 | [`docs/api-gateway-knowledge-base.md`](./docs/api-gateway-knowledge-base.md) | Original full specification & M1–M6 milestone blueprint (Indonesian) |
 | [`AGENTS.md`](./AGENTS.md) | Mandatory agent operating rules & harness loop protocol |

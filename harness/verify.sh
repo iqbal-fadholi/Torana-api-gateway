@@ -35,7 +35,7 @@ check_invariants() {
     python3 -m json.tool shared/schemas/config-snapshot.schema.json > /dev/null || fail "config-snapshot.schema.json bukan JSON valid."
   fi
 
-  local doc_files=("README.md" "docs/README.md" "docs/installation.md" "docs/architecture.md" "docs/api-reference.md")
+  local doc_files=("README.md" "docs/README.md" "docs/installation.md" "docs/architecture.md" "docs/api-reference.md" "docs/phase-2-enhancement-plan.md")
   for doc in "${doc_files[@]}"; do
     [[ -f "$doc" ]] || fail "Dokumentasi Markdown wajib tidak ditemukan: $doc"
   done
@@ -140,7 +140,7 @@ case "$MILESTONE" in
   M2|M3|M4)
     verify_rust_gate "$MILESTONE"
     ;;
-  M5|M6)
+  M5|M6|M7|M8|M9|M10)
     verify_rust_gate "$MILESTONE"
     verify_control_plane_gate "$MILESTONE"
     ;;
@@ -150,7 +150,7 @@ case "$MILESTONE" in
     verify_control_plane_gate "ALL"
     ;;
   *)
-    fail "Milestone tidak dikenal: $MILESTONE. Gunakan: M1 | M2 | M3 | M4 | M5 | M6 | all"
+    fail "Milestone tidak dikenal: $MILESTONE. Gunakan: M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 | M10 | all"
     ;;
 esac
 
