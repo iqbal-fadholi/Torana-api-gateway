@@ -46,6 +46,26 @@ export interface CircuitBreakerPolicy {
   half_open_max_requests?: number;
 }
 
+export interface MockRuleMatch {
+  source: "HEADER" | "QUERY" | "JWT_CLAIM";
+  key: string;
+  operator?: "EQUALS" | "PREFIX" | "REGEX" | "EXISTS";
+  value?: string;
+}
+
+export interface MockRule {
+  match?: MockRuleMatch;
+  status_code?: number;
+  headers?: Record<string, string>;
+  body?: unknown;
+}
+
+export interface CustomErrorTemplate {
+  type?: string;
+  title?: string;
+  detail?: string;
+}
+
 export interface ConfigSnapshot {
   version: number;
   checksum: string;
@@ -79,6 +99,7 @@ export interface RouteSpec {
     status_code?: number;
     headers?: Record<string, string>;
     body?: unknown;
+    rules?: MockRule[];
   };
   effective_policy: {
     transport: {
@@ -137,6 +158,7 @@ export interface RouteSpec {
     error_handling: {
       format: "RFC7807";
       hide_upstream_details: boolean;
+      custom_responses?: Record<string, CustomErrorTemplate>;
     };
   };
 }

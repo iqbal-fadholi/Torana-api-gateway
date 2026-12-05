@@ -171,7 +171,10 @@ fn condition_matches(
     true
 }
 
-fn evaluate_predicate(predicate: &RoutingConditionMatch, ctx: &VariableContext<'_>) -> bool {
+pub(crate) fn evaluate_predicate(
+    predicate: &RoutingConditionMatch,
+    ctx: &VariableContext<'_>,
+) -> bool {
     let actual: Option<String> = match predicate.source {
         ConditionSource::Header => ctx.lookup(&format!("request.headers.{}", predicate.key)),
         ConditionSource::Query => ctx.lookup(&format!("request.query.{}", predicate.key)),
@@ -583,6 +586,7 @@ mod tests {
                 status_code: None,
                 headers: None,
                 body: None,
+                rules: None,
             },
             effective_policy: EffectivePolicy {
                 transport: TransportPolicy {
@@ -597,6 +601,7 @@ mod tests {
                 error_handling: ErrorHandlingPolicy {
                     format: ErrorFormat::Rfc7807,
                     hide_upstream_details: true,
+                    custom_responses: None,
                 },
             },
         }

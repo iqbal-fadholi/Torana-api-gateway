@@ -183,8 +183,9 @@ pub enum RateLimitKeyBy {
 }
 
 /// Error response format supported by Stage 8 Error Handling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorFormat {
+    #[default]
     #[serde(rename = "RFC7807")]
     Rfc7807,
 }
@@ -352,17 +353,52 @@ impl RouteSpec {
                 )));
             }
         }
+        if let Some(rules) = &self.mock.rules {
+            for (idx, rule) in rules.iter().enumerate() {
+                if let Some(status_code) = rule.status_code {
+                    if !(100..=599).contains(&status_code) {
+                        return Err(ConfigError::Validation(format!(
+                            "route '{}' mock.rules[{idx}].status_code {} must be in 100..=599",
+                            self.route_id, status_code
+                        )));
+                    }
+                }
+                if let Some(m) = &rule.r#match {
+                    validate_condition_match(
+                        &self.route_id,
+                        &format!("mock.rules[{idx}].match"),
+                        m,
+                    )?;
+                }
+            }
+        }
         self.effective_policy.validate(&self.route_id)?;
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Conditional API mocking rule evaluated in order against request headers,
+/// query parameters, or JWT claims before falling back to top-level `mock`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MockRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#match: Option<RoutingConditionMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MockConfig {
     pub enabled: bool,
     pub status_code: Option<u16>,
     pub headers: Option<HashMap<String, String>>,
     pub body: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<MockRule>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -715,23 +751,11 @@ impl RoutingPolicy {
                     }
                 }
                 if let Some(m) = &cond.r#match {
-                    if m.key.trim().is_empty() {
-                        return Err(ConfigError::Validation(format!(
-                            "route '{route_id}' routing.conditions[{idx}].match.key must not be empty"
-                        )));
-                    }
-                    if m.operator == Some(ConditionOperator::Regex) {
-                        let pattern = m.value.as_deref().ok_or_else(|| {
-                            ConfigError::Validation(format!(
-                                "route '{route_id}' routing.conditions[{idx}].match.value is required for REGEX operator"
-                            ))
-                        })?;
-                        if let Err(err) = regex::Regex::new(pattern) {
-                            return Err(ConfigError::Validation(format!(
-                                "route '{route_id}' routing.conditions[{idx}].match.value is invalid regex: {err}"
-                            )));
-                        }
-                    }
+                    validate_condition_match(
+                        route_id,
+                        &format!("routing.conditions[{idx}].match"),
+                        m,
+                    )?;
                 }
             }
         }
@@ -883,10 +907,58 @@ pub struct CorsPolicy {
     pub max_age_secs: Option<u64>,
 }
 
+/// Custom Stage 8 RFC 7807 error template per status code (or `"default"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomErrorTemplate {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub problem_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorHandlingPolicy {
     pub format: ErrorFormat,
     pub hide_upstream_details: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_responses: Option<HashMap<String, CustomErrorTemplate>>,
+}
+
+impl Default for ErrorHandlingPolicy {
+    fn default() -> Self {
+        Self {
+            format: ErrorFormat::Rfc7807,
+            hide_upstream_details: true,
+            custom_responses: None,
+        }
+    }
+}
+
+fn validate_condition_match(
+    route_id: &str,
+    field_prefix: &str,
+    m: &RoutingConditionMatch,
+) -> Result<(), ConfigError> {
+    if m.key.trim().is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "route '{route_id}' {field_prefix}.key must not be empty"
+        )));
+    }
+    if m.operator == Some(ConditionOperator::Regex) {
+        let pattern = m.value.as_deref().ok_or_else(|| {
+            ConfigError::Validation(format!(
+                "route '{route_id}' {field_prefix}.value is required for REGEX operator"
+            ))
+        })?;
+        if let Err(err) = regex::Regex::new(pattern) {
+            return Err(ConfigError::Validation(format!(
+                "route '{route_id}' {field_prefix}.value is invalid regex: {err}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

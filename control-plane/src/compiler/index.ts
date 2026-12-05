@@ -36,6 +36,7 @@ export interface CompilerRouteInput {
     status_code?: number;
     headers?: Record<string, string>;
     body?: unknown;
+    rules?: RouteSpec["mock"]["rules"];
   } | null;
 }
 
@@ -753,9 +754,43 @@ export function compileSnapshotFromInputs(params: {
       (p) => p.stage === 8 || p.policyType === "ERROR_HANDLING"
     );
     let hideUpstreamDetails = true;
+    const mergedCustomResponses: Record<
+      string,
+      { type?: string; title?: string; detail?: string }
+    > = {};
     for (const ep of errorPolicies) {
       if (typeof ep.configJson.hide_upstream_details === "boolean") {
         hideUpstreamDetails = ep.configJson.hide_upstream_details;
+      }
+      if (
+        ep.configJson.custom_responses !== null &&
+        typeof ep.configJson.custom_responses === "object"
+      ) {
+        for (const [statusKey, rawTpl] of Object.entries(
+          ep.configJson.custom_responses as Record<string, unknown>
+        )) {
+          if (rawTpl !== null && typeof rawTpl === "object") {
+            const tplObj = rawTpl as Record<string, unknown>;
+            const prev = mergedCustomResponses[statusKey] ?? {};
+            const nextTpl = { ...prev };
+            if (typeof tplObj.type === "string" && tplObj.type.trim().length > 0) {
+              nextTpl.type = tplObj.type;
+            }
+            if (typeof tplObj.title === "string" && tplObj.title.trim().length > 0) {
+              nextTpl.title = tplObj.title;
+            }
+            if (typeof tplObj.detail === "string" && tplObj.detail.trim().length > 0) {
+              nextTpl.detail = tplObj.detail;
+            }
+            if (
+              nextTpl.type !== undefined ||
+              nextTpl.title !== undefined ||
+              nextTpl.detail !== undefined
+            ) {
+              mergedCustomResponses[statusKey] = nextTpl;
+            }
+          }
+        }
       }
     }
 
@@ -772,6 +807,9 @@ export function compileSnapshotFromInputs(params: {
         error_handling: {
           format: "RFC7807" as const,
           hide_upstream_details: hideUpstreamDetails,
+          ...(Object.keys(mergedCustomResponses).length > 0
+            ? { custom_responses: mergedCustomResponses }
+            : {}),
         },
       },
       aliasMap,
@@ -792,6 +830,10 @@ export function compileSnapshotFromInputs(params: {
             status_code: route.mockResponseJson?.status_code ?? 200,
             headers: route.mockResponseJson?.headers,
             body: route.mockResponseJson?.body,
+            ...(Array.isArray(route.mockResponseJson?.rules) &&
+            route.mockResponseJson.rules.length > 0
+              ? { rules: route.mockResponseJson.rules }
+              : {}),
           }
         : { enabled: false },
       effective_policy: effectivePolicy,

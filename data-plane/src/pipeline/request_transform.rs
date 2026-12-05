@@ -1,35 +1,67 @@
 use crate::config::{MockConfig, RequestProcessingPolicy};
+use crate::pipeline::routing::evaluate_predicate;
 use crate::variables::{resolve_template, VariableContext};
 use bytes::Bytes;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::proxy::Session;
 use pingora::Result;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Builds the mocked response header and body bytes synchronously using `ctx`
 /// so no immutable borrow of `session` crosses an `.await` point.
+///
+/// Evaluates `mock.rules[]` in order before falling back to top-level `mock`.
 pub fn build_mock_response(
     mock: &MockConfig,
     ctx: &VariableContext<'_>,
 ) -> Result<(ResponseHeader, Vec<u8>)> {
-    let status = mock.status_code.unwrap_or(200);
-    let body_bytes = match &mock.body {
+    let matched_rule = mock.rules.as_ref().and_then(|rules| {
+        rules.iter().find(|rule| {
+            rule.r#match
+                .as_ref()
+                .is_none_or(|pred| evaluate_predicate(pred, ctx))
+        })
+    });
+
+    let status = matched_rule
+        .and_then(|rule| rule.status_code)
+        .or(mock.status_code)
+        .unwrap_or(200);
+    let body_source = matched_rule
+        .and_then(|rule| rule.body.as_ref())
+        .or(mock.body.as_ref());
+
+    let body_bytes = match body_source {
         Some(Value::String(text)) => resolve_template(text, ctx).into_bytes(),
         Some(other) => serde_json::to_vec(other).unwrap_or_default(),
         None => Vec::new(),
     };
 
-    let custom_count = mock.headers.as_ref().map_or(0, |h| h.len());
-    let mut header = ResponseHeader::build(status, Some(custom_count + 3))?;
+    let mut merged_headers: HashMap<String, String> = HashMap::new();
+    if let Some(headers) = &mock.headers {
+        for (k, v) in headers {
+            merged_headers.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(rule_headers) = matched_rule.and_then(|rule| rule.headers.as_ref()) {
+        for (k, v) in rule_headers {
+            merged_headers.insert(k.clone(), v.clone());
+        }
+    }
+
+    let mut header = ResponseHeader::build(status, Some(merged_headers.len() + 3))?;
+    let mut keys: Vec<String> = merged_headers.keys().cloned().collect();
+    keys.sort();
 
     let mut has_content_type = false;
-    if let Some(headers) = &mock.headers {
-        for (name, val_template) in headers {
+    for name in keys {
+        if let Some(val_template) = merged_headers.get(&name) {
             if name.eq_ignore_ascii_case("content-type") {
                 has_content_type = true;
             }
             let resolved = resolve_template(val_template, ctx);
-            header.insert_header(name.clone(), resolved)?;
+            header.insert_header(name, resolved)?;
         }
     }
 
@@ -368,6 +400,7 @@ mod tests {
                     status_code: None,
                     headers: None,
                     body: None,
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
@@ -410,6 +443,7 @@ mod tests {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],
@@ -466,6 +500,7 @@ mod tests {
                         "mocked": true,
                         "status": "preview"
                     })),
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
@@ -495,6 +530,7 @@ mod tests {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],
@@ -573,5 +609,128 @@ mod tests {
             &var_ctx,
         );
         assert!(empty_after_strip.is_none());
+    }
+
+    #[tokio::test]
+    async fn conditional_mock_rules_select_response_by_query_and_header() {
+        use crate::config::{ConditionOperator, ConditionSource, MockRule, RoutingConditionMatch};
+
+        let (upstream_addr, hits) = spawn_header_echo_upstream().await;
+
+        let mut base_headers = HashMap::new();
+        base_headers.insert("X-Mock-Source".to_string(), "default-mock".to_string());
+
+        let mut not_found_headers = HashMap::new();
+        not_found_headers.insert("X-Mock-Scenario".to_string(), "not-found".to_string());
+
+        let mut throttled_headers = HashMap::new();
+        throttled_headers.insert("Retry-After".to_string(), "30".to_string());
+
+        let rules = vec![
+            MockRule {
+                r#match: Some(RoutingConditionMatch {
+                    source: ConditionSource::Query,
+                    key: "scenario".to_string(),
+                    operator: Some(ConditionOperator::Equals),
+                    value: Some("not_found".to_string()),
+                }),
+                status_code: Some(404),
+                headers: Some(not_found_headers),
+                body: Some(serde_json::Value::String(
+                    r#"{"error":"item_not_found","id":"${request.path.id}"}"#.to_string(),
+                )),
+            },
+            MockRule {
+                r#match: Some(RoutingConditionMatch {
+                    source: ConditionSource::Header,
+                    key: "X-Mock-Scenario".to_string(),
+                    operator: Some(ConditionOperator::Equals),
+                    value: Some("rate_limited".to_string()),
+                }),
+                status_code: Some(429),
+                headers: Some(throttled_headers),
+                body: Some(serde_json::json!({ "error": "throttled" })),
+            },
+        ];
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "c".repeat(64)),
+            generated_at: "2026-12-05T04:50:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![RouteSpec {
+                route_id: "rt_cond_mock".to_string(),
+                api_id: "api_mock_v1".to_string(),
+                protocol: None,
+                method: HttpMethod::Get,
+                path_pattern: "/v1/orders/{id}".to_string(),
+                mock: MockConfig {
+                    enabled: true,
+                    status_code: Some(200),
+                    headers: Some(base_headers),
+                    body: Some(serde_json::json!({ "status": "ok" })),
+                    rules: Some(rules),
+                },
+                effective_policy: EffectivePolicy {
+                    transport: TransportPolicy::default(),
+                    identify_and_authorize: None,
+                    request_processing: None,
+                    routing: RoutingPolicy {
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{upstream_addr}"),
+                            weight: 1,
+                        }],
+                        ..Default::default()
+                    },
+                    traffic_monitoring: None,
+                    response_processing: None,
+                    error_handling: ErrorHandlingPolicy::default(),
+                },
+            }],
+            applications: HashMap::new(),
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        // 1) Query param match (?scenario=not_found -> 404)
+        let (s1, h1, b1) = send_raw(
+            proxy_addr,
+            "GET /v1/orders/ord-77?scenario=not_found HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s1, 404);
+        assert!(h1
+            .to_ascii_lowercase()
+            .contains("x-mock-scenario: not-found"));
+        assert!(h1
+            .to_ascii_lowercase()
+            .contains("x-mock-source: default-mock"));
+        let j1: Value = serde_json::from_str(&b1).expect("json 404");
+        assert_eq!(j1["error"], "item_not_found");
+        assert_eq!(j1["id"], "ord-77");
+
+        // 2) Header match (X-Mock-Scenario: rate_limited -> 429)
+        let (s2, h2, b2) = send_raw(
+            proxy_addr,
+            "GET /v1/orders/ord-77 HTTP/1.1\r\nHost: localhost\r\nX-Mock-Scenario: rate_limited\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s2, 429);
+        assert!(h2.to_ascii_lowercase().contains("retry-after: 30"));
+        let j2: Value = serde_json::from_str(&b2).expect("json 429");
+        assert_eq!(j2["error"], "throttled");
+
+        // 3) No matching rule -> fallback to top-level mock 200
+        let (s3, _h3, b3) = send_raw(
+            proxy_addr,
+            "GET /v1/orders/ord-77 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s3, 200);
+        let j3: Value = serde_json::from_str(&b3).expect("json fallback");
+        assert_eq!(j3["status"], "ok");
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let _ = shutdown_tx.send(true);
     }
 }

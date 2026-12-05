@@ -150,7 +150,7 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
   - `${auth.application_id}`, `${auth.consumer_name}`, `${auth.jwt.claims.<claim>}` (supports nested dot-paths like `${auth.jwt.claims.org.tier}`)
   - `${system.request_id}`, `${system.timestamp}` (UTC RFC 3339 formatted via Howard Hinnant's civil-from-days algorithm)
 - **Header & Query Manipulation (`apply_request_processing`, `apply_query_processing`)**: Runs in `upstream_request_filter` — removes headers listed in `strip_headers`, inserts `set_headers` with `${...}` variable interpolation, strips query parameters listed in `strip_query`, and sets/overwrites query parameters in `set_query` with `${...}` interpolation and RFC 3986 percent-encoding before forwarding upstream.
-- **API Mocking (`build_mock_response`, `send_mock_response`)**: If `route.mock.enabled` is `true`, Stage 4 short-circuits in `request_filter` before contacting any upstream: builds the configured `status_code` (default `200`), interpolates `${...}` in mock headers and string bodies, applies Stage 7 `response_processing` (CORS, `strip_headers`, `set_headers`, and optional `mask_response_body`), injects `Content-Length` and `X-Request-ID`, and writes the response directly to `session`.
+- **API Mocking (`build_mock_response`, `send_mock_response`)**: If `route.mock.enabled` is `true`, Stage 4 short-circuits in `request_filter` before contacting any upstream: evaluates `mock.rules[]` in order against request headers, query params, or JWT claims via `evaluate_predicate` before falling back to top-level `mock`, interpolates `${...}` in headers and string bodies, applies Stage 7 `response_processing` (CORS, `strip_headers`, `set_headers`, and optional `mask_response_body`), injects `Content-Length` and `X-Request-ID`, and writes the response directly to `session`.
 
 ### Stage 5: Routing (`pipeline/routing.rs`)
 
@@ -189,8 +189,9 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 ### Stage 8: Error Handling & Zero Leakage (`pipeline/error_handler.rs`)
 
 - **Normalized RFC 7807 Output**: `write_problem_response_with_headers` emits `Content-Type: application/problem+json`, `Cache-Control: no-store`, `X-Request-ID`, and `{ type, title, status, detail, instance }`.
+- **Custom Error Templates (`ProblemSpec::with_error_policy`)**: Route-level `error_handling.custom_responses` maps status codes (`401`, `403`, `429`, `502`, `504`, or `"default"`) to custom `type`, `title`, and `detail` templates (supporting `${...}` variable interpolation) across Stage 2 transport rejection, Stage 3 auth failures, Stage 6 rate limits, and `fail_to_proxy` upstream/timeout errors while keeping RFC 7807 compliance and `X-Request-ID`.
 - **Header Sanitization (`sanitize_response_headers`)**: Unconditionally removes `server`, `x-powered-by`, `x-aspnet-version`, and `x-aspnetmvc-version` and injects `X-Request-ID`.
-- **Upstream 5xx Masking**: In `response_filter`, when `error_handling.hide_upstream_details` is `true`, any upstream `>= 500` status triggers an internal Pingora error mapped to `504` (if upstream returned `504`) or `502` (for all other `5xx`), replacing upstream stack traces/HTML bodies with sanitized RFC 7807 JSON via `fail_to_proxy`.
+- **Upstream 5xx Masking**: In `response_filter`, when `error_handling.hide_upstream_details` is `true`, any upstream `>= 500` status triggers an internal Pingora error mapped to `504` (if upstream returned `504`) or `502` (for all other `5xx`), replacing upstream stack traces/HTML bodies with sanitized RFC 7807 JSON via `handle_fail_to_proxy_with_policy`.
 - **Timeout Mapping (`ProblemSpec::from_pingora_error`)**: `ConnectTimedout`, `ReadTimedout`, and `WriteTimedout` map to **HTTP 504**; upstream/internal errors map to **HTTP 502**; downstream closed-socket errors return `None` without writing to a dead socket.
 
 ### Telemetry & Structured Access Logging (`telemetry/mod.rs`)

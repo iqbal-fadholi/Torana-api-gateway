@@ -419,9 +419,9 @@
         "error_handling.custom_responses memetakan kode error (401/403/429/502/504) ke title/detail/type kustom sambil tetap mematuhi RFC 7807 dan X-Request-ID"
       ],
       "verification_command": "./harness/verify.sh M8",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-05T04:54:53Z",
+      "notes": "Implemented conditional mock.rules[] (HEADER/QUERY/JWT_CLAIM) in Stage 4 and custom Stage 8 error_handling.custom_responses RFC 7807 templates across pipeline error paths; 53/53 Rust tests, 6/6 Control Plane test files (13 tests), and ./harness/verify.sh M8 passed."
     },
     {
       "id": "M9-01",

@@ -519,6 +519,7 @@ mod tests {
                     status_code: None,
                     headers: None,
                     body: None,
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
@@ -557,6 +558,7 @@ mod tests {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],
@@ -639,6 +641,7 @@ mod tests {
                     status_code: None,
                     headers: None,
                     body: None,
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
@@ -684,6 +687,7 @@ mod tests {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],

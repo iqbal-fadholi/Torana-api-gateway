@@ -33,6 +33,17 @@ export interface RouteRecord {
     status_code?: number;
     headers?: Record<string, string>;
     body?: unknown;
+    rules?: Array<{
+      match?: {
+        source: "HEADER" | "QUERY" | "JWT_CLAIM";
+        key: string;
+        operator?: "EQUALS" | "PREFIX" | "REGEX" | "EXISTS";
+        value?: string;
+      };
+      status_code?: number;
+      headers?: Record<string, string>;
+      body?: unknown;
+    }>;
   } | null;
 }
 

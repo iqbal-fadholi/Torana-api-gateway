@@ -688,5 +688,83 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
         mask_fields: ["card_number", "ssn"],
       });
     });
+
+    it("compiles mock.rules[] and Stage 8 custom_responses following policy precedence", () => {
+      const customRoute: CompilerRouteInput = {
+        ...testRoute,
+        mockEnabled: true,
+        mockResponseJson: {
+          status_code: 200,
+          body: { status: "default" },
+          rules: [
+            {
+              match: { source: "QUERY", key: "scenario", operator: "EQUALS", value: "not_found" },
+              status_code: 404,
+              body: { error: "not_found" },
+            },
+          ],
+        },
+      };
+
+      const compiled = compileSnapshotFromInputs({
+        version: 43,
+        env: "DEV",
+        apis: [testApi],
+        routes: [customRoute],
+        policies: [
+          baseRoutingPolicy("API", testApi.id),
+          {
+            id: "pol_err_api",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 8,
+            policyType: "ERROR_HANDLING",
+            configJson: {
+              hide_upstream_details: true,
+              custom_responses: {
+                "401": { title: "API Auth Needed", detail: "Missing key" },
+                "504": { title: "Upstream Slow" },
+              },
+            },
+            enabled: true,
+            priority: 0,
+          },
+          {
+            id: "pol_err_method",
+            scopeType: "METHOD",
+            scopeId: customRoute.id,
+            stage: 8,
+            policyType: "ERROR_HANDLING",
+            configJson: {
+              custom_responses: {
+                "401": {
+                  type: "https://api.acme.test/errors/method-auth",
+                  title: "Route Auth Needed",
+                },
+              },
+            },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        applications: [],
+        aliases: [
+          { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" },
+        ],
+      });
+
+      const rt = compiled.routes[0];
+      expect(rt.mock.enabled).toBe(true);
+      expect(rt.mock.rules).toHaveLength(1);
+      expect(rt.mock.rules?.[0].status_code).toBe(404);
+      expect(rt.effective_policy.error_handling.custom_responses).toEqual({
+        "401": {
+          type: "https://api.acme.test/errors/method-auth",
+          title: "Route Auth Needed",
+          detail: "Missing key",
+        },
+        "504": { title: "Upstream Slow" },
+      });
+    });
   });
 });

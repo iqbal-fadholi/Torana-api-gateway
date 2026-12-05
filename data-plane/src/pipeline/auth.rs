@@ -9,6 +9,7 @@ use pingora::http::RequestHeader;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -48,33 +49,43 @@ impl AuthError {
             Self::MissingCredentials => ProblemSpec::for_status(401),
             Self::InvalidCredentials => ProblemSpec {
                 status: 401,
-                problem_type: "https://custom-api-gateway.internal/errors/invalid-credentials",
-                title: "Unauthorized",
-                detail: "Provided authentication credentials are invalid or expired",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/invalid-credentials",
+                ),
+                title: Cow::Borrowed("Unauthorized"),
+                detail: Cow::Borrowed("Provided authentication credentials are invalid or expired"),
             },
             Self::ForbiddenApp => ProblemSpec {
                 status: 403,
-                problem_type: "https://custom-api-gateway.internal/errors/forbidden-application",
-                title: "Forbidden",
-                detail: "Application is not authorized to access this API route",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/forbidden-application",
+                ),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Application is not authorized to access this API route"),
             },
             Self::IpNotAllowed => ProblemSpec {
                 status: 403,
-                problem_type: "https://custom-api-gateway.internal/errors/ip-not-allowed",
-                title: "Forbidden",
-                detail: "Client IP address is not in the route allowlist",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/ip-not-allowed",
+                ),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Client IP address is not in the route allowlist"),
             },
             Self::InsufficientScope => ProblemSpec {
                 status: 403,
-                problem_type: "https://custom-api-gateway.internal/errors/insufficient-scope",
-                title: "Forbidden",
-                detail: "Token lacks required scopes or claims for this route",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/insufficient-scope",
+                ),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Token lacks required scopes or claims for this route"),
             },
             Self::JwksUnavailable => ProblemSpec {
                 status: 502,
-                problem_type: "https://custom-api-gateway.internal/errors/jwks-unavailable",
-                title: "Bad Gateway",
-                detail: "Unable to retrieve identity provider signing keys",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/jwks-unavailable",
+                ),
+                title: Cow::Borrowed("Bad Gateway"),
+                detail: Cow::Borrowed("Unable to retrieve identity provider signing keys"),
             },
         }
     }
@@ -926,6 +937,7 @@ mod tests {
                 status_code: None,
                 headers: None,
                 body: None,
+                rules: None,
             },
             effective_policy: EffectivePolicy {
                 transport: TransportPolicy {
@@ -955,6 +967,7 @@ mod tests {
                 error_handling: ErrorHandlingPolicy {
                     format: ErrorFormat::Rfc7807,
                     hide_upstream_details: true,
+                    custom_responses: None,
                 },
             },
         }

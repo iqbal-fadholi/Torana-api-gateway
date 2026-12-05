@@ -1,8 +1,14 @@
+use crate::config::ErrorHandlingPolicy;
+use crate::pipeline::auth::AuthIdentity;
+use crate::variables::{resolve_template, VariableContext};
 use bytes::Bytes;
 use pingora::http::ResponseHeader;
 use pingora::proxy::{FailToProxy, Session};
 use pingora::{Error, ErrorSource, ErrorType, Result};
 use serde::Serialize;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use tracing::warn;
 
 const ERROR_TYPE_BASE: &str = "https://custom-api-gateway.internal/errors";
@@ -19,12 +25,12 @@ pub struct ProblemDetails<'a> {
 }
 
 /// Sanitized RFC 7807 error descriptor produced by pipeline stages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProblemSpec {
     pub status: u16,
-    pub problem_type: &'static str,
-    pub title: &'static str,
-    pub detail: &'static str,
+    pub problem_type: Cow<'static, str>,
+    pub title: Cow<'static, str>,
+    pub detail: Cow<'static, str>,
 }
 
 impl ProblemSpec {
@@ -35,59 +41,122 @@ impl ProblemSpec {
         match status {
             400 => Self {
                 status: 400,
-                problem_type: "https://custom-api-gateway.internal/errors/bad-request",
-                title: "Bad Request",
-                detail: "The request was rejected due to invalid syntax or threat protection rules",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/bad-request",
+                ),
+                title: Cow::Borrowed("Bad Request"),
+                detail: Cow::Borrowed(
+                    "The request was rejected due to invalid syntax or threat protection rules",
+                ),
             },
             401 => Self {
                 status: 401,
-                problem_type: "https://custom-api-gateway.internal/errors/unauthorized",
-                title: "Unauthorized",
-                detail: "Authentication credentials are missing, invalid, or expired",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/unauthorized",
+                ),
+                title: Cow::Borrowed("Unauthorized"),
+                detail: Cow::Borrowed(
+                    "Authentication credentials are missing, invalid, or expired",
+                ),
             },
             403 => Self {
                 status: 403,
-                problem_type: "https://custom-api-gateway.internal/errors/forbidden",
-                title: "Forbidden",
-                detail: "Access to this resource is denied by gateway policy",
+                problem_type: Cow::Borrowed("https://custom-api-gateway.internal/errors/forbidden"),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Access to this resource is denied by gateway policy"),
             },
             404 => Self {
                 status: 404,
-                problem_type: "https://custom-api-gateway.internal/errors/not-found",
-                title: "Not Found",
-                detail: "No matching route found for request method and path",
+                problem_type: Cow::Borrowed("https://custom-api-gateway.internal/errors/not-found"),
+                title: Cow::Borrowed("Not Found"),
+                detail: Cow::Borrowed("No matching route found for request method and path"),
             },
             413 => Self {
                 status: 413,
-                problem_type: "https://custom-api-gateway.internal/errors/payload-too-large",
-                title: "Payload Too Large",
-                detail: "Request payload exceeds the maximum allowed body size",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/payload-too-large",
+                ),
+                title: Cow::Borrowed("Payload Too Large"),
+                detail: Cow::Borrowed("Request payload exceeds the maximum allowed body size"),
             },
             429 => Self {
                 status: 429,
-                problem_type: "https://custom-api-gateway.internal/errors/rate-limit-exceeded",
-                title: "Too Many Requests",
-                detail: "Request rate limit or plan quota has been exceeded",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/rate-limit-exceeded",
+                ),
+                title: Cow::Borrowed("Too Many Requests"),
+                detail: Cow::Borrowed("Request rate limit or plan quota has been exceeded"),
             },
             504 => Self {
                 status: 504,
-                problem_type: "https://custom-api-gateway.internal/errors/gateway-timeout",
-                title: "Gateway Timeout",
-                detail: "Upstream did not respond within the configured timeout",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/gateway-timeout",
+                ),
+                title: Cow::Borrowed("Gateway Timeout"),
+                detail: Cow::Borrowed("Upstream did not respond within the configured timeout"),
             },
             500..=599 => Self {
                 status: 502,
-                problem_type: "https://custom-api-gateway.internal/errors/bad-gateway",
-                title: "Bad Gateway",
-                detail: "Upstream connection or response failure",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/bad-gateway",
+                ),
+                title: Cow::Borrowed("Bad Gateway"),
+                detail: Cow::Borrowed("Upstream connection or response failure"),
             },
             other => Self {
                 status: other,
-                problem_type: ERROR_TYPE_BASE,
-                title: "Gateway Error",
-                detail: "The request could not be completed",
+                problem_type: Cow::Borrowed(ERROR_TYPE_BASE),
+                title: Cow::Borrowed("Gateway Error"),
+                detail: Cow::Borrowed("The request could not be completed"),
             },
         }
+    }
+
+    /// Applies Stage 8 `error_handling.custom_responses` overrides (`type`,
+    /// `title`, `detail`) for `self.status` (or `"default"`) with optional
+    /// `${...}` Variable Framework resolution, preserving RFC 7807 structure.
+    pub fn with_error_policy(
+        mut self,
+        policy: Option<&ErrorHandlingPolicy>,
+        var_ctx: Option<&VariableContext<'_>>,
+    ) -> Self {
+        let Some(custom_map) = policy.and_then(|p| p.custom_responses.as_ref()) else {
+            return self;
+        };
+        let status_key = self.status.to_string();
+        let Some(template) = custom_map
+            .get(&status_key)
+            .or_else(|| custom_map.get("default"))
+        else {
+            return self;
+        };
+
+        if let Some(custom_type) = template.problem_type.as_deref() {
+            if !custom_type.trim().is_empty() {
+                self.problem_type = Cow::Owned(match var_ctx {
+                    Some(ctx) => resolve_template(custom_type, ctx),
+                    None => custom_type.to_string(),
+                });
+            }
+        }
+        if let Some(custom_title) = template.title.as_deref() {
+            if !custom_title.trim().is_empty() {
+                self.title = Cow::Owned(match var_ctx {
+                    Some(ctx) => resolve_template(custom_title, ctx),
+                    None => custom_title.to_string(),
+                });
+            }
+        }
+        if let Some(custom_detail) = template.detail.as_deref() {
+            if !custom_detail.trim().is_empty() {
+                self.detail = Cow::Owned(match var_ctx {
+                    Some(ctx) => resolve_template(custom_detail, ctx),
+                    None => custom_detail.to_string(),
+                });
+            }
+        }
+
+        self
     }
 
     /// Maps an internal Pingora [`Error`] into a sanitized [`ProblemSpec`], or
@@ -151,10 +220,10 @@ pub async fn write_problem_response_with_headers(
     extra_headers: &[(&str, &str)],
 ) -> Result<()> {
     let payload = ProblemDetails {
-        problem_type: spec.problem_type,
-        title: spec.title,
+        problem_type: spec.problem_type.as_ref(),
+        title: spec.title.as_ref(),
         status: spec.status,
-        detail: spec.detail,
+        detail: spec.detail.as_ref(),
         instance,
     };
     let body = serde_json::to_vec(&payload).unwrap_or_else(|_| {
@@ -186,15 +255,48 @@ pub async fn handle_fail_to_proxy(
     err: &Error,
     request_id: &str,
 ) -> FailToProxy {
-    let Some(spec) = ProblemSpec::from_pingora_error(err) else {
+    let empty_params = HashMap::new();
+    handle_fail_to_proxy_with_policy(session, err, request_id, None, None, &empty_params, None)
+        .await
+}
+
+/// Stage 8 `fail_to_proxy` handler applying optional route-level
+/// `error_handling.custom_responses` templates with Variable Framework context.
+pub async fn handle_fail_to_proxy_with_policy(
+    session: &mut Session,
+    err: &Error,
+    request_id: &str,
+    error_handling: Option<&ErrorHandlingPolicy>,
+    client_ip: Option<IpAddr>,
+    path_params: &HashMap<String, String>,
+    auth_identity: Option<&AuthIdentity>,
+) -> FailToProxy {
+    let Some(base_spec) = ProblemSpec::from_pingora_error(err) else {
         return FailToProxy {
             error_code: 0,
             can_reuse_downstream: false,
         };
     };
 
-    let instance = session.req_header().uri.path().to_string();
-    if let Err(write_err) = write_problem_response(session, spec, &instance, request_id).await {
+    let (instance, spec) = {
+        let req_header = session.req_header();
+        let var_ctx = VariableContext::new(
+            request_id,
+            client_ip,
+            &req_header.headers,
+            req_header.uri.query(),
+            path_params,
+            auth_identity,
+        );
+        (
+            req_header.uri.path().to_string(),
+            base_spec.with_error_policy(error_handling, Some(&var_ctx)),
+        )
+    };
+
+    if let Err(write_err) =
+        write_problem_response(session, spec.clone(), &instance, request_id).await
+    {
         warn!(
             request_id = %request_id,
             error = %write_err,
@@ -252,6 +354,7 @@ mod tests {
                 status_code: None,
                 headers: None,
                 body: None,
+                rules: None,
             },
             effective_policy: EffectivePolicy {
                 transport: TransportPolicy {
@@ -281,6 +384,7 @@ mod tests {
                 error_handling: ErrorHandlingPolicy {
                     format: ErrorFormat::Rfc7807,
                     hide_upstream_details: true,
+                    custom_responses: None,
                 },
             },
         }
@@ -595,6 +699,191 @@ mod tests {
         .await;
         assert_eq!(s_504, 504);
         assert_rfc7807_response(&h_504, &b_504, 504, "/v1/timeout");
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn applies_custom_rfc7807_error_templates_per_status() {
+        use crate::config::CustomErrorTemplate;
+
+        let dead_port = {
+            let probe = TcpListener::bind("127.0.0.1:0").await.expect("probe");
+            probe.local_addr().expect("probe addr").port()
+        };
+        let slow_addr =
+            spawn_custom_upstream("200 OK", r#"{"ok":true}"#, Duration::from_millis(350)).await;
+
+        let mut custom_responses = HashMap::new();
+        custom_responses.insert(
+            "401".to_string(),
+            CustomErrorTemplate {
+                problem_type: Some("https://api.acme.test/errors/missing-token".to_string()),
+                title: Some("Acme Authentication Required".to_string()),
+                detail: Some("Provide a valid X-API-Key header for /secure".to_string()),
+            },
+        );
+        custom_responses.insert(
+            "403".to_string(),
+            CustomErrorTemplate {
+                problem_type: Some("https://api.acme.test/errors/app-denied".to_string()),
+                title: Some("Acme Access Denied".to_string()),
+                detail: Some("Consumer lacks subscription on this API".to_string()),
+            },
+        );
+        custom_responses.insert(
+            "429".to_string(),
+            CustomErrorTemplate {
+                problem_type: Some("https://api.acme.test/errors/quota".to_string()),
+                title: Some("Quota Exhausted".to_string()),
+                detail: Some("Rate limit exceeded (req=${system.request_id})".to_string()),
+            },
+        );
+        custom_responses.insert(
+            "502".to_string(),
+            CustomErrorTemplate {
+                problem_type: Some("https://api.acme.test/errors/backend-down".to_string()),
+                title: Some("Acme Upstream Unavailable".to_string()),
+                detail: Some("Orders service is temporarily unreachable".to_string()),
+            },
+        );
+        custom_responses.insert(
+            "504".to_string(),
+            CustomErrorTemplate {
+                problem_type: Some("https://api.acme.test/errors/backend-slow".to_string()),
+                title: Some("Acme Upstream Timeout".to_string()),
+                detail: Some("Orders service timed out before responding".to_string()),
+            },
+        );
+
+        let custom_error_policy = ErrorHandlingPolicy {
+            format: ErrorFormat::Rfc7807,
+            hide_upstream_details: true,
+            custom_responses: Some(custom_responses),
+        };
+
+        // Unit verify 429 custom template + variable interpolation
+        let req_hdr = pingora::http::RequestHeader::build("GET", b"/v1/quota", None).expect("hdr");
+        let empty_params = HashMap::new();
+        let var_ctx = VariableContext::new(
+            "req-429-test",
+            None,
+            &req_hdr.headers,
+            None,
+            &empty_params,
+            None,
+        );
+        let spec_429 = ProblemSpec::for_status(429)
+            .with_error_policy(Some(&custom_error_policy), Some(&var_ctx));
+        assert_eq!(spec_429.status, 429);
+        assert_eq!(spec_429.problem_type, "https://api.acme.test/errors/quota");
+        assert_eq!(spec_429.title, "Quota Exhausted");
+        assert_eq!(spec_429.detail, "Rate limit exceeded (req=req-429-test)");
+
+        let mut applications = HashMap::new();
+        applications.insert(
+            "app_other".to_string(),
+            ApplicationConfig {
+                api_key_hashes: vec![hash_api_key("other-key")],
+                plan_rate_limit_rpm: None,
+                plan_monthly_quota: None,
+            },
+        );
+
+        let mut rt_secure = make_route(
+            "rt_custom_auth",
+            HttpMethod::Get,
+            "/v1/custom-secure",
+            &format!("http://{slow_addr}"),
+            1000,
+            Some(IdentifyAndAuthorizePolicy {
+                methods: vec![AuthMethod::ApiKey],
+                lookup_mode: LookupMode::RegisteredApps,
+                api_key_header: Some("X-API-Key".to_string()),
+                allowed_app_ids: vec!["app_allowed_only".to_string()],
+                ..Default::default()
+            }),
+        );
+        rt_secure.effective_policy.error_handling = custom_error_policy.clone();
+
+        let mut rt_dead = make_route(
+            "rt_custom_dead",
+            HttpMethod::Get,
+            "/v1/custom-dead",
+            &format!("http://127.0.0.1:{dead_port}"),
+            1000,
+            None,
+        );
+        rt_dead.effective_policy.error_handling = custom_error_policy.clone();
+
+        let mut rt_timeout = make_route(
+            "rt_custom_timeout",
+            HttpMethod::Get,
+            "/v1/custom-timeout",
+            &format!("http://{slow_addr}"),
+            100,
+            None,
+        );
+        rt_timeout.effective_policy.error_handling = custom_error_policy;
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "d".repeat(64)),
+            generated_at: "2026-12-05T04:50:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![rt_secure, rt_dead, rt_timeout],
+            applications,
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        // 1) 401 customized
+        let (s_401, h_401, b_401) = send_raw(
+            proxy_addr,
+            "GET /v1/custom-secure HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_401, 401);
+        assert_rfc7807_response(&h_401, &b_401, 401, "/v1/custom-secure");
+        let p_401: Value = serde_json::from_str(&b_401).expect("401 json");
+        assert_eq!(p_401["type"], "https://api.acme.test/errors/missing-token");
+        assert_eq!(p_401["title"], "Acme Authentication Required");
+
+        // 2) 403 customized
+        let (s_403, h_403, b_403) = send_raw(
+            proxy_addr,
+            "GET /v1/custom-secure HTTP/1.1\r\nHost: localhost\r\nX-API-Key: other-key\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_403, 403);
+        assert_rfc7807_response(&h_403, &b_403, 403, "/v1/custom-secure");
+        let p_403: Value = serde_json::from_str(&b_403).expect("403 json");
+        assert_eq!(p_403["type"], "https://api.acme.test/errors/app-denied");
+        assert_eq!(p_403["title"], "Acme Access Denied");
+
+        // 3) 502 customized
+        let (s_502, h_502, b_502) = send_raw(
+            proxy_addr,
+            "GET /v1/custom-dead HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_502, 502);
+        assert_rfc7807_response(&h_502, &b_502, 502, "/v1/custom-dead");
+        let p_502: Value = serde_json::from_str(&b_502).expect("502 json");
+        assert_eq!(p_502["type"], "https://api.acme.test/errors/backend-down");
+        assert_eq!(p_502["title"], "Acme Upstream Unavailable");
+
+        // 4) 504 customized
+        let (s_504, h_504, b_504) = send_raw(
+            proxy_addr,
+            "GET /v1/custom-timeout HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_504, 504);
+        assert_rfc7807_response(&h_504, &b_504, 504, "/v1/custom-timeout");
+        let p_504: Value = serde_json::from_str(&b_504).expect("504 json");
+        assert_eq!(p_504["type"], "https://api.acme.test/errors/backend-slow");
+        assert_eq!(p_504["title"], "Acme Upstream Timeout");
 
         let _ = shutdown_tx.send(true);
     }

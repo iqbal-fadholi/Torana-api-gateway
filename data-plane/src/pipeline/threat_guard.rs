@@ -1,5 +1,6 @@
 use crate::config::GlobalThreatProtection;
 use crate::pipeline::error_handler::ProblemSpec;
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Reason a request was rejected by Stage 1 Threat Protection.
@@ -17,22 +18,28 @@ impl ThreatViolation {
         match self {
             Self::DeniedIp { .. } => ProblemSpec {
                 status: 403,
-                problem_type: "https://custom-api-gateway.internal/errors/ip-denied",
-                title: "Forbidden",
-                detail: "Client IP address is denied by gateway threat protection policy",
+                problem_type: Cow::Borrowed("https://custom-api-gateway.internal/errors/ip-denied"),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed(
+                    "Client IP address is denied by gateway threat protection policy",
+                ),
             },
             Self::InvalidContentLength => ProblemSpec {
                 status: 400,
-                problem_type: "https://custom-api-gateway.internal/errors/invalid-content-length",
-                title: "Bad Request",
-                detail: "Invalid Content-Length header",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/invalid-content-length",
+                ),
+                title: Cow::Borrowed("Bad Request"),
+                detail: Cow::Borrowed("Invalid Content-Length header"),
             },
             Self::PayloadTooLarge { .. } => ProblemSpec::for_status(413),
             Self::JsonDepthExceeded { .. } => ProblemSpec {
                 status: 400,
-                problem_type: "https://custom-api-gateway.internal/errors/json-depth-exceeded",
-                title: "Bad Request",
-                detail: "JSON payload exceeds the maximum allowed nesting depth",
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/json-depth-exceeded",
+                ),
+                title: Cow::Borrowed("Bad Request"),
+                detail: Cow::Borrowed("JSON payload exceeds the maximum allowed nesting depth"),
             },
         }
     }
@@ -304,6 +311,7 @@ mod tests {
                     status_code: None,
                     headers: None,
                     body: None,
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport: TransportPolicy {
@@ -333,6 +341,7 @@ mod tests {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],

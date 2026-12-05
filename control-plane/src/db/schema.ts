@@ -42,6 +42,17 @@ export const routes = pgTable(
       status_code?: number;
       headers?: Record<string, string>;
       body?: unknown;
+      rules?: Array<{
+        match?: {
+          source: "HEADER" | "QUERY" | "JWT_CLAIM";
+          key: string;
+          operator?: "EQUALS" | "PREFIX" | "REGEX" | "EXISTS";
+          value?: string;
+        };
+        status_code?: number;
+        headers?: Record<string, string>;
+        body?: unknown;
+      }>;
     } | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

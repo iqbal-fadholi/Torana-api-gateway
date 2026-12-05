@@ -39,11 +39,26 @@ export const updateApiSchema = createApiSchema
     message: "At least one field must be provided",
   });
 
+export const mockRuleMatchSchema = z.object({
+  source: z.enum(["HEADER", "QUERY", "JWT_CLAIM"]),
+  key: z.string().min(1),
+  operator: z.enum(["EQUALS", "PREFIX", "REGEX", "EXISTS"]).optional(),
+  value: z.string().optional(),
+});
+
+export const mockRuleSchema = z.object({
+  match: mockRuleMatchSchema.optional(),
+  status_code: z.number().int().min(100).max(599).optional(),
+  headers: z.record(z.string()).optional(),
+  body: z.unknown().optional(),
+});
+
 export const mockResponseSchema = z
   .object({
     status_code: z.number().int().min(100).max(599).optional(),
     headers: z.record(z.string()).optional(),
     body: z.unknown().optional(),
+    rules: z.array(mockRuleSchema).optional(),
   })
   .nullable()
   .optional();

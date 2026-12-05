@@ -12,7 +12,7 @@ use crate::config::state::{GatewayRuntimeState, SharedGatewayState};
 use crate::config::{HttpMethod, RouteSpec, UpstreamTarget};
 use crate::pipeline::auth::{authenticate_request_with_ip, AuthIdentity, JwksCache};
 use crate::pipeline::error_handler::{
-    handle_fail_to_proxy, sanitize_response_headers, write_problem_response,
+    handle_fail_to_proxy_with_policy, sanitize_response_headers, write_problem_response,
     write_problem_response_with_headers, ProblemSpec,
 };
 use crate::pipeline::request_transform::{
@@ -34,7 +34,7 @@ use crate::pipeline::traffic::{
     build_cache_key, enforce_global_rps_limit, enforce_rate_limits, send_cached_response,
     AnalyticsEvent, CachedHttpResponse, RedisTrafficClient,
 };
-use crate::pipeline::transport::enforce_transport;
+use crate::pipeline::transport::{enforce_transport_with_problem, https_required_problem};
 use crate::telemetry::{build_access_log, emit_access_log};
 use crate::variables::VariableContext;
 use async_trait::async_trait;
@@ -338,13 +338,27 @@ impl ProxyHttp for GatewayProxy {
         let trust_xff = threat_policy.trust_x_forwarded_for;
 
         // Stage 2: Transport Enforcement (require_https / X-Forwarded-Proto)
-        if let Some(status) = enforce_transport(
+        let transport_problem = {
+            let req_header = session.req_header();
+            let var_ctx = VariableContext::new(
+                &ctx.request_id,
+                ctx.client_ip,
+                &req_header.headers,
+                req_header.uri.query(),
+                &path_params,
+                None,
+            );
+            https_required_problem()
+                .with_error_policy(Some(&route.effective_policy.error_handling), Some(&var_ctx))
+        };
+        if let Some(status) = enforce_transport_with_problem(
             session,
             &route.effective_policy.transport,
             trust_xff,
             &path,
             &path_and_query,
             &ctx.request_id,
+            Some(transport_problem),
         )
         .await?
         {
@@ -368,7 +382,21 @@ impl ProxyHttp for GatewayProxy {
                     ctx.auth_identity = Some(identity);
                 }
                 Err(auth_err) => {
-                    let spec = auth_err.problem_spec();
+                    let spec = {
+                        let req_header = session.req_header();
+                        let var_ctx = VariableContext::new(
+                            &ctx.request_id,
+                            ctx.client_ip,
+                            &req_header.headers,
+                            req_header.uri.query(),
+                            &path_params,
+                            None,
+                        );
+                        auth_err.problem_spec().with_error_policy(
+                            Some(&route.effective_policy.error_handling),
+                            Some(&var_ctx),
+                        )
+                    };
                     ctx.final_status = spec.status;
                     session.set_keepalive(None);
                     write_problem_response(session, spec, &path, &ctx.request_id).await?;
@@ -409,11 +437,26 @@ impl ProxyHttp for GatewayProxy {
                 }
                 Err(outcome) => {
                     let retry_str = outcome.retry_after_secs.to_string();
-                    ctx.final_status = 429;
+                    let spec = {
+                        let req_header = session.req_header();
+                        let var_ctx = VariableContext::new(
+                            &ctx.request_id,
+                            ctx.client_ip,
+                            &req_header.headers,
+                            req_header.uri.query(),
+                            &ctx.path_params,
+                            ctx.auth_identity.as_ref(),
+                        );
+                        ProblemSpec::for_status(429).with_error_policy(
+                            Some(&route.effective_policy.error_handling),
+                            Some(&var_ctx),
+                        )
+                    };
+                    ctx.final_status = spec.status;
                     session.set_keepalive(None);
                     write_problem_response_with_headers(
                         session,
-                        ProblemSpec::for_status(429),
+                        spec,
                         &path,
                         &ctx.request_id,
                         &[
@@ -984,7 +1027,20 @@ impl ProxyHttp for GatewayProxy {
         e: &Error,
         ctx: &mut Self::CTX,
     ) -> FailToProxy {
-        let res = handle_fail_to_proxy(session, e, &ctx.request_id).await;
+        let error_handling = ctx
+            .matched_route
+            .as_ref()
+            .map(|r| &r.effective_policy.error_handling);
+        let res = handle_fail_to_proxy_with_policy(
+            session,
+            e,
+            &ctx.request_id,
+            error_handling,
+            ctx.client_ip,
+            &ctx.path_params,
+            ctx.auth_identity.as_ref(),
+        )
+        .await;
         ctx.final_status = res.error_code;
         res
     }

@@ -39,7 +39,28 @@
               "enabled": { "type": "boolean" },
               "status_code": { "type": "integer", "minimum": 100, "maximum": 599 },
               "headers": { "type": "object", "additionalProperties": { "type": "string" } },
-              "body": {}
+              "body": {},
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "match": {
+                      "type": "object",
+                      "required": ["source", "key"],
+                      "properties": {
+                        "source": { "type": "string", "enum": ["HEADER", "QUERY", "JWT_CLAIM"] },
+                        "key": { "type": "string", "minLength": 1 },
+                        "operator": { "type": "string", "enum": ["EQUALS", "PREFIX", "REGEX", "EXISTS"] },
+                        "value": { "type": "string" }
+                      }
+                    },
+                    "status_code": { "type": "integer", "minimum": 100, "maximum": 599 },
+                    "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "body": {}
+                  }
+                }
+              }
             }
           },
           "effective_policy": {
@@ -236,7 +257,18 @@
                 "required": ["format", "hide_upstream_details"],
                 "properties": {
                   "format": { "type": "string", "enum": ["RFC7807"] },
-                  "hide_upstream_details": { "type": "boolean" }
+                  "hide_upstream_details": { "type": "boolean" },
+                  "custom_responses": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "type": { "type": "string" },
+                        "title": { "type": "string" },
+                        "detail": { "type": "string" }
+                      }
+                    }
+                  }
                 }
               }
             }

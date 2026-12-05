@@ -4,15 +4,16 @@ use http::Uri;
 use pingora::http::ResponseHeader;
 use pingora::proxy::Session;
 use pingora::Result;
+use std::borrow::Cow;
 
 /// Returns the sanitized RFC 7807 [`ProblemSpec`] used when plain HTTP traffic
 /// is rejected on a route that requires HTTPS.
 pub fn https_required_problem() -> ProblemSpec {
     ProblemSpec {
         status: 403,
-        problem_type: "https://custom-api-gateway.internal/errors/https-required",
-        title: "Forbidden",
-        detail: "HTTPS is required to access this route",
+        problem_type: Cow::Borrowed("https://custom-api-gateway.internal/errors/https-required"),
+        title: Cow::Borrowed("Forbidden"),
+        detail: Cow::Borrowed("HTTPS is required to access this route"),
     }
 }
 
@@ -95,13 +96,16 @@ pub fn extract_redirect_location(
 ///
 /// Returns `Ok(Some(status))` when the request was terminated (403 RFC 7807 or
 /// 308 redirect), or `Ok(None)` when the request may proceed.
-pub async fn enforce_transport(
+/// Evaluates Stage 2 Transport enforcement and applies `problem_override`
+/// (resolved against Stage 8 `custom_responses`) when terminating with `403`.
+pub async fn enforce_transport_with_problem(
     session: &mut Session,
     policy: &TransportPolicy,
     trust_x_forwarded_for: bool,
     path: &str,
     path_and_query: &str,
     request_id: &str,
+    problem_override: Option<ProblemSpec>,
 ) -> Result<Option<u16>> {
     if !policy.require_https || is_request_https(session, trust_x_forwarded_for) {
         return Ok(None);
@@ -131,8 +135,29 @@ pub async fn enforce_transport(
     }
 
     session.set_keepalive(None);
-    write_problem_response(session, https_required_problem(), path, request_id).await?;
+    let spec = problem_override.unwrap_or_else(https_required_problem);
+    write_problem_response(session, spec, path, request_id).await?;
     Ok(Some(403))
+}
+
+pub async fn enforce_transport(
+    session: &mut Session,
+    policy: &TransportPolicy,
+    trust_x_forwarded_for: bool,
+    path: &str,
+    path_and_query: &str,
+    request_id: &str,
+) -> Result<Option<u16>> {
+    enforce_transport_with_problem(
+        session,
+        policy,
+        trust_x_forwarded_for,
+        path,
+        path_and_query,
+        request_id,
+        None,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -219,6 +244,7 @@ mod transport_and_global_rps {
                     status_code: None,
                     headers: None,
                     body: None,
+                    rules: None,
                 },
                 effective_policy: EffectivePolicy {
                     transport,
@@ -245,6 +271,7 @@ mod transport_and_global_rps {
                     error_handling: ErrorHandlingPolicy {
                         format: ErrorFormat::Rfc7807,
                         hide_upstream_details: true,
+                        custom_responses: None,
                     },
                 },
             }],

@@ -27,7 +27,7 @@ Send caller identity using HTTP headers:
 | Resource / Endpoint | Methods | Query / Body Highlights | Required Privilege (Mutate) |
 | --- | --- | --- | --- |
 | `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `slug` (`^[a-z0-9-]+$`), `version`, `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `basePath` (`/...`), `status` (`DRAFT\|ACTIVE\|DEPRECATED`), `tags` | `MANAGE_APIS` |
-| `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`) | `MANAGE_APIS` |
+| `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`, `rules[]`) | `MANAGE_APIS` |
 | `/api/v1/openapi/import` | `POST` | `spec` (JSON object or string, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |
 | `/api/v1/policies`, `/api/v1/policies/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `scopeType` (`GLOBAL\|API\|RESOURCE\|METHOD`), `scopeId`, `stage` (`1..8`), `policyType`, `configJson`, `enabled`, `priority` | `MANAGE_POLICIES` (or `MANAGE_SECURITY` for Stage 1 / Threat) |
 | `/api/v1/policy-templates`, `/api/v1/policy-templates/[id]` | `GET`, `POST`, `DELETE` | `name`, `description`, `policiesJson[]` (`stage`, `policy_type`, `config_json`, `enabled`) | `MANAGE_POLICIES` / `MANAGE_SECURITY` |
@@ -72,7 +72,7 @@ When publishing a snapshot via `POST /api/v1/snapshots/publish`:
 
 ## RFC 7807 Error Contract (Data Plane)
 
-All Data Plane error responses (`400`, `401`, `403`, `404`, `413`, `429`, `502`, `504`) return `Content-Type: application/problem+json`, `Cache-Control: no-store`, an `X-Request-ID` header, and zero upstream details:
+All Data Plane error responses (`400`, `401`, `403`, `404`, `413`, `429`, `502`, `504`) return `Content-Type: application/problem+json`, `Cache-Control: no-store`, an `X-Request-ID` header, and zero upstream details (when route-level Stage 8 `error_handling.custom_responses` is configured for a status code or `"default"`, its `type`, `title`, and `detail` override the default values below):
 
 ```json
 {
