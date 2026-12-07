@@ -1657,6 +1657,132 @@ textarea {
   font-weight: 600;
 }
 
+/* M11-02: Interactive Mini-Diagrams & Dry-Run Request Simulator */
+.gw-diagram-card {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gw-diagram-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.gw-mini-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.gw-sim-card {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gw-sim-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gw-sim-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.gw-sim-scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.gw-sim-scenario-btn {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gw-sim-scenario-btn.active {
+  background: var(--blue-primary);
+  border-color: var(--blue-primary);
+  color: #ffffff;
+}
+
+.gw-sim-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gw-sim-step {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #ffffff;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gw-sim-step.pass {
+  border-color: #86efac;
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.gw-sim-step.modified {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.gw-sim-step.blocked {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.gw-sim-step.skipped {
+  border-style: dashed;
+  background: #f8fafc;
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+.gw-sim-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.gw-sim-step-desc {
+  line-height: 1.35;
+}
+
 @media (max-width: 1080px) {
   .gw-designer-layout {
     flex-direction: column;

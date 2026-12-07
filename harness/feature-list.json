@@ -558,9 +558,9 @@
         "Interactive Dry-Run Simulator memungkinkan pengguna memilih skenario (Valid, Tanpa API Key, Rate Limited, IP Diblokir, Upstream Timeout) dan menyorot jalur eksekusi tahap demi tahap dengan penjelasan ramah"
       ],
       "verification_command": "pnpm --dir control-plane test simulator",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-07T22:51:00+07:00",
+      "notes": "Implemented pure pipeline simulator & waterfall/split math in control-plane/src/lib/pipeline-simulator.ts, interactive inline SVG mini-diagrams (PipelinePositionSvg, ScopePrecedenceWaterfallSvg, DynamicRateCanarySvg) and 5-scenario DryRunSimulator in control-plane/src/components/GuideDiagrams.tsx, and wired live draft metrics into PolicyDesigner.tsx Guide tab. Verified via pnpm --dir control-plane test simulator (4/4) and ./harness/verify.sh M11."
     },
     {
       "id": "M11-03",

@@ -12,6 +12,12 @@ import {
   type QuickFixSuggestion,
 } from "@/lib/policy-designer-helpers";
 import { getStageGuide, type StagePolicyGuide } from "@/lib/policy-guides";
+import {
+  DryRunSimulator,
+  DynamicRateCanarySvg,
+  PipelinePositionSvg,
+  ScopePrecedenceWaterfallSvg,
+} from "./GuideDiagrams";
 import HelpTooltip from "./HelpTooltip";
 import { AlertIcon, CheckCircleIcon, ChevronDownIcon, StageIcon } from "./icons";
 import {
@@ -267,6 +273,23 @@ export default function PolicyDesigner({
   const activeStageGuide = useMemo(() => getStageGuide(selectedStage), [selectedStage]);
   const activeStageInfo = stageSummaryMap.get(selectedStage);
 
+  const configuredStagesList = useMemo(() => {
+    const nums: number[] = [];
+    for (const def of STAGE_DEFINITIONS) {
+      const info = stageSummaryMap.get(def.stage);
+      if (info?.enabledWinning || def.stage === 7 || def.stage === 8) {
+        nums.push(def.stage);
+      }
+    }
+    return nums;
+  }, [stageSummaryMap]);
+
+  const activeRouteObj = useMemo(
+    () =>
+      target.kind === "ROUTE" ? routes.find((r) => r.id === target.routeId) ?? null : null,
+    [routes, target]
+  );
+
   const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
   const [editScopeType, setEditScopeType] = useState<PolicyScopeType>("METHOD");
   const [editEnabled, setEditEnabled] = useState<boolean>(true);
@@ -290,6 +313,18 @@ export default function PolicyDesigner({
     priority: 0,
     json: JSON.stringify(activeStageDef.defaultConfig, null, 2),
   });
+
+  const liveStageConfigs = useMemo(() => {
+    const map: Record<number, Record<string, unknown> | null> = {};
+    for (const def of STAGE_DEFINITIONS) {
+      if (expandedStage === def.stage) {
+        map[def.stage] = draftConfig;
+      } else {
+        map[def.stage] = stageSummaryMap.get(def.stage)?.enabledWinning?.configJson ?? null;
+      }
+    }
+    return map;
+  }, [draftConfig, expandedStage, stageSummaryMap]);
 
   // Reset accordion on Target switch; auto-expand first conflict stage when preview arrives
   const targetIdentityKey =
@@ -1074,6 +1109,22 @@ export default function PolicyDesigner({
               ))}
             </div>
 
+            <PipelinePositionSvg
+              activeStage={selectedStage}
+              configuredStages={configuredStagesList}
+              onSelectStage={(s) => setGuideFocusStage(s)}
+            />
+
+            <ScopePrecedenceWaterfallSvg
+              stage={selectedStage}
+              matchingPolicies={activeStageInfo?.allMatching ?? []}
+            />
+
+            <DynamicRateCanarySvg
+              stage5Config={liveStageConfigs[5]}
+              stage6Config={liveStageConfigs[6]}
+            />
+
             <div className="gw-guide-section">
               <div className="gw-guide-section-title">What does this stage do?</div>
               <div className="gw-guide-callout">{activeStageGuide.whatDoesItDo}</div>
@@ -1152,6 +1203,8 @@ export default function PolicyDesigner({
                 </div>
               )}
             </div>
+
+            <DryRunSimulator route={activeRouteObj} stageConfigs={liveStageConfigs} />
           </div>
         ) : inspectorTab === "effective" ? (
           <div className="gw-inspector-body">
