@@ -526,6 +526,60 @@
       "status": "verified",
       "verified_at": "2026-12-05T06:38:08Z",
       "notes": "Implemented lock-free atomic GatewayMetrics and Prometheus /metrics endpoint on GATEWAY_ADMIN_ADDR in Rust Data Plane, plus time-series buckets (throughput, error rate, p95 latency) with API/Consumer filters in Control Plane AnalyticsView. Verified cleanly with ./harness/verify.sh all."
+    },
+    {
+      "id": "M11-01",
+      "milestone": "M11",
+      "title": "Guided Mode Toggle, Contextual 'Guide' Tab (8 Stages) & Field-Level Helper Tooltips",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M9-01"
+      ],
+      "acceptance_criteria": [
+        "Tersedia toggle global Guided Mode (ON/OFF, default ON, tersimpan di localStorage) di header bar",
+        "Katalog control-plane/src/lib/policy-guides.ts menyediakan penjelasan bahasa sederhana, tips best practice, jebakan umum, contoh Before/After, dan 1-click Apply Example untuk seluruh 8 tahap policy",
+        "Tab Guide di panel kanan PolicyDesigner dan ikon ? popover tooltip pada field teknis bekerja responsif"
+      ],
+      "verification_command": "pnpm --dir control-plane test guides",
+      "status": "verified",
+      "verified_at": "2026-12-07T22:49:00+07:00",
+      "notes": "Implemented global Guided Mode (ON/OFF, localStorage gw_guided_mode, default ON) in GatewayConsole header, structured 8-stage educational catalog & field tooltips in control-plane/src/lib/policy-guides.ts, contextual Guide tab with What does this stage do / How Data Flows / Quick Tip / Common Pitfalls / Before-After / 1-click Apply Safe Example in PolicyDesigner.tsx, and responsive ? HelpTooltip popovers across PolicyDesigner, ApisView, AliasesView, and ConsumersView. Verified via pnpm --dir control-plane test guides (3/3) and ./harness/verify.sh M11."
+    },
+    {
+      "id": "M11-02",
+      "milestone": "M11",
+      "title": "Interactive Mini-Diagrams (Pipeline, Scope Precedence, Rate Limit/Canary) & Dry-Run Request Simulator",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M11-01"
+      ],
+      "acceptance_criteria": [
+        "Tab Guide menampilkan inline SVG mini-diagram dinamis: posisi tahap aktif di 8-stage pipeline, Scope Precedence Waterfall aktual route, dan visualisasi dinamis Rate Limit / Canary Split",
+        "Interactive Dry-Run Simulator memungkinkan pengguna memilih skenario (Valid, Tanpa API Key, Rate Limited, IP Diblokir, Upstream Timeout) dan menyorot jalur eksekusi tahap demi tahap dengan penjelasan ramah"
+      ],
+      "verification_command": "pnpm --dir control-plane test simulator",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
+    },
+    {
+      "id": "M11-03",
+      "milestone": "M11",
+      "title": "First-Run Onboarding Checklist, Use-Case Recipe Playbooks & Searchable Quick Glossary",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M11-02",
+        "M9-03"
+      ],
+      "acceptance_criteria": [
+        "Dashboard menampilkan First-Run Onboarding Checklist (4 langkah) yang otomatis tercentang sesuai state DB aktual dan dapat di-dismiss",
+        "Galeri Playbooks & Recipes menyediakan minimal 4 skenario siap pakai dengan diagram mini dan tombol Terapkan Recipe",
+        "Searchable Quick Glossary (Cmd+K / tombol Help) menjelaskan istilah API Gateway (JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket) secara instan"
+      ],
+      "verification_command": "./harness/verify.sh M11",
+      "status": "pending",
+      "verified_at": null,
+      "notes": ""
     }
   ],
   "phase_2_plan": "docs/phase-2-enhancement-plan.md"

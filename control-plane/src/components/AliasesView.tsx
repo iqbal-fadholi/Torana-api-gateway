@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import HelpTooltip from "./HelpTooltip";
 import type { AliasRecord, EnvName } from "./types";
 
 interface AliasesViewProps {
   env: EnvName;
   aliases: AliasRecord[];
+  guidedMode?: boolean;
   busy: boolean;
   onCreateAlias: (input: { name: string; value: string; isSecret: boolean }) => Promise<void>;
   onDeleteAlias: (id: string) => Promise<void>;
@@ -14,6 +16,7 @@ interface AliasesViewProps {
 export default function AliasesView({
   env,
   aliases,
+  guidedMode = true,
   busy,
   onCreateAlias,
   onDeleteAlias,
@@ -46,7 +49,10 @@ export default function AliasesView({
             }}
           >
             <div className="gw-field">
-              <label>Alias Name (UPPER_SNAKE_CASE)</label>
+              <label className="gw-label-with-help">
+                Alias Name (UPPER_SNAKE_CASE)
+                <HelpTooltip fieldKey="alias_syntax" guidedMode={guidedMode} />
+              </label>
               <input
                 className="gw-input gw-mono"
                 value={name}
@@ -66,7 +72,10 @@ export default function AliasesView({
               />
             </div>
             <div className="gw-toggle-row" style={{ marginBottom: "12px" }}>
-              <span className="gw-toggle-row-label">Mask & encrypt as secret</span>
+              <span className="gw-toggle-row-label gw-label-with-help">
+                Mask & encrypt as secret
+                <HelpTooltip fieldKey="alias_secret" guidedMode={guidedMode} />
+              </span>
               <button
                 type="button"
                 className={`gw-switch blue ${isSecret ? "on" : ""}`}

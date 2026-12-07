@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import HelpTooltip from "./HelpTooltip";
 import type {
   ApiRecord,
   ApplicationRecord,
@@ -15,6 +16,7 @@ interface ConsumersViewProps {
   packages: PackageRecord[];
   plans: PlanRecord[];
   subscriptions: SubscriptionRecord[];
+  guidedMode?: boolean;
   busy: boolean;
   onCreateApp: (input: { name: string; apiKey?: string }) => Promise<void>;
   onRotateAppKey?: (input: { appId: string; gracePeriodHours: number }) => Promise<void>;
@@ -35,6 +37,7 @@ export default function ConsumersView({
   packages,
   plans,
   subscriptions,
+  guidedMode = true,
   busy,
   onCreateApp,
   onRotateAppKey,
@@ -145,7 +148,12 @@ export default function ConsumersView({
                     <tr>
                       <th>Application</th>
                       <th>Status</th>
-                      <th>Active Keys & Rotation</th>
+                      <th>
+                        <span className="gw-label-with-help">
+                          Active Keys &amp; Rotation
+                          <HelpTooltip fieldKey="api_key_grace" guidedMode={guidedMode} align="right" />
+                        </span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -357,7 +365,10 @@ export default function ConsumersView({
               </div>
               <div className="gw-grid-2" style={{ gap: "10px" }}>
                 <div className="gw-field">
-                  <label>Rate Limit (RPM)</label>
+                  <label className="gw-label-with-help">
+                    Rate Limit (RPM)
+                    <HelpTooltip fieldKey="plan_rate_limit_rpm" guidedMode={guidedMode} />
+                  </label>
                   <input
                     type="number"
                     className="gw-input"
@@ -366,7 +377,10 @@ export default function ConsumersView({
                   />
                 </div>
                 <div className="gw-field">
-                  <label>Monthly Quota</label>
+                  <label className="gw-label-with-help">
+                    Monthly Quota
+                    <HelpTooltip fieldKey="plan_monthly_quota" guidedMode={guidedMode} />
+                  </label>
                   <input
                     type="number"
                     className="gw-input"

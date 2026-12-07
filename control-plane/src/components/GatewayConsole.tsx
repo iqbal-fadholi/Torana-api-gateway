@@ -59,6 +59,7 @@ export default function GatewayConsole() {
   const [env, setEnv] = useState<EnvName>("DEV");
   const [nav, setNav] = useState<NavSection>("policies");
   const [activeActor, setActiveActor] = useState<string>("admin");
+  const [guidedMode, setGuidedMode] = useState<boolean>(true);
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
@@ -244,6 +245,31 @@ export default function GatewayConsole() {
       });
     }
   }, [activeActor, analyticsFilters, env, refreshPreview, selectedApiId]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("gw_guided_mode");
+      if (saved === "false" || saved === "0" || saved === "OFF") {
+        setGuidedMode(false);
+      } else if (saved === "true" || saved === "1" || saved === "ON") {
+        setGuidedMode(true);
+      }
+    } catch {
+      // Ignore storage access errors in restricted environments
+    }
+  }, []);
+
+  function toggleGuidedMode() {
+    setGuidedMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("gw_guided_mode", next ? "true" : "false");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     void loadAll();
@@ -567,6 +593,20 @@ export default function GatewayConsole() {
           </div>
 
           <div className="gw-topbar-right">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={guidedMode}
+              aria-label={`Guided Mode: ${guidedMode ? "ON" : "OFF"}`}
+              className={`gw-guided-pill ${guidedMode ? "on" : "off"}`}
+              onClick={toggleGuidedMode}
+              title="Toggle friendly explanations, tips, and field tooltips"
+            >
+              <span className={`gw-guided-switch ${guidedMode ? "on" : ""}`}>
+                <span className="gw-guided-thumb" />
+              </span>
+              <span>Guided Mode: {guidedMode ? "ON" : "OFF"}</span>
+            </button>
             <span className="gw-draft-pill">
               <span
                 className={
@@ -640,6 +680,7 @@ export default function GatewayConsole() {
                 ? [...snapshots].sort((a, b) => b.version - a.version)[0]
                 : null
             }
+            guidedMode={guidedMode}
             busy={busy}
             onSavePolicy={handleSavePolicy}
             onTogglePolicy={handleTogglePolicy}
@@ -657,6 +698,7 @@ export default function GatewayConsole() {
             apis={apis}
             routes={routes}
             selectedApiId={selectedApiId}
+            guidedMode={guidedMode}
             busy={busy}
             onSelectApi={setSelectedApiId}
             onOpenPlayground={(rt) => {
@@ -862,6 +904,7 @@ export default function GatewayConsole() {
           <AliasesView
             env={env}
             aliases={aliases}
+            guidedMode={guidedMode}
             busy={busy}
             onCreateAlias={async ({ name, value, isSecret }) => {
               try {
@@ -894,6 +937,7 @@ export default function GatewayConsole() {
             packages={packages}
             plans={plans}
             subscriptions={subscriptions}
+            guidedMode={guidedMode}
             busy={busy}
             onCreateApp={async ({ name, apiKey }) => {
               try {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Code2, GitCompare, Sparkles, Wrench } from "lucide-react";
+import { AlertTriangle, ArrowRight, BookOpen, Code2, ExternalLink, GitCompare, Lightbulb, Sparkles, Wrench } from "lucide-react";
 import {
   POLICY_PRESETS,
   computeJsonLineDiff,
@@ -11,6 +11,8 @@ import {
   type PolicyPreset,
   type QuickFixSuggestion,
 } from "@/lib/policy-designer-helpers";
+import { getStageGuide, type StagePolicyGuide } from "@/lib/policy-guides";
+import HelpTooltip from "./HelpTooltip";
 import { AlertIcon, CheckCircleIcon, ChevronDownIcon, StageIcon } from "./icons";
 import {
   STAGE_DEFINITIONS,
@@ -34,6 +36,7 @@ interface PolicyDesignerProps {
   target: DesignerTarget;
   preview: PreviewResult | null;
   latestSnapshot?: SnapshotRecord | null;
+  guidedMode?: boolean;
   busy: boolean;
   onSavePolicy: (params: {
     existingId?: string;
@@ -206,6 +209,7 @@ export default function PolicyDesigner({
   target,
   preview,
   latestSnapshot,
+  guidedMode = true,
   busy,
   onSavePolicy,
   onTogglePolicy,
@@ -221,11 +225,15 @@ export default function PolicyDesigner({
   const firstConflictStage = quickFixes[0]?.stage ?? (conflictCount > 0 ? 5 : null);
 
   const [expandedStage, setExpandedStage] = useState<number | null>(() => firstConflictStage);
+  const [guideFocusStage, setGuideFocusStage] = useState<number>(() => firstConflictStage ?? 3);
   const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | "COLLAPSE" | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<"effective" | "diff">("effective");
+  const [inspectorTab, setInspectorTab] = useState<"guide" | "effective" | "diff">(() =>
+    guidedMode ? "guide" : "effective"
+  );
   const [rawJsonMode, setRawJsonMode] = useState(false);
   const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
   const [applyingFixId, setApplyingFixId] = useState<string | null>(null);
+  const [appliedGuideNotice, setAppliedGuideNotice] = useState<string | null>(null);
 
   const stageSummaryMap = useMemo(() => {
     const map = new Map<
@@ -253,9 +261,10 @@ export default function PolicyDesigner({
     return map;
   }, [policies, routes, target]);
 
-  const selectedStage = expandedStage ?? 3;
+  const selectedStage = expandedStage ?? guideFocusStage;
   const activeStageDef =
     STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
+  const activeStageGuide = useMemo(() => getStageGuide(selectedStage), [selectedStage]);
   const activeStageInfo = stageSummaryMap.get(selectedStage);
 
   const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
@@ -373,6 +382,7 @@ export default function PolicyDesigner({
       currentSerializedConfig !== baselineSnapshot.json);
 
   function requestAccordionToggle(stageNum: number) {
+    setGuideFocusStage(stageNum);
     const nextGoal: number | "COLLAPSE" =
       expandedStage === stageNum ? "COLLAPSE" : stageNum;
     if (expandedStage !== null && isDirty) {
@@ -389,6 +399,45 @@ export default function PolicyDesigner({
     setPendingSwitchTarget(null);
     setRawJsonError(null);
     setExpandedStage(goal === "COLLAPSE" ? null : goal);
+  }
+
+  const pendingExampleRef = useRef<{ stage: number; configJson: Record<string, unknown> } | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (
+      pendingExampleRef.current &&
+      expandedStage === pendingExampleRef.current.stage
+    ) {
+      const { configJson } = pendingExampleRef.current;
+      pendingExampleRef.current = null;
+      const serialized = JSON.stringify(configJson, null, 2);
+      setDraftConfig(configJson);
+      setRawJsonText(serialized);
+      setRawJsonMode(false);
+      setEditEnabled(true);
+    }
+  }, [expandedStage]);
+
+  function handleApplySafeExample(guide: StagePolicyGuide) {
+    setGuideFocusStage(guide.stage);
+    const cloned = JSON.parse(JSON.stringify(guide.safeExample.configJson)) as Record<
+      string,
+      unknown
+    >;
+    if (expandedStage === guide.stage) {
+      setDraftConfig(cloned);
+      setRawJsonText(JSON.stringify(cloned, null, 2));
+      setRawJsonMode(false);
+      setEditEnabled(true);
+    } else {
+      pendingExampleRef.current = { stage: guide.stage, configJson: cloned };
+      setPendingSwitchTarget(null);
+      setExpandedStage(guide.stage);
+    }
+    setAppliedGuideNotice(`Applied Stage ${guide.stage} safe example to draft — review and click Save Changes.`);
+    setTimeout(() => setAppliedGuideNotice(null), 4000);
   }
 
   function updateDraft(patch: Record<string, unknown>) {
@@ -842,8 +891,9 @@ export default function PolicyDesigner({
                       {/* Scope & Raw JSON Switcher */}
                       <div className="gw-scope-meta-bar">
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: 1 }}>
-                          <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                             Scope:
+                            <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} />
                           </span>
                           <select
                             aria-label="Policy Scope"
@@ -909,6 +959,7 @@ export default function PolicyDesigner({
                           stage={def.stage}
                           config={draftConfig}
                           apps={apps}
+                          guidedMode={guidedMode}
                           onUpdate={updateDraft}
                         />
                       )}
@@ -959,9 +1010,19 @@ export default function PolicyDesigner({
         </div>
       </section>
 
-      {/* Right Effective JSON & Diff Inspector */}
+      {/* Right Guide, Effective JSON & Diff Inspector */}
       <aside className="gw-inspector">
         <div className="gw-inspector-tabs" role="tablist" aria-label="Effective Policy Inspector">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inspectorTab === "guide"}
+            className={`gw-inspector-tab ${inspectorTab === "guide" ? "active" : ""}`}
+            onClick={() => setInspectorTab("guide")}
+          >
+            <BookOpen size={14} strokeWidth={1.9} aria-hidden="true" />
+            <span>Guide</span>
+          </button>
           <button
             type="button"
             role="tab"
@@ -989,7 +1050,110 @@ export default function PolicyDesigner({
           </button>
         </div>
 
-        {inspectorTab === "effective" ? (
+        {inspectorTab === "guide" ? (
+          <div className="gw-inspector-body gw-guide-panel">
+            <div className="gw-inspector-heading" style={{ marginBottom: "8px" }}>
+              <h2>{activeStageGuide.title}</h2>
+              <span className="gw-stage-counter" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                Stage {activeStageGuide.stage} of 8
+                <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} align="right" />
+              </span>
+            </div>
+
+            <div className="gw-guide-stage-pills" aria-label="Select stage guide">
+              {STAGE_DEFINITIONS.map((s) => (
+                <button
+                  key={s.stage}
+                  type="button"
+                  className={`gw-guide-stage-pill ${selectedStage === s.stage ? "active" : ""}`}
+                  onClick={() => setGuideFocusStage(s.stage)}
+                  title={`${s.stage}. ${s.name}`}
+                >
+                  {s.stage}
+                </button>
+              ))}
+            </div>
+
+            <div className="gw-guide-section">
+              <div className="gw-guide-section-title">What does this stage do?</div>
+              <div className="gw-guide-callout">{activeStageGuide.whatDoesItDo}</div>
+              {guidedMode && (
+                <p className="gw-field-hint" style={{ marginTop: "6px" }}>
+                  <strong>When to enable:</strong> {activeStageGuide.whenToUse}
+                </p>
+              )}
+            </div>
+
+            <div className="gw-guide-section">
+              <div className="gw-guide-section-title">How Data Flows</div>
+              <div className="gw-guide-flow">
+                {activeStageGuide.dataFlowSteps.map((step, idx) => (
+                  <div key={step.label} className="gw-guide-flow-item">
+                    <div className="gw-guide-flow-box">
+                      <span className="gw-guide-flow-label">{step.label}</span>
+                      <span className="gw-guide-flow-detail">{step.detail}</span>
+                    </div>
+                    {idx < activeStageGuide.dataFlowSteps.length - 1 && (
+                      <ArrowRight size={13} className="gw-guide-flow-arrow" aria-hidden="true" />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="gw-guide-section">
+              <div className="gw-guide-section-title">Quick Tip</div>
+              <div className="gw-guide-tip-card">
+                <Lightbulb size={15} className="gw-guide-tip-icon" aria-hidden="true" />
+                <span>{activeStageGuide.quickTip}</span>
+              </div>
+            </div>
+
+            <div className="gw-guide-section">
+              <div className="gw-guide-section-title">Common Pitfalls</div>
+              <ul className="gw-guide-pitfalls">
+                {activeStageGuide.commonPitfalls.map((pitfall, idx) => (
+                  <li key={idx}>
+                    <AlertTriangle size={12} aria-hidden="true" />
+                    <span>{pitfall}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="gw-guide-section">
+              <div className="gw-guide-section-title">Before / After Example</div>
+              <div className="gw-guide-before-after">
+                <div className="gw-guide-code-col">
+                  <div className="gw-guide-code-label before">
+                    {activeStageGuide.beforeAfter.beforeLabel}
+                  </div>
+                  <pre className="gw-guide-code">{activeStageGuide.beforeAfter.beforeCode}</pre>
+                </div>
+                <div className="gw-guide-code-col">
+                  <div className="gw-guide-code-label after">
+                    {activeStageGuide.beforeAfter.afterLabel}
+                  </div>
+                  <pre className="gw-guide-code">{activeStageGuide.beforeAfter.afterCode}</pre>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gw-btn gw-guide-apply-btn"
+                disabled={busy}
+                onClick={() => handleApplySafeExample(activeStageGuide)}
+              >
+                <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
+                <span>{activeStageGuide.safeExample.label}</span>
+              </button>
+              {appliedGuideNotice && (
+                <div className="gw-guide-applied-msg" role="status">
+                  {appliedGuideNotice}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : inspectorTab === "effective" ? (
           <div className="gw-inspector-body">
             <div className="gw-inspector-heading" style={{ marginBottom: "10px" }}>
               <h2>Compiled Effective Policy</h2>
@@ -1052,11 +1216,13 @@ function StageStructuredForm({
   stage,
   config,
   apps,
+  guidedMode,
   onUpdate,
 }: {
   stage: number;
   config: Record<string, unknown>;
   apps: ApplicationRecord[];
+  guidedMode: boolean;
   onUpdate: (patch: Record<string, unknown>) => void;
 }) {
   if (stage === 1) {
@@ -1066,7 +1232,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-toggle-row">
-          <span className="gw-toggle-row-label">Trust X-Forwarded-For</span>
+          <span className="gw-toggle-row-label gw-label-with-help">
+            Trust X-Forwarded-For
+            <HelpTooltip fieldKey="trust_x_forwarded_for" guidedMode={guidedMode} />
+          </span>
           <button
             type="button"
             className={`gw-switch blue ${Boolean(config.trust_x_forwarded_for) ? "on" : ""}`}
@@ -1078,7 +1247,10 @@ function StageStructuredForm({
           </button>
         </div>
         <div className="gw-field">
-          <label>Max Body Bytes</label>
+          <label className="gw-label-with-help">
+            Max Body Bytes
+            <HelpTooltip fieldKey="max_body_bytes" guidedMode={guidedMode} />
+          </label>
           <input
             type="number"
             className="gw-input"
@@ -1087,7 +1259,10 @@ function StageStructuredForm({
           />
         </div>
         <div className="gw-field">
-          <label>Max JSON Depth</label>
+          <label className="gw-label-with-help">
+            Max JSON Depth
+            <HelpTooltip fieldKey="max_json_depth" guidedMode={guidedMode} />
+          </label>
           <input
             type="number"
             className="gw-input"
@@ -1096,7 +1271,10 @@ function StageStructuredForm({
           />
         </div>
         <div className="gw-field">
-          <label>Global RPS Limit</label>
+          <label className="gw-label-with-help">
+            Global RPS Limit
+            <HelpTooltip fieldKey="global_rps_limit" guidedMode={guidedMode} />
+          </label>
           <input
             type="number"
             className="gw-input"
@@ -1105,7 +1283,10 @@ function StageStructuredForm({
           />
         </div>
         <div className="gw-field">
-          <label>IP Denylist (comma-separated CIDR / IP)</label>
+          <label className="gw-label-with-help">
+            IP Denylist (comma-separated CIDR / IP)
+            <HelpTooltip fieldKey="ip_denylist" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             placeholder="203.0.113.10, 198.51.100.0/24"
@@ -1129,7 +1310,10 @@ function StageStructuredForm({
       <>
         <div className="gw-toggle-row">
           <div>
-            <div className="gw-toggle-row-label">Require HTTPS / TLS</div>
+            <div className="gw-toggle-row-label gw-label-with-help">
+              Require HTTPS / TLS
+              <HelpTooltip fieldKey="require_https" guidedMode={guidedMode} />
+            </div>
             <div className="gw-field-hint">Enforce TLS or trusted X-Forwarded-Proto: https</div>
           </div>
           <button
@@ -1141,7 +1325,10 @@ function StageStructuredForm({
           </button>
         </div>
         <div className="gw-field">
-          <label>Plain HTTP Action</label>
+          <label className="gw-label-with-help">
+            Plain HTTP Action
+            <HelpTooltip fieldKey="on_plain_http" guidedMode={guidedMode} />
+          </label>
           <select
             className="gw-select"
             value={String(config.on_plain_http ?? "REJECT_403")}
@@ -1163,7 +1350,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-field">
-          <label>Authorization Type</label>
+          <label className="gw-label-with-help">
+            Authorization Type
+            <HelpTooltip fieldKey="auth_methods" guidedMode={guidedMode} />
+          </label>
           <select
             className="gw-select"
             value={preset}
@@ -1181,7 +1371,10 @@ function StageStructuredForm({
         </div>
 
         <div className="gw-field">
-          <label>API Key Header</label>
+          <label className="gw-label-with-help">
+            API Key Header
+            <HelpTooltip fieldKey="api_key_header" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             placeholder="x-api-key"
@@ -1191,7 +1384,10 @@ function StageStructuredForm({
         </div>
 
         <div className="gw-field">
-          <label>JWT JWKS URL</label>
+          <label className="gw-label-with-help">
+            JWT JWKS URL
+            <HelpTooltip fieldKey="jwks_uri" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             placeholder="https://auth.api.v1/keys"
@@ -1201,7 +1397,10 @@ function StageStructuredForm({
         </div>
 
         <div className="gw-field">
-          <label>Lookup Mode</label>
+          <label className="gw-label-with-help">
+            Lookup Mode
+            <HelpTooltip fieldKey="lookup_mode" guidedMode={guidedMode} />
+          </label>
           <select
             className="gw-select"
             value={String(config.lookup_mode ?? "REGISTERED_APPS")}
@@ -1215,7 +1414,10 @@ function StageStructuredForm({
 
         {String(config.lookup_mode ?? "REGISTERED_APPS") === "REGISTERED_APPS" && (
           <div className="gw-field">
-            <label>Allowed App IDs</label>
+            <label className="gw-label-with-help">
+              Allowed App IDs
+              <HelpTooltip fieldKey="allowed_app_ids" guidedMode={guidedMode} />
+            </label>
             <input
               className="gw-input"
               placeholder={apps[0]?.id ? `e.g. ${apps[0].id}` : "app_1, app_2"}
@@ -1278,7 +1480,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-field">
-          <label>Set Request Headers</label>
+          <label className="gw-label-with-help">
+            Set Request Headers
+            <HelpTooltip fieldKey="set_headers" guidedMode={guidedMode} />
+          </label>
           {entries.map(([k, v], idx) => (
             <div key={idx} className="gw-kv-row">
               <input
@@ -1326,7 +1531,10 @@ function StageStructuredForm({
           </button>
         </div>
         <div className="gw-field">
-          <label>Strip Request Headers (comma-separated)</label>
+          <label className="gw-label-with-help">
+            Strip Request Headers (comma-separated)
+            <HelpTooltip fieldKey="strip_headers" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             placeholder="X-Internal-Secret, Cookie"
@@ -1353,7 +1561,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-field">
-          <label>Routing Strategy</label>
+          <label className="gw-label-with-help">
+            Routing Strategy
+            <HelpTooltip fieldKey="routing_strategy" guidedMode={guidedMode} />
+          </label>
           <select
             className="gw-select"
             value={String(config.strategy ?? "STRAIGHT_THROUGH")}
@@ -1403,7 +1614,10 @@ function StageStructuredForm({
         </div>
 
         <div className="gw-field">
-          <label>Strip Prefix</label>
+          <label className="gw-label-with-help">
+            Strip Prefix
+            <HelpTooltip fieldKey="strip_prefix" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             placeholder="/v1"
@@ -1413,7 +1627,10 @@ function StageStructuredForm({
         </div>
 
         <div className="gw-field">
-          <label>Upstreams (URL & Weight; supports {"${alias.NAME}"})</label>
+          <label className="gw-label-with-help">
+            Upstreams (URL & Weight; supports {"${alias.NAME}"})
+            <HelpTooltip fieldKey="upstreams" guidedMode={guidedMode} />
+          </label>
           {upstreams.map((u, idx) => (
             <div key={idx} className="gw-kv-row" style={{ gridTemplateColumns: "1fr 64px auto" }}>
               <input
@@ -1484,7 +1701,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-field">
-          <label>Rate Limit Key By</label>
+          <label className="gw-label-with-help">
+            Rate Limit Key By
+            <HelpTooltip fieldKey="rate_limits" guidedMode={guidedMode} />
+          </label>
           <select
             className="gw-select"
             value={primaryLimit.key_by}
@@ -1528,7 +1748,10 @@ function StageStructuredForm({
           </div>
         </div>
         <div className="gw-toggle-row">
-          <span className="gw-toggle-row-label">Service Result Cache (GET)</span>
+          <span className="gw-toggle-row-label gw-label-with-help">
+            Service Result Cache (GET)
+            <HelpTooltip fieldKey="cache" guidedMode={guidedMode} />
+          </span>
           <button
             type="button"
             className={`gw-switch blue ${Boolean(cacheCfg.enabled) ? "on" : ""}`}
@@ -1581,7 +1804,10 @@ function StageStructuredForm({
     return (
       <>
         <div className="gw-field">
-          <label>CORS Allow Origins (comma-separated)</label>
+          <label className="gw-label-with-help">
+            CORS Allow Origins (comma-separated)
+            <HelpTooltip fieldKey="cors" guidedMode={guidedMode} />
+          </label>
           <input
             className="gw-input"
             value={(corsCfg.allow_origins ?? ["*"]).join(", ")}
@@ -1643,7 +1869,10 @@ function StageStructuredForm({
       </div>
       <div className="gw-toggle-row">
         <div>
-          <div className="gw-toggle-row-label">Hide Upstream Details</div>
+          <div className="gw-toggle-row-label gw-label-with-help">
+            Hide Upstream Details
+            <HelpTooltip fieldKey="hide_upstream_details" guidedMode={guidedMode} />
+          </div>
           <div className="gw-field-hint">
             Strip stack traces and internal upstream host/IPs from error responses
           </div>

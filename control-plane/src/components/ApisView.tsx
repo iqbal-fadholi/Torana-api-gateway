@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import HelpTooltip from "./HelpTooltip";
 import type { ApiRecord, DesignerTarget, RouteRecord } from "./types";
 
 const SAMPLE_OPENAPI = JSON.stringify(
@@ -27,6 +28,7 @@ interface ApisViewProps {
   apis: ApiRecord[];
   routes: RouteRecord[];
   selectedApiId: string;
+  guidedMode?: boolean;
   busy: boolean;
   onSelectApi: (apiId: string) => void;
   onCreateApi: (input: { name: string; slug: string; basePath: string }) => Promise<void>;
@@ -50,6 +52,7 @@ export default function ApisView({
   apis,
   routes,
   selectedApiId,
+  guidedMode = true,
   busy,
   onSelectApi,
   onCreateApi,
@@ -183,7 +186,10 @@ export default function ApisView({
             }}
           >
             <div className="gw-field">
-              <label>Upstream Origin / Alias</label>
+              <label className="gw-label-with-help">
+                Upstream Origin / Alias
+                <HelpTooltip fieldKey="alias_syntax" guidedMode={guidedMode} />
+              </label>
               <input
                 className="gw-input"
                 value={openApiUpstream}
@@ -270,7 +276,10 @@ export default function ApisView({
                 </div>
               </div>
               <div className="gw-field">
-                <label>Base Path</label>
+                <label className="gw-label-with-help">
+                  Base Path
+                  <HelpTooltip fieldKey="api_base_path" guidedMode={guidedMode} />
+                </label>
                 <input
                   className="gw-input"
                   value={apiBasePath}
