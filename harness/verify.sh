@@ -140,7 +140,7 @@ case "$MILESTONE" in
   M2|M3|M4)
     verify_rust_gate "$MILESTONE"
     ;;
-  M5|M6|M7|M8|M9|M10)
+  M5|M6|M7|M8|M9|M10|M11)
     verify_rust_gate "$MILESTONE"
     verify_control_plane_gate "$MILESTONE"
     ;;
@@ -150,7 +150,7 @@ case "$MILESTONE" in
     verify_control_plane_gate "ALL"
     ;;
   *)
-    fail "Milestone tidak dikenal: $MILESTONE. Gunakan: M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 | M10 | all"
+    fail "Milestone tidak dikenal: $MILESTONE. Gunakan: M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 | M10 | M11 | all"
     ;;
 esac
 

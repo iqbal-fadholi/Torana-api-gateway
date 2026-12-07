@@ -24,8 +24,11 @@ control-plane/
     │   ├── api-helpers.ts          # Zod body parser, prefixed UUIDs, audit_logs writer, PG error mapper
     │   ├── crypto.ts               # gw_live_* API key generator, SHA-256 hash, AES-256-GCM alias encryption
     │   ├── gitops.ts               # Declarative JSON/YAML export/import bundle (secret-safe) & OpenAPI Re-Sync
+    │   ├── onboarding-and-recipes.ts # 4-step Onboarding Checklist evaluator, 4 Recipe Playbooks & Quick Glossary
     │   ├── openapi.ts              # OpenAPI 3.0 parser (JSON/YAML, servers, basePath, paths/methods -> routes + upstream)
+    │   ├── pipeline-simulator.ts   # Scope Precedence Waterfall, Rate/Canary visualizer & 5-scenario Dry-Run Simulator
     │   ├── policy-designer-helpers.ts # Policy presets, compiler conflict Quick Fixes & JSON Diff helpers
+    │   ├── policy-guides.ts        # 8-stage plain-language guides, tips, pitfalls, Before/After & field tooltips
     │   ├── rbac.ts                 # 5 functional privileges, team membership check, Stage 1/Alias security guard
     │   ├── redis.ts                # publishConfigUpdated() on gateway:config:updated
     │   ├── analytics.ts            # Redis event & quota aggregation (p50/p95/p99, 4xx/5xx, top APIs)
@@ -35,9 +38,14 @@ control-plane/
     │   ├── internal/config/snapshot/route.ts   # Data Plane pull endpoint (?version=N, X-Internal-Token)
     │   └── api/                    # /api/health & /api/v1/* REST Route Handlers
     ├── components/                 # Next.js Admin Console UI
-    │   ├── GatewayConsole.tsx      # Root workspace state, env/actor switchers, snapshot preview & publish
+    │   ├── GatewayConsole.tsx      # Root workspace state, Guided Mode toggle, Onboarding Checklist, Quick Glossary (Cmd+K)
     │   ├── ApisView.tsx            # API Registry, Route CRUD, Mock toggle, OpenAPI 3.0 Importer
-    │   ├── PolicyDesigner.tsx      # Hybrid 8-Stage Policy Editor + Presets + Quick Fix + Settings|Effective|Diff
+    │   ├── PolicyDesigner.tsx      # Hybrid 8-Stage Policy Editor + Presets + Quick Fix + Guide|Effective|Diff
+    │   ├── GuideDiagrams.tsx       # Inline SVG Pipeline/Waterfall/Rate-Canary diagrams & Dry-Run Simulator
+    │   ├── HelpTooltip.tsx         # Accessible ? popover tooltips for technical gateway fields
+    │   ├── OnboardingChecklist.tsx # 4-step DB-driven dismissible Getting Started checklist
+    │   ├── PlaybooksView.tsx       # 4 ready-to-use Recipe Playbooks with flow SVGs & 1-click Apply Recipe
+    │   ├── QuickGlossaryModal.tsx  # Cmd+K / Help searchable API Gateway glossary modal
     │   ├── TemplatesView.tsx       # Reusable multi-stage policy template manager & 1-click apply
     │   ├── AliasesView.tsx         # DEV/STAGING/PROD alias manager with secret encryption toggle
     │   ├── ConsumersView.tsx       # Consumer Applications, API Key issuance, Packages, Plans, Subscriptions
@@ -195,12 +203,13 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 
 ## Admin Console UI (`src/components/`)
 
-The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 7 modular views:
+The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Guided Mode (`ON`/`OFF`)** toggle, **First-Run Onboarding Checklist**, **Searchable Quick Glossary (`Cmd+K`)**, **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 8 modular views:
 
 | View Component | Capabilities |
 | --- | --- |
 | **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, launch **Try It Playground** on any route, import or **Re-Sync** OpenAPI 3.0 (JSON/YAML) preserving existing policies, export/import **GitOps Bundles**, and jump to Policy Designer. |
-| **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline **inline accordion** designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), single-open step expansion (auto-expanding conflicting stages, with unsaved-changes guard), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, and tabbed right inspector (`Effective JSON \| Diff` comparing published snapshot vs draft preview). |
+| **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline **inline accordion** designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), single-open step expansion (auto-expanding conflicting stages, with unsaved-changes guard), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, `?` field tooltips, and tabbed right inspector (`Guide \| Effective JSON \| Diff`) featuring contextual 8-stage plain-language guides, 1-click **Apply Safe Example**, live inline SVG mini-diagrams (Pipeline Position, Scope Precedence Waterfall, Rate Limit & Canary Split), and the 5-scenario **Dry-Run Request Simulator**. |
+| **`PlaybooksView.tsx`** | Gallery of 4+ ready-to-use **Recipe Playbooks** (*Public Mobile API*, *Partner B2B Rate-Limited API*, *Frontend Mock Sandbox*, *Zero-Downtime Canary Release*) with inline SVG flow diagrams and 1-click **Terapkan Recipe**. |
 | **`TemplatesView.tsx`** | Author reusable multi-stage policy JSON bundles (`policy_templates`) and apply them to any registered API in one click. |
 | **`AliasesView.tsx`** | Manage environment-scoped `${alias.NAME}` variables (`DEV` / `STAGING` / `PROD`) with AES-256-GCM secret masking toggle. |
 | **`ConsumersView.tsx`** | Register consumer applications (`gw_live_...` API key issuance), trigger zero-downtime API key rotation with configurable grace periods (`apiKeyEntries`) or immediate revocation, create Monetization Packages and Plans (`rateLimitRpm`, `monthlyQuota`), and bind Subscriptions to applications. |

@@ -1,10 +1,11 @@
-# Phase 2 Enhancement Plan — Usability, Configuration Flexibility & Enterprise Hardening (M7–M10)
+# Phase 2 Enhancement Plan — Usability, Configuration Flexibility, Friendly Guided UX & Enterprise Hardening (M7–M11)
 
-Dokumen ini adalah rencana pengembangan **Phase 2 (Milestone 7 hingga Milestone 10)** untuk menyempurnakan implementasi **Custom API Gateway (M1–M6)** yang sudah lulus verifikasi penuh di Antigravity IDE.
+Dokumen ini adalah rencana pengembangan **Phase 2 (Milestone 7 hingga Milestone 11)** untuk menyempurnakan implementasi **Custom API Gateway (M1–M6)** yang sudah lulus verifikasi penuh di Antigravity IDE.
 
-Fokus utama Phase 2 ada dua:
+Fokus utama Phase 2 ada tiga:
 1. **Fleksibilitas Konfigurasi Gateway:** Menutup celah antara skema dan runtime (`require_https`, `global_rps_limit`, `CONDITIONAL`/`DYNAMIC` routing) serta menambahkan *upstream resilience* (retries, circuit breaker, passive health check), *outbound auth*, transformasi request/response yang lebih dalam, dan WebSocket pass-through.
-2. **Kemudahan Pengguna (Control Plane UX):** Mempercepat kerja harian admin melalui *Hybrid Policy Designer* (8-stage vertical list + Lucide icons + right inspector `Settings | Effective JSON | Diff`), *1-Click Policy Presets*, *Snapshot Diff & Rollback*, *Environment Promotion (`DEV → STAGING → PROD`)*, dan *Built-in API Playground ("Try It")*.
+2. **Kemudahan Operasional (Control Plane UX):** Mempercepat kerja harian admin melalui *Hybrid Policy Designer* (8-stage vertical list + Lucide icons + right inspector), *1-Click Policy Presets*, *Snapshot Diff & Rollback*, *Environment Promotion (`DEV → STAGING → PROD`)*, dan *Built-in API Playground ("Try It")*.
+3. **Branding Ramah & Pengalaman Belajar Terintegrasi (Friendly Guided UX):** Membantu pengguna dari berbagai latar belakang (developer pemula, QA, DevOps, hingga arsitek) memahami setiap fungsi API Gateway secara instan lewat **Guided Mode**, panduan bahasa sehari-hari, tips *best practice*, contoh *Before/After*, diagram mini interaktif, simulator *dry-run*, dan *Recipe Playbooks* langsung di dalam UI.
 
 ## 1. Audit Celah dari Implementasi M1–M6
 
@@ -19,8 +20,9 @@ Berdasarkan inspeksi `docs/data-plane.md`, `docs/control-plane.md`, dan `harness
 | **Policy Designer UX** | 8-stage editor & JSON preview sudah ada | Belum ada preset 1-klik, visual diff draft vs aktif, rollback snapshot, & promosi lintas env | **M9-01 & M9-02**: Hybrid UI polish, Policy Presets, Snapshot Diff/Rollback, & Env Promotion |
 | **Testing & Debugging** | Tes lewat `curl` / Postman eksternal | Admin harus bolak-balik alat untuk test route & cek `X-Request-ID` | **M9-03**: Built-in "Try It" Gateway Playground + Live Request Trace Viewer di UI |
 | **Operasional & Skala** | RBAC pakai simulated `x-actor-id`; analytics dari Redis list 5.000 event | Belum ada GitOps export/import, key rotation grace period, session auth, & Prometheus `/metrics` | **M10-01, M10-02, M10-03**: GitOps Bundle, Session Auth + Key Grace Period, Prometheus `/metrics` + Time-Series Charts |
+| **Kurva Belajar & Onboarding** | UI langsung menampilkan istilah teknis (`JWKS`, `REGISTERED_APPS`, `CIDR`, `Token Bucket`) | Pengguna baru butuh waktu lama untuk paham efek konfigurasi dan urutan prioritas policy | **M11-01, M11-02, M11-03**: Guided Mode, Contextual Tips + Contoh Before/After, Interactive Mini-Diagrams, Dry-Run Simulator, & Recipe Playbooks |
 
-## 2. Roadmap Fitur Phase 2 (M7–M10)
+## 2. Roadmap Fitur Phase 2 (M7–M11)
 
 ### Milestone 7 (M7): Flexible Routing, Resilience & Protocol Hardening
 
@@ -50,7 +52,7 @@ Berdasarkan inspeksi `docs/data-plane.md`, `docs/control-plane.md`, dan `harness
 ### Milestone 9 (M9): User-Friendly Control Plane UX, Built-in Playground & Snapshot Lifecycle
 
 1. **`M9-01` — Hybrid Policy Designer Polish, Lucide Icons & 1-Click Policy Presets**
-   - Menyempurnakan `PolicyDesigner.tsx` sesuai desain Hybrid final: sidebar kiri minimalis, daftar vertikal 8 tahap dengan ikon Lucide + *tinted badge* + *scope pill*, serta panel kanan bertab **`Settings | Effective JSON | Diff`**.
+   - Menyempurnakan `PolicyDesigner.tsx` sesuai desain Hybrid final: sidebar kiri minimalis, daftar vertikal 8 tahap dengan ikon Lucide + *tinted badge* + *scope pill*, serta panel kanan bertab **`Settings | Guide | Effective JSON | Diff`**.
    - Menyediakan **Policy Presets 1-Klik** (*Public External REST*, *Internal Microservice*, *Partner B2B High-Security*) dan pesan validasi konflik interaktif yang langsung menawarkan tombol perbaikan cepat (*Quick Fix*, mis. "Aktifkan Stage 3 Auth").
 2. **`M9-02` — Snapshot Diff, 1-Click Rollback & Cross-Environment Promotion (`DEV → STAGING → PROD`)**
    - Endpoint `GET /api/v1/snapshots/diff?from=N&to=M` dan tampilan visual diff di UI sebelum klik Publish.
@@ -71,6 +73,26 @@ Berdasarkan inspeksi `docs/data-plane.md`, `docs/control-plane.md`, dan `harness
    - Mengekspos endpoint internal `/metrics` (Prometheus text format: `gateway_requests_total`, `gateway_request_duration_seconds`, `gateway_upstream_errors_total`, `gateway_cache_hits_total`, `gateway_config_version`) pada port admin terpisah (`GATEWAY_ADMIN_ADDR`, default `127.0.0.1:9090`).
    - Meningkatkan `AnalyticsView.tsx` dengan grafik *time-series* (throughput, error rate, p95 latency per menit/jam) dan filter per API / Consumer / Status Code.
 
+### Milestone 11 (M11): Friendly Guided Experience, Interactive Diagrams & Contextual Learning
+
+1. **`M11-01` — Guided Mode, Contextual "Guide" Tab & Field-Level Helper Tooltips**
+   - Menambahkan toggle global **`Guided Mode: ON/OFF`** di header bar (tersimpan di `localStorage`, default `ON` untuk pengguna baru, bisa dimatikan oleh *power user* agar layar tetap super ringkas).
+   - Membangun katalog konten edukatif terstruktur di `control-plane/src/lib/policy-guides.ts` untuk seluruh 8 tahap policy + field teknis (`JWKS URL`, `lookup_mode`, `strip_prefix`, `X-Forwarded-For`, `Token Bucket`, `${alias.*}`, `Scope Precedence`), berisi:
+     - **Penjelasan Bahasa Sederhana** ("Apa fungsinya & kapan perlu dinyalakan?").
+     - **Tips & Jebakan Umum (Common Pitfalls)** (mis. peringatan mengaktifkan `trust_x_forwarded_for` tanpa proxy terpercaya di depan).
+     - **Contoh Nyata Before → After** (request/header sebelum & sesudah policy berjalan) + tombol **1-Klik "Terapkan Contoh Aman"** ke form.
+   - Menambahkan tab **`Guide`** di panel kanan `PolicyDesigner.tsx` serta ikon `?` (*popover tooltip*) pada setiap field penting di seluruh view (`ApisView`, `AliasesView`, `ConsumersView`).
+2. **`M11-02` — Interactive Mini-Diagrams & Visual "What Happens to My Request?" Simulator**
+   - Merender **Inline SVG Mini-Diagrams** dinamis di dalam tab `Guide` dan halaman terkait:
+     - *Pipeline Position Diagram* (menyorot posisi tahap aktif di antara 8 tahap eksekusi).
+     - *Scope Precedence Waterfall* (`GLOBAL > METHOD > RESOURCE > API`) yang langsung memetakan policy aktual milik route yang sedang dibuka agar pengguna melihat dengan jelas aturan mana yang menang.
+     - *Dynamic Rate Limit & Canary Split Visualizer* (berubah *real-time* saat user mengubah angka RPM atau bobot upstream di form).
+   - **Interactive Dry-Run Simulator ("Simulasi Request"):** Pengguna memilih skenario cepat (*"Valid Request"*, *"Tanpa API Key"*, *"Melebihi Rate Limit"*, *"IP Diblokir"*, *"Upstream Timeout"*) lalu UI menyorot tahap demi tahap secara visual di mana request lolos (hijau), dimodifikasi (biru), atau ditolak (merah) beserta penjelasan ramah.
+3. **`M11-03` — First-Run Onboarding Checklist, Use-Case Recipe Playbooks & Searchable Glossary**
+   - **Onboarding Checklist Interaktif** di dashboard untuk workspace baru (*1. Daftarkan/Import API → 2. Pilih Preset Keamanan → 3. Publish Snapshot → 4. Tes di Playground*), otomatis tercentang berdasarkan kondisi DB aktual dan bisa di-dismiss.
+   - **Galeri "Playbooks & Recipes"** berisi minimal 4 skenario siap pakai (*Public Mobile API*, *Partner B2B Rate-Limited API*, *Frontend Mock Sandbox*, *Zero-Downtime Canary Release*), masing-masing dengan diagram alur mini, penjelasan langkah, dan tombol **"Terapkan Recipe"**.
+   - **Quick Glossary & Help Center (`Cmd+K` / tombol Help):** Kamus istilah API Gateway yang ramah (JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket) yang bisa dicari instan dari halaman mana pun.
+
 ## 3. Aturan Kompatibilitas Skema (Backward Compatibility)
 
-Seluruh penambahan field di `shared/schemas/config-snapshot.schema.json` untuk M7–M10 **wajib bersifat opsional (`#[serde(default)]` di Rust dan optional `?` di TypeScript)** sehingga snapshot versi M1–M6 tetap valid dan tidak memutus kompatibilitas mundur.
+Seluruh penambahan field di `shared/schemas/config-snapshot.schema.json` untuk M7–M11 **wajib bersifat opsional (`#[serde(default)]` di Rust dan optional `?` di TypeScript)** sehingga snapshot versi M1–M6 tetap valid dan tidak memutus kompatibilitas mundur. Fitur M11 sepenuhnya berada di lapisan Control Plane UI & metadata edukatif sehingga tidak menambah overhead apa pun pada *hot path* Rust Data Plane.

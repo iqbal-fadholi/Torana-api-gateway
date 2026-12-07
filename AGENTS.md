@@ -7,8 +7,8 @@ Dokumen ini adalah kontrak kerja wajib untuk setiap sesi **Antigravity IDE / Har
 Sebelum menulis atau mengubah satu baris kode pun, agen **wajib** membaca:
 1. `docs/api-gateway-knowledge-base.md` — Spesifikasi fitur lengkap, 8-Stage Policy Pipeline, skema PostgreSQL, dan kontrak JSON `ConfigSnapshot`.
 2. `README.md` & `docs/README.md` (`docs/installation.md`, `docs/architecture.md`, `docs/api-reference.md`) — Dokumentasi teknis GitHub-ready & panduan instalasi.
-3. `docs/phase-2-enhancement-plan.md` — Rencana penyempurnaan Phase 2 (`M7`–`M10`) untuk fleksibilitas konfigurasi & UX.
-4. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M10`), status terkini, dependensi, dan kriteria penerimaan.
+3. `docs/phase-2-enhancement-plan.md` — Rencana penyempurnaan Phase 2 (`M7`–`M11`) untuk fleksibilitas konfigurasi & UX.
+4. `harness/feature-list.json` — Daftar fitur atomik (`M1`–`M11`), status terkini, dependensi, dan kriteria penerimaan.
 5. `git status` dan `git log -n 5 --oneline` — Konteks perubahan terakhir.
 
 ## 2. Aturan Arsitektur Tidak Bisa Ditawar (Hard Invariants)

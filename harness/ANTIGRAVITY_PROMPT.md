@@ -2,7 +2,7 @@
 
 Gunakan prompt di bawah ini di Antigravity IDE agar agen bekerja terstruktur, disiplin terhadap *verification gates*, dan mematuhi seluruh *Hard Invariants* di `AGENTS.md`.
 
-## 1. Prompt Eksekusi Phase 2 (Autonomous Coding Loop — M7 s.d. M10)
+## 1. Prompt Eksekusi Phase 2 (Autonomous Coding Loop — M7 s.d. M11)
 
 ```text
 Ikuti protokol di AGENTS.md secara ketat:
