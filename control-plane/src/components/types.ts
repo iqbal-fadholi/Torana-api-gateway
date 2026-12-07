@@ -3,6 +3,7 @@ import type { ConfigSnapshot } from "@/compiler/types";
 export type EnvName = "DEV" | "STAGING" | "PROD";
 
 export type NavSection =
+  | "dashboard"
   | "apis"
   | "policies"
   | "playbooks"
@@ -200,6 +201,58 @@ export interface AuditLogRecord {
   resourceType: string;
   resourceId: string;
   createdAt: string;
+}
+
+export interface SystemHealthState {
+  checkedAt: string;
+  dataPlane: {
+    status: "ONLINE" | "OFFLINE";
+    adminUrl: string;
+    configVersion: number | null;
+    routesLoaded: number | null;
+    uptimeSecs: number | null;
+    rssMb: number | null;
+    cpuUsagePct?: number | null;
+    memoryUsedMb?: number | null;
+    memoryTotalMb?: number | null;
+    redisConnected?: boolean | null;
+    upstreamHealthy?: number | null;
+    upstreamTotal?: number | null;
+    requestsTotal: number;
+    upstreamErrorsTotal: number;
+    cacheHitsTotal: number;
+  };
+  redis: {
+    status: "CONNECTED" | "DISCONNECTED";
+    latencyMs: number | null;
+    error?: string;
+  };
+  postgres: {
+    status: "CONNECTED" | "DISCONNECTED";
+    latencyMs: number | null;
+    error?: string;
+  };
+  snapshotSync?: {
+    status: "IN_SYNC" | "OUT_OF_SYNC" | "NO_SNAPSHOT" | "UNKNOWN";
+    latestPublishedVersion: number | null;
+    dataPlaneVersion: number | null;
+  };
+  resources: {
+    cpuUsagePct: number;
+    ramUsedGb: number;
+    ramTotalGb: number;
+    ramUsagePct: number;
+    processRssMb?: number | null;
+    activeRoutes: number;
+    upstreamHealthyCount: number;
+    upstreamTotalCount: number;
+  };
+  trafficSummary?: {
+    totalRequests: number;
+    p95LatencyMs: number;
+    errorRatePct: number;
+  };
+  recentActivities?: AuditLogRecord[];
 }
 
 export type DesignerTarget =

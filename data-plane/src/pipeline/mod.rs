@@ -145,6 +145,16 @@ impl GatewayProxy {
         Arc::clone(&self.metrics)
     }
 
+    /// Returns a handle to the shared Redis client.
+    pub fn redis_client(&self) -> Arc<RedisTrafficClient> {
+        Arc::clone(&self.redis)
+    }
+
+    /// Returns a handle to the shared lock-free circuit breaker registry.
+    pub fn circuit_breaker(&self) -> Arc<CircuitBreakerRegistry> {
+        Arc::clone(&self.circuit_breaker)
+    }
+
     fn handle_attempt_failure(&self, session: &Session, ctx: &mut RequestCtx, err: &mut Error) {
         let Some(route) = &ctx.matched_route else {
             err.set_retry(false);

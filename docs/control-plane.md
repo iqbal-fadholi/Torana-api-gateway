@@ -31,6 +31,7 @@ control-plane/
     │   ├── policy-guides.ts        # 8-stage plain-language guides, tips, pitfalls, Before/After & field tooltips
     │   ├── rbac.ts                 # 5 functional privileges, team membership check, Stage 1/Alias security guard
     │   ├── redis.ts                # publishConfigUpdated() on gateway:config:updated
+    │   ├── system-health.ts        # Aggregator probing /admin/status, Redis/PG latency, OS CPU/RAM & snapshot sync
     │   ├── analytics.ts            # Redis event & quota aggregation (p50/p95/p99, 4xx/5xx, top APIs)
     │   └── validation.ts           # Zod request schemas for all /api/v1/* endpoints
     ├── app/
@@ -39,6 +40,7 @@ control-plane/
     │   └── api/                    # /api/health & /api/v1/* REST Route Handlers
     ├── components/                 # Next.js Admin Console UI
     │   ├── GatewayConsole.tsx      # Root workspace state, Guided Mode toggle, Onboarding Checklist, Quick Glossary (Cmd+K)
+    │   ├── DashboardView.tsx       # System Dashboard (Data Plane ONLINE/OFFLINE, Redis/PG latency, CPU/RAM, Traffic, Audit)
     │   ├── ApisView.tsx            # API Registry, Route CRUD, Mock toggle, OpenAPI 3.0 Importer
     │   ├── PolicyDesigner.tsx      # Hybrid 8-Stage Policy Editor + Presets + Quick Fix + Guide|Effective|Diff
     │   ├── GuideDiagrams.tsx       # Inline SVG Pipeline/Waterfall/Rate-Canary diagrams & Dry-Run Simulator
@@ -203,10 +205,11 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 
 ## Admin Console UI (`src/components/`)
 
-The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Guided Mode (`ON`/`OFF`)** toggle, **First-Run Onboarding Checklist**, **Searchable Quick Glossary (`Cmd+K`)**, **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 8 modular views:
+The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Guided Mode (`ON`/`OFF`)** toggle, **First-Run Onboarding Checklist**, **Searchable Quick Glossary (`Cmd+K`)**, **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 9 modular views:
 
 | View Component | Capabilities |
 | --- | --- |
+| **`DashboardView.tsx`** | Real-time **System Dashboard** (top sidebar item) with 5-second auto-refresh showing **Service Health** (Rust Data Plane `ONLINE`/`OFFLINE` + `In Sync`/`Out of Sync`, Redis 7 & PostgreSQL 16 ping latency), **Server Resources** (CPU %, RAM Used/Total, Process RSS MB, Active Routes, Upstream Health), **Quick Traffic Summary (24h)** sparklines, and **Recent Publish & Audit Activity**. |
 | **`ApisView.tsx`** | Register/delete APIs, inspect and add HTTP routes, toggle per-route API Mocking, launch **Try It Playground** on any route, import or **Re-Sync** OpenAPI 3.0 (JSON/YAML) preserving existing policies, export/import **GitOps Bundles**, and jump to Policy Designer. |
 | **`PolicyDesigner.tsx`** | Hybrid 8-Stage Pipeline **inline accordion** designer supporting `GLOBAL`, `API`, and `ROUTE` targets with Lucide stage icons, scope pills (`Global`, `Method Override`, `Resource`, `API`), single-open step expansion (auto-expanding conflicting stages, with unsaved-changes guard), 3+ 1-click Policy Presets (`Public External REST`, `Internal Microservice`, `Partner B2B High-Security`), interactive compiler conflict Quick Fix actions, `?` field tooltips, and tabbed right inspector (`Guide \| Effective JSON \| Diff`) featuring contextual 8-stage plain-language guides, 1-click **Apply Safe Example**, live inline SVG mini-diagrams (Pipeline Position, Scope Precedence Waterfall, Rate Limit & Canary Split), and the 5-scenario **Dry-Run Request Simulator**. |
 | **`PlaybooksView.tsx`** | Gallery of 4+ ready-to-use **Recipe Playbooks** (*Public Mobile API*, *Partner B2B Rate-Limited API*, *Frontend Mock Sandbox*, *Zero-Downtime Canary Release*) with inline SVG flow diagrams and 1-click **Terapkan Recipe**. |

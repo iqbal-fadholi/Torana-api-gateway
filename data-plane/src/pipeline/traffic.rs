@@ -131,6 +131,27 @@ impl RedisTrafficClient {
         *guard = None;
     }
 
+    /// Checks Redis connectivity with a short timeout using `PING`.
+    pub async fn ping(&self) -> bool {
+        let fut = async {
+            let mut conn = self.get_connection().await.ok()?;
+            let res: std::result::Result<String, redis::RedisError> =
+                redis::cmd("PING").query_async(&mut conn).await;
+            match res {
+                Ok(reply) if reply == "PONG" => Some(true),
+                Ok(_) => Some(false),
+                Err(_) => {
+                    self.invalidate_connection().await;
+                    None
+                }
+            }
+        };
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(800), fut).await,
+            Ok(Some(true))
+        )
+    }
+
     /// Evaluates one Token Bucket rule atomically in Redis.
     pub async fn check_token_bucket(
         &self,

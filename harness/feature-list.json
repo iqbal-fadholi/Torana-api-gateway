@@ -528,6 +528,24 @@
       "notes": "Implemented lock-free atomic GatewayMetrics and Prometheus /metrics endpoint on GATEWAY_ADMIN_ADDR in Rust Data Plane, plus time-series buckets (throughput, error rate, p95 latency) with API/Consumer filters in Control Plane AnalyticsView. Verified cleanly with ./harness/verify.sh all."
     },
     {
+      "id": "M10-04",
+      "milestone": "M10",
+      "title": "System Dashboard Menu (Live Data Plane Online/Offline Status, Server CPU/RAM, Snapshot Sync & Service Health)",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M10-03"
+      ],
+      "acceptance_criteria": [
+        "Rust Data Plane mengekspos GET /admin/status pada GATEWAY_ADMIN_ADDR berisi uptime_secs, active_snapshot_version, routes_loaded, cpu_usage_pct, memory_used_mb/memory_total_mb, process_rss_mb, redis_connected, dan upstream_health",
+        "Control Plane mengekspos GET /api/v1/system/dashboard yang mendeteksi Data Plane ONLINE/OFFLINE secara akurat (timeout cepat), status In Sync vs Out of Sync snapshot, serta latency Redis & PostgreSQL",
+        "Menu Dashboard (DashboardView.tsx) tampil sebagai menu teratas di sidebar kiri dengan auto-refresh 5 detik menampilkan Service Health, Server CPU/RAM, Active Routes, Upstream Health, Quick Traffic Summary, dan Recent Audit Activity"
+      ],
+      "verification_command": "./harness/verify.sh M10",
+      "status": "verified",
+      "verified_at": "2026-12-07T23:16:30+07:00",
+      "notes": "Implemented GET /admin/status on Rust Data Plane (sysinfo CPU/RAM/RSS, uptime_secs, active_snapshot_version, routes_loaded, Redis ping, and lock-free CircuitBreakerRegistry upstream_health), GET /api/v1/system/dashboard & /api/v1/system/health aggregators (ONLINE/OFFLINE detection, IN_SYNC/OUT_OF_SYNC snapshot check, Redis & PostgreSQL ping latency), and DashboardView.tsx as the top sidebar menu with 5s auto-refresh, Service Health cards, Server Resources, Quick Traffic Summary sparklines, and Recent Publish & Audit Activity. Verified via dashboard.test.ts (3/3) and ./harness/verify.sh all."
+    },
+    {
       "id": "M11-01",
       "milestone": "M11",
       "title": "Guided Mode Toggle, Contextual 'Guide' Tab (8 Stages) & Field-Level Helper Tooltips",

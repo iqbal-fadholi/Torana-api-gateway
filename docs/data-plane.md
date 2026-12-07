@@ -197,7 +197,7 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 
 ### Telemetry, Prometheus Metrics & Structured Access Logging (`telemetry/mod.rs`, `telemetry/metrics.rs`)
 
-1. **Prometheus `/metrics` Endpoint (`telemetry/metrics.rs`)**: `AdminMetricsService` binds `GATEWAY_ADMIN_ADDR` (default `127.0.0.1:9090`) as a Pingora `BackgroundService` serving `GET /metrics` (`text/plain; version=0.0.4`) and `GET /health`. Hot-path updates use lock-free atomics (`GatewayMetrics`) tracking:
+1. **Prometheus `/metrics` & Admin Status (`telemetry/metrics.rs`)**: `AdminMetricsService` binds `GATEWAY_ADMIN_ADDR` (default `127.0.0.1:9090`) as a Pingora `BackgroundService` serving `GET /metrics` (`text/plain; version=0.0.4`), `GET /health` (`status`, `config_version`, `routes`, `uptime_secs`, `rss_mb`), and `GET /admin/status` (`status`, `uptime_secs`, `active_snapshot_version`, `routes_loaded`, `cpu_usage_pct`, `memory_used_mb`, `memory_total_mb`, `process_rss_mb`, `redis_connected`, `upstream_health` via `sysinfo` + `CircuitBreakerRegistry`). Hot-path updates use lock-free atomics (`GatewayMetrics`) tracking:
    - `gateway_requests_total{status_class="2xx|3xx|4xx|5xx|other"}`
    - `gateway_request_duration_seconds_bucket`, `_sum`, `_count`
    - `gateway_upstream_errors_total`

@@ -11,6 +11,7 @@ import AliasesView from "./AliasesView";
 import AnalyticsView from "./AnalyticsView";
 import ApisView from "./ApisView";
 import ConsumersView from "./ConsumersView";
+import DashboardView from "./DashboardView";
 import OnboardingChecklist from "./OnboardingChecklist";
 import PlaybooksView from "./PlaybooksView";
 import PolicyDesigner from "./PolicyDesigner";
@@ -25,6 +26,7 @@ import {
   NavAnalyticsIcon,
   NavApisIcon,
   NavConsumersIcon,
+  NavDashboardIcon,
   NavPlaybooksIcon,
   NavPoliciesIcon,
   NavSettingsIcon,
@@ -49,6 +51,7 @@ import type {
   SessionInfoState,
   SnapshotRecord,
   SubscriptionRecord,
+  SystemHealthState,
   TeamRecord,
 } from "./types";
 
@@ -67,8 +70,10 @@ function decodeTarget(value: string): DesignerTarget {
 
 export default function GatewayConsole() {
   const [env, setEnv] = useState<EnvName>("DEV");
-  const [nav, setNav] = useState<NavSection>("policies");
+  const [nav, setNav] = useState<NavSection>("dashboard");
   const [activeActor, setActiveActor] = useState<string>("admin");
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+  const [systemHealth, setSystemHealth] = useState<SystemHealthState | null>(null);
   const [guidedMode, setGuidedMode] = useState<boolean>(true);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
   const [playgroundTested, setPlaygroundTested] = useState<boolean>(false);
@@ -165,6 +170,7 @@ export default function GatewayConsole() {
         snapRes,
         audRes,
         sessRes,
+        sysRes,
       ] = await Promise.all([
         fetch("/api/v1/apis", { headers: actorHeaders }),
         fetch("/api/v1/routes", { headers: actorHeaders }),
@@ -180,6 +186,7 @@ export default function GatewayConsole() {
         fetch("/api/v1/snapshots", { headers: actorHeaders }),
         fetch("/api/v1/audit-logs", { headers: actorHeaders }),
         fetch("/api/v1/auth/session", { headers: actorHeaders }),
+        fetch("/api/v1/system/dashboard", { headers: actorHeaders }),
       ]);
 
       const [
@@ -197,6 +204,7 @@ export default function GatewayConsole() {
         snapJ,
         audJ,
         sessJ,
+        sysJ,
       ] = await Promise.all([
         apiRes.json(),
         rtRes.json(),
@@ -212,6 +220,7 @@ export default function GatewayConsole() {
         snapRes.json(),
         audRes.json(),
         sessRes.json(),
+        sysRes.json(),
       ]);
 
       const loadedApis = (apiJ.data ?? []) as ApiRecord[];
@@ -230,6 +239,7 @@ export default function GatewayConsole() {
       setSnapshots((snapJ.data ?? []) as SnapshotRecord[]);
       setAuditLogs((audJ.data ?? []) as AuditLogRecord[]);
       setSessionInfo(sessJ as SessionInfoState);
+      setSystemHealth((sysJ.data ?? null) as SystemHealthState | null);
 
       if (loadedApis.length > 0 && !selectedApiId) {
         setSelectedApiId(loadedApis[0].id);
@@ -301,6 +311,29 @@ export default function GatewayConsole() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const refreshSystemHealth = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/system/dashboard", {
+        headers: { "x-actor-id": activeActor || "admin" },
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as { data?: SystemHealthState };
+      if (json.data) {
+        setSystemHealth(json.data);
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, [activeActor]);
+
+  useEffect(() => {
+    if (nav !== "dashboard" || !autoRefresh) return;
+    const timer = setInterval(() => {
+      void refreshSystemHealth();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, nav, refreshSystemHealth]);
 
   async function apiCall(url: string, init?: RequestInit) {
     setBusy(true);
@@ -561,6 +594,7 @@ export default function GatewayConsole() {
   }
 
   const sectionLabelMap: Record<NavSection, string> = {
+    dashboard: "Dashboard",
     apis: "APIs",
     policies: "Policies",
     playbooks: "Playbooks & Recipes",
@@ -602,6 +636,14 @@ export default function GatewayConsole() {
           </div>
 
           <nav className="gw-nav" aria-label="Primary Navigation">
+            <button
+              type="button"
+              className={`gw-nav-item ${nav === "dashboard" ? "active" : ""}`}
+              onClick={() => setNav("dashboard")}
+            >
+              <NavDashboardIcon />
+              <span>Dashboard</span>
+            </button>
             <button
               type="button"
               className={`gw-nav-item ${nav === "apis" ? "active" : ""}`}
@@ -727,6 +769,13 @@ export default function GatewayConsole() {
                   )}
                 </div>
               </>
+            ) : nav === "dashboard" ? (
+              <>
+                <span className="gw-breadcrumb-root">System</span>
+                <span className="gw-breadcrumb-sep">/</span>
+                <strong style={{ fontSize: "14px" }}>Dashboard</strong>
+                <span className="gw-badge">{env}</span>
+              </>
             ) : (
               <>
                 <span className="gw-breadcrumb-root">Gateway</span>
@@ -828,6 +877,21 @@ export default function GatewayConsole() {
             busy={busy}
             onAction={handleOnboardingAction}
             onDismiss={handleDismissOnboarding}
+          />
+        )}
+
+        {nav === "dashboard" && (
+          <DashboardView
+            systemHealth={systemHealth}
+            analytics={analytics}
+            routes={routes}
+            snapshots={snapshots}
+            auditLogs={auditLogs}
+            autoRefresh={autoRefresh}
+            onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
+            onRefreshNow={() => void loadAll()}
+            onOpenAnalytics={() => setNav("analytics")}
+            onOpenSettings={() => setNav("settings")}
           />
         )}
 

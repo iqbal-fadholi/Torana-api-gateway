@@ -74,20 +74,20 @@ fn main() {
         .unwrap_or_else(|| "redis://127.0.0.1:6379".to_string());
     let shared_metrics = Arc::new(GatewayMetrics::default());
     let admin_addr = admin_addr_from_env();
+    let proxy = GatewayProxy::with_metrics(
+        Arc::clone(&shared_state),
+        Arc::clone(&shared_metrics),
+        redis_url,
+        "gw",
+    );
 
     server.add_service(background_service(
         "admin-metrics",
-        AdminMetricsService::new(
-            admin_addr,
-            Arc::clone(&shared_metrics),
-            Arc::clone(&shared_state),
-        ),
+        AdminMetricsService::new(admin_addr, shared_metrics, shared_state)
+            .with_runtime_probes(proxy.circuit_breaker(), proxy.redis_client()),
     ));
 
-    let mut proxy_service = http_proxy_service(
-        &server.configuration,
-        GatewayProxy::with_metrics(shared_state, shared_metrics, redis_url, "gw"),
-    );
+    let mut proxy_service = http_proxy_service(&server.configuration, proxy);
     proxy_service.add_tcp(&listen_addr);
     server.add_service(proxy_service);
     server.run_forever();

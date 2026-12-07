@@ -95,6 +95,27 @@ impl CircuitBreakerRegistry {
             })
     }
 
+    /// Returns `(healthy_count, total_count, open_circuits)` across the given
+    /// configured upstream URLs (treating `Open` circuits as unhealthy).
+    pub fn upstream_health_summary(
+        &self,
+        configured_upstreams: &[String],
+    ) -> (usize, usize, Vec<String>) {
+        let guard = self.entries.load();
+        let mut open_circuits = Vec::new();
+        for url in configured_upstreams {
+            if let Some(entry) = guard.get(url) {
+                if CircuitState::from_u8(entry.state.load(Ordering::Acquire)) == CircuitState::Open
+                {
+                    open_circuits.push(url.clone());
+                }
+            }
+        }
+        let total = configured_upstreams.len();
+        let healthy = total.saturating_sub(open_circuits.len());
+        (healthy, total, open_circuits)
+    }
+
     /// Returns `true` if `upstream_url` is allowed to serve a request at the
     /// current wall-clock time.
     pub fn allow_request(&self, upstream_url: &str, policy: &CircuitBreakerPolicy) -> bool {

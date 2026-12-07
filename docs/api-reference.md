@@ -52,6 +52,8 @@ Control Plane requests authenticate via either **signed HMAC-SHA256 sessions** (
 | `/api/v1/playground/execute` | `POST` | `{ method, path, targetUrl?, apiKey?, bearerToken?, headers?, body? }`; proxies test requests to `GATEWAY_PUBLIC_URL` (`127.0.0.1:8080`) returning `status`, `latencyMs`, `gatewayMeta` (`requestId`, `cacheStatus`, `rateLimitRemaining`), and body | Any valid team privilege |
 | `/api/v1/analytics/summary` | `GET` | `GET ?prefix=gw&apiId=...&consumerId=...`; returns `totalRequests`, `count4xx`, `count5xx`, `errorRate4xxPct`, `errorRate5xxPct`, `latencyPercentiles`, `topApis`, `consumerQuotas`, `timeSeries[]` | `VIEW_ANALYTICS` |
 | `/api/v1/analytics/ingest` | `POST` | `{ prefix?, events[] }` batch push to Redis `{prefix}:analytics:events` (`LPUSH` + `LTRIM 0 4999`) | `VIEW_ANALYTICS` / `MANAGE_APIS` |
+| `/api/v1/system/dashboard` | `GET` | Aggregates Rust Data Plane `GET /admin/status` (`ONLINE`/`OFFLINE`), snapshot `IN_SYNC`/`OUT_OF_SYNC`, Redis & PostgreSQL ping latencies, server CPU/RAM, active routes, upstream health, 24h traffic summary & recent audit logs | Any valid team privilege |
+| `/api/v1/system/health` | `GET` | Alias returning the system health & resource probe snapshot | Any valid team privilege |
 | `/api/v1/audit-logs` | `GET` | Returns latest 100 `audit_logs` entries ordered descending by `createdAt` | Any valid team privilege |
 | `/internal/config/snapshot` | `GET` | Data Plane pull endpoint (`?version=N`), guarded by `INTERNAL_CONFIG_TOKEN` (`X-Internal-Token`) when configured; returns `404` if none published | `X-Internal-Token` *(optional)* |
 | `/api/health` | `GET` | Health probe for Control Plane availability | Public |

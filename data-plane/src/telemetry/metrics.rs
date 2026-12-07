@@ -1,11 +1,16 @@
 use crate::config::state::SharedGatewayState;
+use crate::pipeline::resilience::CircuitBreakerRegistry;
+use crate::pipeline::traffic::RedisTrafficClient;
 use async_trait::async_trait;
 use pingora::server::ShutdownWatch;
 use pingora::services::background::BackgroundService;
+use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{error, info};
@@ -20,6 +25,7 @@ const DURATION_BUCKET_BOUNDS: [f64; 11] = [
 /// Lock-free atomic metrics registry exposed on the Data Plane admin `/metrics` endpoint.
 #[derive(Debug)]
 pub struct GatewayMetrics {
+    started_at: Instant,
     requests_2xx: AtomicU64,
     requests_3xx: AtomicU64,
     requests_4xx: AtomicU64,
@@ -36,6 +42,7 @@ pub struct GatewayMetrics {
 impl Default for GatewayMetrics {
     fn default() -> Self {
         Self {
+            started_at: Instant::now(),
             requests_2xx: AtomicU64::new(0),
             requests_3xx: AtomicU64::new(0),
             requests_4xx: AtomicU64::new(0),
@@ -94,6 +101,19 @@ impl GatewayMetrics {
     /// Increments the Stage 6 Redis response cache hit counter.
     pub fn record_cache_hit(&self) {
         self.cache_hits_total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns the elapsed uptime of this Data Plane instance in whole seconds.
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Reads resident set size in megabytes from `/proc/self/statm` when running on Linux.
+    pub fn process_rss_mb() -> Option<f64> {
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+        let bytes = resident_pages.saturating_mul(4096);
+        Some((bytes as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0)
     }
 
     /// Serializes current counters, histograms, and runtime config metadata in
@@ -183,6 +203,131 @@ pub fn admin_addr_from_env() -> String {
         .unwrap_or_else(|| DEFAULT_ADMIN_ADDR.to_string())
 }
 
+/// Collects configured unique upstream target URLs from the active runtime snapshot.
+fn collect_configured_upstreams(state: &SharedGatewayState) -> Vec<String> {
+    let current = state.load();
+    let mut urls = BTreeSet::new();
+    for route in &current.snapshot.routes {
+        for target in &route.effective_policy.routing.upstreams {
+            if !target.url.trim().is_empty() {
+                urls.insert(target.url.trim().to_string());
+            }
+        }
+        if let Some(conditions) = &route.effective_policy.routing.conditions {
+            for cond in conditions {
+                for target in &cond.upstreams {
+                    if !target.url.trim().is_empty() {
+                        urls.insert(target.url.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    urls.into_iter().collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminUpstreamHealth {
+    pub healthy: usize,
+    pub total: usize,
+    pub open_circuits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatusResponse {
+    pub status: &'static str,
+    pub uptime_secs: u64,
+    pub active_snapshot_version: u64,
+    pub routes_loaded: usize,
+    pub cpu_usage_pct: f32,
+    pub memory_used_mb: u64,
+    pub memory_total_mb: u64,
+    pub process_rss_mb: f64,
+    pub redis_connected: bool,
+    pub upstream_health: AdminUpstreamHealth,
+}
+
+/// Samples OS CPU/RAM and current process RSS using `sysinfo`.
+pub fn sample_host_metrics(sys: &mut System) -> (f32, u64, u64, f64) {
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    let pid = Pid::from_u32(std::process::id());
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+
+    let cpu_usage_pct = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+    let memory_used_mb = sys.used_memory() / (1024 * 1024);
+    let memory_total_mb = sys.total_memory() / (1024 * 1024);
+    let process_rss_mb = sys
+        .process(pid)
+        .map(|p| ((p.memory() as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0)
+        .or_else(GatewayMetrics::process_rss_mb)
+        .unwrap_or(0.0);
+
+    (
+        cpu_usage_pct,
+        memory_used_mb,
+        memory_total_mb,
+        process_rss_mb,
+    )
+}
+
+/// Builds the full `/admin/status` JSON payload asynchronously (used off the proxy hot path).
+pub async fn build_admin_status_payload(
+    metrics: &GatewayMetrics,
+    state: &SharedGatewayState,
+    circuit_breaker: Option<&CircuitBreakerRegistry>,
+    redis: Option<&RedisTrafficClient>,
+    sys_mutex: Option<&Mutex<System>>,
+) -> AdminStatusResponse {
+    let current = state.load();
+    let configured_upstreams = collect_configured_upstreams(state);
+    let (healthy, total, open_circuits) = match circuit_breaker {
+        Some(cb) => cb.upstream_health_summary(&configured_upstreams),
+        None => (
+            configured_upstreams.len(),
+            configured_upstreams.len(),
+            Vec::new(),
+        ),
+    };
+
+    let redis_connected = match redis {
+        Some(client) => client.ping().await,
+        None => false,
+    };
+
+    let (cpu_usage_pct, memory_used_mb, memory_total_mb, process_rss_mb) = match sys_mutex {
+        Some(mtx) => match mtx.lock() {
+            Ok(mut guard) => sample_host_metrics(&mut guard),
+            Err(_) => (0.0, 0, 0, GatewayMetrics::process_rss_mb().unwrap_or(0.0)),
+        },
+        None => {
+            let mut tmp = System::new();
+            sample_host_metrics(&mut tmp)
+        }
+    };
+
+    AdminStatusResponse {
+        status: "ONLINE",
+        uptime_secs: metrics.uptime_secs(),
+        active_snapshot_version: current.version(),
+        routes_loaded: current.route_count(),
+        cpu_usage_pct,
+        memory_used_mb,
+        memory_total_mb,
+        process_rss_mb,
+        redis_connected,
+        upstream_health: AdminUpstreamHealth {
+            healthy,
+            total,
+            open_circuits,
+        },
+    }
+}
+
 /// Builds an HTTP/1.1 response wire buffer for an admin request (`/metrics` or `/health`).
 pub fn build_admin_http_response(
     request_line: &str,
@@ -206,10 +351,16 @@ pub fn build_admin_http_response(
     }
 
     if method.eq_ignore_ascii_case("GET") && (path == "/health" || path == "/healthz") {
+        let rss_json = match GatewayMetrics::process_rss_mb() {
+            Some(mb) => format!("{mb:.1}"),
+            None => "null".to_string(),
+        };
         let body = format!(
-            "{{\"status\":\"ok\",\"config_version\":{},\"routes\":{}}}",
+            "{{\"status\":\"ok\",\"config_version\":{},\"routes\":{},\"uptime_secs\":{},\"rss_mb\":{}}}",
             current.version(),
-            current.route_count()
+            current.route_count(),
+            metrics.uptime_secs(),
+            rss_json
         );
         return format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -233,6 +384,9 @@ pub async fn serve_admin_connection(
     mut stream: TcpStream,
     metrics: Arc<GatewayMetrics>,
     state: SharedGatewayState,
+    circuit_breaker: Option<Arc<CircuitBreakerRegistry>>,
+    redis: Option<Arc<RedisTrafficClient>>,
+    sys_mutex: Option<Arc<Mutex<System>>>,
 ) {
     let mut buf = [0u8; 2048];
     let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
@@ -242,16 +396,42 @@ pub async fn serve_admin_connection(
 
     let req_text = String::from_utf8_lossy(&buf[..n]);
     let request_line = req_text.lines().next().unwrap_or("");
-    let response = build_admin_http_response(request_line, &metrics, &state);
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("/");
+    let path = raw_target.split('?').next().unwrap_or("/");
+
+    let response = if method.eq_ignore_ascii_case("GET") && path == "/admin/status" {
+        let status_payload = build_admin_status_payload(
+            &metrics,
+            &state,
+            circuit_breaker.as_deref(),
+            redis.as_deref(),
+            sys_mutex.as_deref(),
+        )
+        .await;
+        let body = serde_json::to_string(&status_payload).unwrap_or_else(|_| "{}".to_string());
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes()
+    } else {
+        build_admin_http_response(request_line, &metrics, &state)
+    };
     let _ = stream.write_all(&response).await;
     let _ = stream.shutdown().await;
 }
 
-/// Pingora background service exposing `/metrics` and `/health` on `GATEWAY_ADMIN_ADDR`.
+/// Pingora background service exposing `/metrics`, `/health`, and `/admin/status` on `GATEWAY_ADMIN_ADDR`.
 pub struct AdminMetricsService {
     listen_addr: String,
     metrics: Arc<GatewayMetrics>,
     state: SharedGatewayState,
+    circuit_breaker: Option<Arc<CircuitBreakerRegistry>>,
+    redis: Option<Arc<RedisTrafficClient>>,
+    sys: Arc<Mutex<System>>,
 }
 
 impl AdminMetricsService {
@@ -260,11 +440,27 @@ impl AdminMetricsService {
         metrics: Arc<GatewayMetrics>,
         state: SharedGatewayState,
     ) -> Self {
+        let mut sys = System::new();
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
         Self {
             listen_addr: listen_addr.into(),
             metrics,
             state,
+            circuit_breaker: None,
+            redis: None,
+            sys: Arc::new(Mutex::new(sys)),
         }
+    }
+
+    pub fn with_runtime_probes(
+        mut self,
+        circuit_breaker: Arc<CircuitBreakerRegistry>,
+        redis: Arc<RedisTrafficClient>,
+    ) -> Self {
+        self.circuit_breaker = Some(circuit_breaker);
+        self.redis = Some(redis);
+        self
     }
 }
 
@@ -300,8 +496,11 @@ impl BackgroundService for AdminMetricsService {
                         Ok((stream, _peer)) => {
                             let metrics = Arc::clone(&self.metrics);
                             let state = Arc::clone(&self.state);
+                            let cb = self.circuit_breaker.clone();
+                            let redis = self.redis.clone();
+                            let sys = Arc::clone(&self.sys);
                             tokio::spawn(async move {
-                                serve_admin_connection(stream, metrics, state).await;
+                                serve_admin_connection(stream, metrics, state, cb, redis, Some(sys)).await;
                             });
                         }
                         Err(err) => {
@@ -356,9 +555,18 @@ mod tests {
 
         let m_srv = Arc::clone(&metrics);
         let s_srv = Arc::clone(&state);
+        let cb_srv = Arc::new(CircuitBreakerRegistry::default());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                serve_admin_connection(stream, Arc::clone(&m_srv), Arc::clone(&s_srv)).await;
+                serve_admin_connection(
+                    stream,
+                    Arc::clone(&m_srv),
+                    Arc::clone(&s_srv),
+                    Some(Arc::clone(&cb_srv)),
+                    None,
+                    None,
+                )
+                .await;
             }
         });
 
@@ -378,5 +586,45 @@ mod tests {
         assert!(text.contains("gateway_upstream_errors_total 1"));
         assert!(text.contains("gateway_cache_hits_total 1"));
         assert!(text.contains("gateway_config_version 0"));
+
+        let mut health_client = TcpStream::connect(addr).await.expect("connect health");
+        health_client
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write health");
+        let mut health_raw = Vec::new();
+        health_client
+            .read_to_end(&mut health_raw)
+            .await
+            .expect("read health");
+        let health_text = String::from_utf8_lossy(&health_raw);
+        assert!(health_text.starts_with("HTTP/1.1 200 OK"));
+        assert!(health_text.contains("\"status\":\"ok\""));
+        assert!(health_text.contains("\"uptime_secs\":"));
+
+        let mut status_client = TcpStream::connect(addr)
+            .await
+            .expect("connect admin status");
+        status_client
+            .write_all(
+                b"GET /admin/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write admin status");
+        let mut status_raw = Vec::new();
+        status_client
+            .read_to_end(&mut status_raw)
+            .await
+            .expect("read admin status");
+        let status_text = String::from_utf8_lossy(&status_raw);
+        assert!(status_text.starts_with("HTTP/1.1 200 OK"));
+        assert!(status_text.contains("\"status\":\"ONLINE\""));
+        assert!(status_text.contains("\"active_snapshot_version\":0"));
+        assert!(status_text.contains("\"routes_loaded\":0"));
+        assert!(status_text.contains("\"cpu_usage_pct\":"));
+        assert!(status_text.contains("\"memory_total_mb\":"));
+        assert!(status_text.contains("\"process_rss_mb\":"));
+        assert!(status_text.contains("\"redis_connected\":"));
+        assert!(status_text.contains("\"upstream_health\":"));
     }
 }

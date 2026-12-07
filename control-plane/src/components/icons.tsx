@@ -10,6 +10,7 @@ import {
   ChevronDown,
   GitFork,
   KeyRound,
+  LayoutDashboard,
   Lock,
   ShieldAlert,
   SlidersHorizontal,
@@ -170,4 +171,8 @@ export function EditBoxIcon() {
 
 export function NavPlaybooksIcon() {
   return <BookMarked size={16} strokeWidth={1.7} aria-hidden="true" />;
+}
+
+export function NavDashboardIcon() {
+  return <LayoutDashboard size={16} strokeWidth={1.8} aria-hidden="true" />;
 }
