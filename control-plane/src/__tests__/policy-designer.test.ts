@@ -290,10 +290,46 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(html).toContain("Method Override");
     expect(html).toContain("Global");
 
-    // Inspector tabs Settings | Effective JSON | Diff
-    expect(html).toContain(">Settings<");
+    // Right inspector tabs Effective JSON | Diff + inline accordion for conflict Stage 3
+    expect(html).not.toContain(">Settings<");
     expect(html).toContain(">Effective JSON<");
     expect(html).toContain(">Diff<");
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("Identify &amp; Authorize Settings");
+    expect(html).toContain('id="stage-panel-3"');
+
+    // Valid configuration starts with all 8 stages collapsed
+    const validHtml = renderToStaticMarkup(
+      React.createElement(PolicyDesigner, {
+        env: "DEV",
+        apis: [sampleApi],
+        routes: [sampleRoute],
+        policies: [
+          policies[0],
+          {
+            id: "pol_rt_ok",
+            scopeType: "METHOD",
+            scopeId: sampleRoute.id,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: { upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }] },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        apps: [],
+        target: { kind: "ROUTE", routeId: sampleRoute.id },
+        preview: { valid: true, errors: [] },
+        latestSnapshot,
+        busy: false,
+        onSavePolicy: async () => {},
+        onTogglePolicy: async () => {},
+        onDeletePolicy: async () => {},
+        onRefreshPreview: async () => {},
+      })
+    );
+    expect(validHtml).not.toContain('aria-expanded="true"');
+    expect(validHtml).not.toContain("gw-stage-accordion-body");
 
     // 3 presets & Quick Fix button
     expect(html).toContain("Public External REST");

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Code2, GitCompare, Settings2, Sparkles, Wrench } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Code2, GitCompare, Sparkles, Wrench } from "lucide-react";
 import {
   POLICY_PRESETS,
   computeJsonLineDiff,
@@ -11,7 +11,7 @@ import {
   type PolicyPreset,
   type QuickFixSuggestion,
 } from "@/lib/policy-designer-helpers";
-import { AlertIcon, CheckCircleIcon, ChevronDownIcon, EditBoxIcon, StageIcon } from "./icons";
+import { AlertIcon, CheckCircleIcon, ChevronDownIcon, StageIcon } from "./icons";
 import {
   STAGE_DEFINITIONS,
   type ApiRecord,
@@ -213,8 +213,16 @@ export default function PolicyDesigner({
   onRefreshPreview,
   onOpenPlayground,
 }: PolicyDesignerProps) {
-  const [selectedStage, setSelectedStage] = useState<number>(3);
-  const [inspectorTab, setInspectorTab] = useState<"settings" | "effective" | "diff">("settings");
+  const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
+  const quickFixes = useMemo(
+    () => (preview && !preview.valid ? detectQuickFixes(preview.errors) : []),
+    [preview]
+  );
+  const firstConflictStage = quickFixes[0]?.stage ?? (conflictCount > 0 ? 5 : null);
+
+  const [expandedStage, setExpandedStage] = useState<number | null>(() => firstConflictStage);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | "COLLAPSE" | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"effective" | "diff">("effective");
   const [rawJsonMode, setRawJsonMode] = useState(false);
   const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
   const [applyingFixId, setApplyingFixId] = useState<string | null>(null);
@@ -245,6 +253,7 @@ export default function PolicyDesigner({
     return map;
   }, [policies, routes, target]);
 
+  const selectedStage = expandedStage ?? 3;
   const activeStageDef =
     STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
   const activeStageInfo = stageSummaryMap.get(selectedStage);
@@ -261,33 +270,126 @@ export default function PolicyDesigner({
   );
   const [rawJsonError, setRawJsonError] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [baselineSnapshot, setBaselineSnapshot] = useState<{
+    scopeType: PolicyScopeType;
+    enabled: boolean;
+    priority: number;
+    json: string;
+  }>({
+    scopeType: "METHOD",
+    enabled: true,
+    priority: 0,
+    json: JSON.stringify(activeStageDef.defaultConfig, null, 2),
+  });
 
-  // Sync inspector draft when stage, target, or stored policies change
+  // Reset accordion on Target switch; auto-expand first conflict stage when preview arrives
+  const targetIdentityKey =
+    target.kind === "GLOBAL"
+      ? "GLOBAL"
+      : target.kind === "API"
+        ? `API:${target.apiId}`
+        : `ROUTE:${target.routeId}`;
+  const lastTargetRef = useRef<string>(targetIdentityKey);
+  const autoExpandedConflictKeyRef = useRef<string | null>(
+    firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null
+  );
+
   useEffect(() => {
-    const record = activeStageInfo?.primaryRecord ?? null;
+    if (lastTargetRef.current !== targetIdentityKey) {
+      lastTargetRef.current = targetIdentityKey;
+      setExpandedStage(firstConflictStage);
+      setPendingSwitchTarget(null);
+      autoExpandedConflictKeyRef.current =
+        firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null;
+      return;
+    }
+    if (firstConflictStage !== null) {
+      const conflictKey = `${targetIdentityKey}:${firstConflictStage}`;
+      if (autoExpandedConflictKeyRef.current !== conflictKey) {
+        autoExpandedConflictKeyRef.current = conflictKey;
+        setExpandedStage((prev) => prev ?? firstConflictStage);
+      }
+    }
+  }, [firstConflictStage, targetIdentityKey]);
+
+  // Sync accordion form draft when expanded stage, target, or stored policies change
+  useEffect(() => {
+    if (expandedStage === null) {
+      setPendingSwitchTarget(null);
+      return;
+    }
+    const stageDef =
+      STAGE_DEFINITIONS.find((s) => s.stage === expandedStage) ?? STAGE_DEFINITIONS[2];
+    const info = stageSummaryMap.get(expandedStage);
+    const record = info?.primaryRecord ?? null;
     if (record) {
+      const merged = { ...stageDef.defaultConfig, ...record.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
       setEditPolicyId(record.id);
       setEditScopeType(record.scopeType);
       setEditEnabled(record.enabled);
       setEditPriority(record.priority);
-      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
       setDraftConfig(merged);
-      setRawJsonText(JSON.stringify(merged, null, 2));
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: record.scopeType,
+        enabled: record.enabled,
+        priority: record.priority,
+        json: serialized,
+      });
     } else {
-      const fallback = defaultScopeForTarget(selectedStage, target);
+      const fallback = defaultScopeForTarget(expandedStage, target);
       const resolvedScope =
         fallback.scopeType === "API" && target.kind === "ROUTE"
           ? "METHOD"
           : fallback.scopeType;
+      const serialized = JSON.stringify(stageDef.defaultConfig, null, 2);
       setEditPolicyId(undefined);
       setEditScopeType(resolvedScope);
       setEditEnabled(true);
       setEditPriority(0);
-      setDraftConfig(activeStageDef.defaultConfig);
-      setRawJsonText(JSON.stringify(activeStageDef.defaultConfig, null, 2));
+      setDraftConfig(stageDef.defaultConfig);
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: resolvedScope,
+        enabled: true,
+        priority: 0,
+        json: serialized,
+      });
     }
     setRawJsonError(null);
-  }, [activeStageDef, activeStageInfo?.primaryRecord, selectedStage, target]);
+    setPendingSwitchTarget(null);
+  }, [expandedStage, stageSummaryMap, target]);
+
+  const currentSerializedConfig = rawJsonMode
+    ? rawJsonText
+    : JSON.stringify(draftConfig, null, 2);
+
+  const isDirty =
+    expandedStage !== null &&
+    (editScopeType !== baselineSnapshot.scopeType ||
+      editEnabled !== baselineSnapshot.enabled ||
+      editPriority !== baselineSnapshot.priority ||
+      currentSerializedConfig !== baselineSnapshot.json);
+
+  function requestAccordionToggle(stageNum: number) {
+    const nextGoal: number | "COLLAPSE" =
+      expandedStage === stageNum ? "COLLAPSE" : stageNum;
+    if (expandedStage !== null && isDirty) {
+      setPendingSwitchTarget(nextGoal);
+      return;
+    }
+    setPendingSwitchTarget(null);
+    setExpandedStage(nextGoal === "COLLAPSE" ? null : nextGoal);
+  }
+
+  function confirmDiscardAndSwitch() {
+    if (pendingSwitchTarget === null) return;
+    const goal = pendingSwitchTarget;
+    setPendingSwitchTarget(null);
+    setRawJsonError(null);
+    setExpandedStage(goal === "COLLAPSE" ? null : goal);
+  }
 
   function updateDraft(patch: Record<string, unknown>) {
     setDraftConfig((prev) => {
@@ -308,33 +410,58 @@ export default function PolicyDesigner({
       setEditEnabled(existingForScope.enabled);
       setEditPriority(existingForScope.priority);
       const merged = { ...activeStageDef.defaultConfig, ...existingForScope.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
       setDraftConfig(merged);
-      setRawJsonText(JSON.stringify(merged, null, 2));
+      setRawJsonText(serialized);
     } else {
       setEditPolicyId(undefined);
     }
   }
 
   function handleCancelInspector() {
+    setPendingSwitchTarget(null);
     const record = activeStageInfo?.primaryRecord ?? null;
     if (record) {
+      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
       setEditPolicyId(record.id);
       setEditScopeType(record.scopeType);
       setEditEnabled(record.enabled);
       setEditPriority(record.priority);
-      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
       setDraftConfig(merged);
-      setRawJsonText(JSON.stringify(merged, null, 2));
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: record.scopeType,
+        enabled: record.enabled,
+        priority: record.priority,
+        json: serialized,
+      });
     } else {
+      const fallback = defaultScopeForTarget(selectedStage, target);
+      const resolvedScope =
+        fallback.scopeType === "API" && target.kind === "ROUTE"
+          ? "METHOD"
+          : fallback.scopeType;
+      const serialized = JSON.stringify(activeStageDef.defaultConfig, null, 2);
       setEditPolicyId(undefined);
+      setEditScopeType(resolvedScope);
+      setEditEnabled(true);
+      setEditPriority(0);
       setDraftConfig(activeStageDef.defaultConfig);
-      setRawJsonText(JSON.stringify(activeStageDef.defaultConfig, null, 2));
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: resolvedScope,
+        enabled: true,
+        priority: 0,
+        json: serialized,
+      });
     }
     setRawJsonError(null);
   }
 
   async function handleSaveInspector(e: React.FormEvent) {
     e.preventDefault();
+    if (expandedStage === null) return;
     let finalConfig = draftConfig;
     if (rawJsonMode) {
       try {
@@ -350,11 +477,18 @@ export default function PolicyDesigner({
       existingId: editPolicyId,
       scopeType: editScopeType,
       scopeId,
-      stage: selectedStage,
+      stage: expandedStage,
       policyType: activeStageDef.policyType,
       configJson: finalConfig,
       enabled: editEnabled,
       priority: editPriority,
+    });
+    setPendingSwitchTarget(null);
+    setBaselineSnapshot({
+      scopeType: editScopeType,
+      enabled: editEnabled,
+      priority: editPriority,
+      json: JSON.stringify(finalConfig, null, 2),
     });
   }
 
@@ -375,12 +509,6 @@ export default function PolicyDesigner({
   const diffSummary = useMemo(
     () => computeJsonLineDiff(publishedSliceData, effectivePreviewData),
     [publishedSliceData, effectivePreviewData]
-  );
-
-  const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
-  const quickFixes = useMemo(
-    () => (preview && !preview.valid ? detectQuickFixes(preview.errors) : []),
-    [preview]
   );
 
   async function handleApplyPreset(preset: PolicyPreset) {
@@ -455,7 +583,7 @@ export default function PolicyDesigner({
             priority: 0,
           });
         }
-        setSelectedStage(3);
+        setExpandedStage(3);
       } else if (fix.kind === "ADD_ROUTING") {
         const disabledRouting = policies.find(
           (p) =>
@@ -482,15 +610,15 @@ export default function PolicyDesigner({
             priority: 0,
           });
         }
-        setSelectedStage(5);
+        setExpandedStage(5);
       } else if (fix.kind === "RESOLVE_ROUTING_CONFLICT" && route) {
         const toDisable = findDuplicateRoutingPolicies(route, policies);
         for (const pol of toDisable) {
           await onTogglePolicy(pol);
         }
-        setSelectedStage(5);
+        setExpandedStage(5);
       }
-      setInspectorTab("settings");
+      setPendingSwitchTarget(null);
       await onRefreshPreview();
     } finally {
       setApplyingFixId(null);
@@ -594,97 +722,246 @@ export default function PolicyDesigner({
             const info = stageSummaryMap.get(def.stage);
             const activeRec = info?.enabledWinning;
             const anyRec = info?.primaryRecord;
-            const isSelected = selectedStage === def.stage;
+            const isExpanded = expandedStage === def.stage;
             const isOn = Boolean(activeRec) || def.stage === 7 || def.stage === 8;
             const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
 
             return (
               <div
                 key={def.stage}
-                role="button"
-                tabIndex={0}
-                onClick={() => setSelectedStage(def.stage)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setSelectedStage(def.stage);
-                  }
-                }}
-                className={`gw-stage-row ${isSelected ? "selected" : ""}`}
+                className={`gw-stage-accordion ${isExpanded ? "expanded" : ""}`}
               >
-                <div className="gw-stage-left">
-                  <span className={`gw-stage-icon s${def.stage}`}>
-                    <StageIcon stage={def.stage} />
-                  </span>
-                  <span className="gw-stage-title">
-                    {def.stage}. {def.name}
-                  </span>
-                </div>
-
-                <div className="gw-stage-right" onClick={(e) => e.stopPropagation()}>
-                  <span className={scopeBadgeClass(displayedScope)}>
-                    {displayedScope
-                      ? scopeLabel(displayedScope)
-                      : def.stage === 7 || def.stage === 8
-                        ? "Global"
-                        : "Unconfigured"}
-                  </span>
-
-                  <button
-                    type="button"
-                    aria-label={`Toggle ${def.name}`}
-                    className={`gw-switch with-text ${isOn ? "on" : ""}`}
-                    disabled={busy}
-                    onClick={() => {
-                      if (anyRec) {
-                        void onTogglePolicy(anyRec);
-                      } else {
-                        setSelectedStage(def.stage);
-                        setInspectorTab("settings");
-                      }
-                    }}
-                  >
-                    <span className="gw-switch-label">{isOn ? "On" : ""}</span>
-                    <span className="gw-switch-thumb" />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="gw-icon-btn"
-                    style={{ width: "auto", padding: "0 6px", gap: "4px" }}
-                    onClick={() => {
-                      setSelectedStage(def.stage);
-                      setInspectorTab("settings");
-                    }}
-                    title={`Edit ${def.name}`}
-                  >
-                    {def.stage <= 5 ? (
-                      <span className="gw-stage-edit-action">edit</span>
-                    ) : (
-                      <EditBoxIcon />
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={isExpanded}
+                  aria-controls={`stage-panel-${def.stage}`}
+                  onClick={() => requestAccordionToggle(def.stage)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      requestAccordionToggle(def.stage);
+                    }
+                  }}
+                  className={`gw-stage-row ${isExpanded ? "selected" : ""}`}
+                >
+                  <div className="gw-stage-left">
+                    <span className={`gw-stage-icon s${def.stage}`}>
+                      <StageIcon stage={def.stage} />
+                    </span>
+                    <span className="gw-stage-title">
+                      {def.stage}. {def.name}
+                    </span>
+                    {isExpanded && isDirty && (
+                      <span className="gw-badge warn" style={{ fontSize: "11px" }}>
+                        Unsaved
+                      </span>
                     )}
-                    <ChevronDownIcon size={13} />
-                  </button>
+                  </div>
+
+                  <div className="gw-stage-right" onClick={(e) => e.stopPropagation()}>
+                    <span className={scopeBadgeClass(displayedScope)}>
+                      {displayedScope
+                        ? scopeLabel(displayedScope)
+                        : def.stage === 7 || def.stage === 8
+                          ? "Global"
+                          : "Unconfigured"}
+                    </span>
+
+                    <button
+                      type="button"
+                      aria-label={`Toggle ${def.name}`}
+                      className={`gw-switch with-text ${isOn ? "on" : ""}`}
+                      disabled={busy}
+                      onClick={() => {
+                        if (anyRec) {
+                          void onTogglePolicy(anyRec);
+                        } else {
+                          requestAccordionToggle(def.stage);
+                        }
+                      }}
+                    >
+                      <span className="gw-switch-label">{isOn ? "On" : ""}</span>
+                      <span className="gw-switch-thumb" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`${isExpanded ? "Collapse" : "Configure"} ${def.name}`}
+                      className="gw-icon-btn"
+                      onClick={() => requestAccordionToggle(def.stage)}
+                      title={isExpanded ? `Collapse ${def.name}` : `Configure ${def.name}`}
+                    >
+                      <span className={`gw-stage-chevron ${isExpanded ? "open" : ""}`}>
+                        <ChevronDownIcon size={15} />
+                      </span>
+                    </button>
+                  </div>
                 </div>
+
+                {isExpanded && (
+                  <div
+                    id={`stage-panel-${def.stage}`}
+                    role="region"
+                    aria-label={`${def.name} Settings`}
+                    className="gw-stage-accordion-body"
+                  >
+                    {pendingSwitchTarget !== null && (
+                      <div className="gw-unsaved-warning" role="alert">
+                        <span>
+                          Stage {def.stage} ({def.name}) has unsaved changes.
+                        </span>
+                        <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="gw-btn sm"
+                            onClick={() => setPendingSwitchTarget(null)}
+                          >
+                            Stay &amp; Save
+                          </button>
+                          <button
+                            type="button"
+                            className="gw-btn sm danger-outline"
+                            onClick={confirmDiscardAndSwitch}
+                          >
+                            {pendingSwitchTarget === "COLLAPSE"
+                              ? "Discard & Collapse"
+                              : `Discard & Switch to Stage ${pendingSwitchTarget}`}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <form onSubmit={(e) => void handleSaveInspector(e)}>
+                      <div className="gw-inspector-heading" style={{ marginBottom: "6px" }}>
+                        <h2>{def.name} Settings</h2>
+                        <span className="gw-stage-counter">Stage {def.stage} of 8</span>
+                      </div>
+                      <p className="gw-inspector-desc">{def.description}</p>
+
+                      {/* Scope & Raw JSON Switcher */}
+                      <div className="gw-scope-meta-bar">
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: 1 }}>
+                          <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)" }}>
+                            Scope:
+                          </span>
+                          <select
+                            aria-label="Policy Scope"
+                            className="gw-select"
+                            style={{ padding: "4px 8px", fontSize: "12px", maxWidth: "180px" }}
+                            value={editScopeType}
+                            onChange={(e) =>
+                              handleScopeSwitchInInspector(e.target.value as PolicyScopeType)
+                            }
+                          >
+                            <option value="GLOBAL">GLOBAL</option>
+                            <option value="API" disabled={apis.length === 0}>
+                              API
+                            </option>
+                            <option value="RESOURCE" disabled={routes.length === 0}>
+                              RESOURCE
+                            </option>
+                            <option value="METHOD" disabled={routes.length === 0}>
+                              METHOD
+                            </option>
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          className="gw-btn sm"
+                          onClick={() => setRawJsonMode((v) => !v)}
+                        >
+                          {rawJsonMode ? "Form View" : "Raw JSON"}
+                        </button>
+                      </div>
+
+                      {rawJsonMode ? (
+                        <div>
+                          <div className="gw-field">
+                            <label>Policy Config JSON (supports {"${alias.NAME}"})</label>
+                            <textarea
+                              className="gw-textarea"
+                              style={{ minHeight: "220px" }}
+                              value={rawJsonText}
+                              onChange={(e) => {
+                                setRawJsonText(e.target.value);
+                                setRawJsonError(null);
+                              }}
+                            />
+                            {rawJsonError && (
+                              <div style={{ color: "var(--red-text)", fontSize: "12px", marginTop: "4px" }}>
+                                {rawJsonError}
+                              </div>
+                            )}
+                          </div>
+                          <div className="gw-field">
+                            <label>Priority</label>
+                            <input
+                              type="number"
+                              className="gw-input"
+                              value={editPriority}
+                              onChange={(e) => setEditPriority(Number(e.target.value))}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <StageStructuredForm
+                          stage={def.stage}
+                          config={draftConfig}
+                          apps={apps}
+                          onUpdate={updateDraft}
+                        />
+                      )}
+
+                      <div className="gw-toggle-row" style={{ borderTop: "1px solid var(--border)", marginTop: "8px" }}>
+                        <span className="gw-toggle-row-label">Stage Enabled</span>
+                        <button
+                          type="button"
+                          aria-label="Stage Enabled"
+                          className={`gw-switch blue ${editEnabled ? "on" : ""}`}
+                          onClick={() => setEditEnabled((v) => !v)}
+                        >
+                          <span className="gw-switch-thumb" />
+                        </button>
+                      </div>
+
+                      <div className="gw-accordion-footer">
+                        {editPolicyId && (
+                          <button
+                            type="button"
+                            className="gw-btn sm danger-outline"
+                            disabled={busy}
+                            onClick={() => void onDeletePolicy(editPolicyId)}
+                          >
+                            Delete
+                          </button>
+                        )}
+                        <div className="gw-inspector-footer-actions">
+                          <button
+                            type="button"
+                            className="gw-btn"
+                            disabled={busy}
+                            onClick={handleCancelInspector}
+                          >
+                            Cancel
+                          </button>
+                          <button type="submit" className="gw-btn dark" disabled={busy}>
+                            Save Changes
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       </section>
 
-      {/* Right Inspector Drawer */}
+      {/* Right Effective JSON & Diff Inspector */}
       <aside className="gw-inspector">
-        <div className="gw-inspector-tabs" role="tablist" aria-label="Policy Inspector Views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={inspectorTab === "settings"}
-            className={`gw-inspector-tab ${inspectorTab === "settings" ? "active" : ""}`}
-            onClick={() => setInspectorTab("settings")}
-          >
-            <Settings2 size={14} strokeWidth={1.9} aria-hidden="true" />
-            <span>Settings</span>
-          </button>
+        <div className="gw-inspector-tabs" role="tablist" aria-label="Effective Policy Inspector">
           <button
             type="button"
             role="tab"
@@ -712,132 +989,7 @@ export default function PolicyDesigner({
           </button>
         </div>
 
-        {inspectorTab === "settings" ? (
-          <form
-            onSubmit={(e) => void handleSaveInspector(e)}
-            style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
-          >
-            <div className="gw-inspector-body">
-              <div className="gw-inspector-heading">
-                <h2>{activeStageDef.name}</h2>
-                <span className="gw-stage-counter">Stage {activeStageDef.stage} of 8</span>
-              </div>
-              <p className="gw-inspector-desc">{activeStageDef.description}</p>
-
-              {/* Scope & Raw JSON Switcher */}
-              <div className="gw-scope-meta-bar">
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", flex: 1 }}>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)" }}>
-                    Scope:
-                  </span>
-                  <select
-                    aria-label="Policy Scope"
-                    className="gw-select"
-                    style={{ padding: "4px 8px", fontSize: "12px" }}
-                    value={editScopeType}
-                    onChange={(e) =>
-                      handleScopeSwitchInInspector(e.target.value as PolicyScopeType)
-                    }
-                  >
-                    <option value="GLOBAL">GLOBAL</option>
-                    <option value="API" disabled={apis.length === 0}>
-                      API
-                    </option>
-                    <option value="RESOURCE" disabled={routes.length === 0}>
-                      RESOURCE
-                    </option>
-                    <option value="METHOD" disabled={routes.length === 0}>
-                      METHOD
-                    </option>
-                  </select>
-                </div>
-                <button
-                  type="button"
-                  className="gw-btn sm"
-                  onClick={() => setRawJsonMode((v) => !v)}
-                >
-                  {rawJsonMode ? "Form View" : "Raw JSON"}
-                </button>
-              </div>
-
-              {rawJsonMode ? (
-                <div>
-                  <div className="gw-field">
-                    <label>Policy Config JSON (supports {"${alias.NAME}"})</label>
-                    <textarea
-                      className="gw-textarea"
-                      style={{ minHeight: "260px" }}
-                      value={rawJsonText}
-                      onChange={(e) => {
-                        setRawJsonText(e.target.value);
-                        setRawJsonError(null);
-                      }}
-                    />
-                    {rawJsonError && (
-                      <div style={{ color: "var(--red-text)", fontSize: "12px", marginTop: "4px" }}>
-                        {rawJsonError}
-                      </div>
-                    )}
-                  </div>
-                  <div className="gw-field">
-                    <label>Priority</label>
-                    <input
-                      type="number"
-                      className="gw-input"
-                      value={editPriority}
-                      onChange={(e) => setEditPriority(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <StageStructuredForm
-                  stage={selectedStage}
-                  config={draftConfig}
-                  apps={apps}
-                  onUpdate={updateDraft}
-                />
-              )}
-
-              <div className="gw-toggle-row" style={{ borderTop: "1px solid var(--border)", marginTop: "8px" }}>
-                <span className="gw-toggle-row-label">Stage Enabled</span>
-                <button
-                  type="button"
-                  aria-label="Stage Enabled"
-                  className={`gw-switch blue ${editEnabled ? "on" : ""}`}
-                  onClick={() => setEditEnabled((v) => !v)}
-                >
-                  <span className="gw-switch-thumb" />
-                </button>
-              </div>
-            </div>
-
-            <div className="gw-inspector-footer">
-              {editPolicyId && (
-                <button
-                  type="button"
-                  className="gw-btn sm danger-outline"
-                  disabled={busy}
-                  onClick={() => void onDeletePolicy(editPolicyId)}
-                >
-                  Delete
-                </button>
-              )}
-              <div className="gw-inspector-footer-actions">
-                <button
-                  type="button"
-                  className="gw-btn"
-                  disabled={busy}
-                  onClick={handleCancelInspector}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="gw-btn dark" disabled={busy}>
-                  Save Changes
-                </button>
-              </div>
-            </div>
-          </form>
-        ) : inspectorTab === "effective" ? (
+        {inspectorTab === "effective" ? (
           <div className="gw-inspector-body">
             <div className="gw-inspector-heading" style={{ marginBottom: "10px" }}>
               <h2>Compiled Effective Policy</h2>

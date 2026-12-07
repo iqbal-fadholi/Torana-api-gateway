@@ -626,6 +626,24 @@ textarea {
   gap: 10px;
 }
 
+.gw-stage-accordion {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.gw-stage-accordion:hover {
+  border-color: var(--border-strong);
+}
+
+.gw-stage-accordion.expanded {
+  border-color: var(--border-active);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.18), var(--shadow-xs);
+}
+
 .gw-stage-row {
   display: flex;
   align-items: center;
@@ -633,22 +651,61 @@ textarea {
   gap: 12px;
   padding: 12px 14px;
   background: #ffffff;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
-  box-shadow: var(--shadow-xs);
+  transition: background-color 0.15s ease;
 }
 
 .gw-stage-row:hover {
-  border-color: var(--border-strong);
   background: #fafcff;
 }
 
 .gw-stage-row.selected {
   background: var(--bg-active-stage);
-  border-color: var(--border-active);
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.18);
+  border-bottom: 1px solid #dbeafe;
+}
+
+.gw-stage-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: transform 0.18s ease;
+}
+
+.gw-stage-chevron.open {
+  transform: rotate(180deg);
+  color: var(--blue-primary);
+}
+
+.gw-stage-accordion-body {
+  padding: 16px 18px;
+  background: #ffffff;
+}
+
+.gw-unsaved-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.gw-accordion-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 14px;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .gw-stage-left {
@@ -754,9 +811,9 @@ textarea {
   opacity: 1;
 }
 
-/* Right Inspector Drawer */
+/* Right Effective JSON & Diff Inspector Drawer */
 .gw-inspector {
-  width: 360px;
+  width: clamp(300px, 32%, 380px);
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: #ffffff;
