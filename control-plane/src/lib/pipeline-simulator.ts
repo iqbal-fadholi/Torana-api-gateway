@@ -154,7 +154,10 @@ export function computeTrafficSplitVisualization(params: {
 
   const s5 = params.stage5Config ?? {};
   const conditions = Array.isArray(s5.conditions)
-    ? (s5.conditions as Array<{ canary_percent?: number; target_upstream_url?: string }>)
+    ? (s5.conditions as Array<{
+        canary_percent?: number;
+        upstreams?: Array<{ url?: string; weight?: number }>;
+      }>)
     : [];
   const canaryCond = conditions.find(
     (c) => typeof c.canary_percent === "number" && c.canary_percent > 0 && c.canary_percent < 100

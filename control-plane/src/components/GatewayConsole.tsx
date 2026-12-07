@@ -1,11 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpCircle } from "lucide-react";
+import {
+  computeOnboardingChecklist,
+  type OnboardingStepStatus,
+  type RecipePlaybook,
+} from "@/lib/onboarding-and-recipes";
 import AliasesView from "./AliasesView";
 import AnalyticsView from "./AnalyticsView";
 import ApisView from "./ApisView";
 import ConsumersView from "./ConsumersView";
+import OnboardingChecklist from "./OnboardingChecklist";
+import PlaybooksView from "./PlaybooksView";
 import PolicyDesigner from "./PolicyDesigner";
+import QuickGlossaryModal from "./QuickGlossaryModal";
 import TemplatesView from "./TemplatesView";
 import TryItPlayground from "./TryItPlayground";
 import UserSettingsView from "./UserSettingsView";
@@ -16,6 +25,7 @@ import {
   NavAnalyticsIcon,
   NavApisIcon,
   NavConsumersIcon,
+  NavPlaybooksIcon,
   NavPoliciesIcon,
   NavSettingsIcon,
   NavTemplatesIcon,
@@ -60,6 +70,9 @@ export default function GatewayConsole() {
   const [nav, setNav] = useState<NavSection>("policies");
   const [activeActor, setActiveActor] = useState<string>("admin");
   const [guidedMode, setGuidedMode] = useState<boolean>(true);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
+  const [playgroundTested, setPlaygroundTested] = useState<boolean>(false);
+  const [glossaryOpen, setGlossaryOpen] = useState<boolean>(false);
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
@@ -254,9 +267,23 @@ export default function GatewayConsole() {
       } else if (saved === "true" || saved === "1" || saved === "ON") {
         setGuidedMode(true);
       }
+      if (window.localStorage.getItem("gw_onboarding_dismissed") === "true") {
+        setOnboardingDismissed(true);
+      }
     } catch {
       // Ignore storage access errors in restricted environments
     }
+  }, []);
+
+  useEffect(() => {
+    function handleGlobalKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setGlossaryOpen((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
   function toggleGuidedMode() {
@@ -433,9 +460,110 @@ export default function GatewayConsole() {
     [designerTarget, routes]
   );
 
+  const onboardingSummary = useMemo(
+    () =>
+      computeOnboardingChecklist({
+        apis,
+        policies,
+        snapshots,
+        analytics,
+        playgroundTested,
+      }),
+    [analytics, apis, playgroundTested, policies, snapshots]
+  );
+
+  function handleDismissOnboarding() {
+    setOnboardingDismissed(true);
+    try {
+      window.localStorage.setItem("gw_onboarding_dismissed", "true");
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function handleOnboardingAction(stepId: OnboardingStepStatus["id"]) {
+    if (stepId === "register_api") {
+      setNav("apis");
+    } else if (stepId === "apply_preset") {
+      setNav("policies");
+    } else if (stepId === "publish_snapshot") {
+      void handlePublishSnapshot();
+    } else if (stepId === "test_playground") {
+      setPlaygroundRoute(routes[0] ?? null);
+      setPlaygroundOpen(true);
+      setPlaygroundTested(true);
+    }
+  }
+
+  async function handleApplyRecipe({
+    recipe,
+    apiId,
+  }: {
+    recipe: RecipePlaybook;
+    apiId: string;
+  }) {
+    try {
+      for (const spec of recipe.policies) {
+        const existing = policies.find(
+          (p) =>
+            p.scopeType === "API" &&
+            p.scopeId === apiId &&
+            p.stage === spec.stage
+        );
+        if (existing) {
+          await apiCall(`/api/v1/policies/${existing.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              configJson: spec.configJson,
+              enabled: true,
+            }),
+          });
+        } else {
+          await apiCall("/api/v1/policies", {
+            method: "POST",
+            body: JSON.stringify({
+              scopeType: "API",
+              scopeId: apiId,
+              stage: spec.stage,
+              policyType: spec.policyType,
+              configJson: spec.configJson,
+              enabled: true,
+              priority: 0,
+            }),
+          });
+        }
+      }
+      if (recipe.enableMockOnFirstRoute) {
+        const targetRoute = routes.find((r) => r.apiId === apiId);
+        if (targetRoute && !targetRoute.mockEnabled) {
+          await apiCall(`/api/v1/routes/${targetRoute.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              mockEnabled: true,
+              mockResponseJson: targetRoute.mockResponseJson ?? {
+                status_code: 200,
+                body: { ok: true, sandbox: recipe.id },
+              },
+            }),
+          });
+        }
+      }
+      setBanner({
+        kind: "success",
+        text: `Applied recipe "${recipe.title}" (${recipe.policies.length} stages) to API.`,
+      });
+      setDesignerTarget({ kind: "API", apiId });
+      setNav("policies");
+      await loadAll();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   const sectionLabelMap: Record<NavSection, string> = {
     apis: "APIs",
     policies: "Policies",
+    playbooks: "Playbooks & Recipes",
     templates: "Templates",
     aliases: "Aliases",
     consumers: "Consumers",
@@ -492,6 +620,14 @@ export default function GatewayConsole() {
             </button>
             <button
               type="button"
+              className={`gw-nav-item ${nav === "playbooks" ? "active" : ""}`}
+              onClick={() => setNav("playbooks")}
+            >
+              <NavPlaybooksIcon />
+              <span>Playbooks</span>
+            </button>
+            <button
+              type="button"
               className={`gw-nav-item ${nav === "templates" ? "active" : ""}`}
               onClick={() => setNav("templates")}
             >
@@ -526,6 +662,15 @@ export default function GatewayConsole() {
         </div>
 
         <div className="gw-sidebar-bottom">
+          <button
+            type="button"
+            className="gw-nav-item"
+            onClick={() => setGlossaryOpen(true)}
+            aria-label="Help and Quick Glossary"
+          >
+            <HelpCircle size={16} strokeWidth={1.7} aria-hidden="true" />
+            <span>Glossary (Cmd+K)</span>
+          </button>
           <button
             type="button"
             className={`gw-nav-item ${nav === "settings" ? "active" : ""}`}
@@ -593,6 +738,17 @@ export default function GatewayConsole() {
           </div>
 
           <div className="gw-topbar-right">
+            <button
+              type="button"
+              className="gw-btn sm"
+              onClick={() => setGlossaryOpen(true)}
+              aria-label="Open Quick Glossary (Cmd+K)"
+              title="Search API Gateway glossary (Cmd+K)"
+            >
+              <HelpCircle size={13} strokeWidth={2} aria-hidden="true" />
+              <span>Help</span>
+              <kbd className="gw-kbd">⌘K</kbd>
+            </button>
             <button
               type="button"
               role="switch"
@@ -666,6 +822,15 @@ export default function GatewayConsole() {
           </div>
         )}
 
+        {guidedMode && !onboardingDismissed && (
+          <OnboardingChecklist
+            summary={onboardingSummary}
+            busy={busy}
+            onAction={handleOnboardingAction}
+            onDismiss={handleDismissOnboarding}
+          />
+        )}
+
         {nav === "policies" && (
           <PolicyDesigner
             env={env}
@@ -689,8 +854,13 @@ export default function GatewayConsole() {
             onOpenPlayground={(rt) => {
               setPlaygroundRoute(rt);
               setPlaygroundOpen(true);
+              setPlaygroundTested(true);
             }}
           />
+        )}
+
+        {nav === "playbooks" && (
+          <PlaybooksView apis={apis} busy={busy} onApplyRecipe={handleApplyRecipe} />
         )}
 
         {nav === "apis" && (
@@ -1270,6 +1440,7 @@ export default function GatewayConsole() {
             void loadAll();
           }}
         />
+        <QuickGlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
       </div>
     </div>
   );

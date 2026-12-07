@@ -5,6 +5,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeftRight,
+  BookMarked,
   CheckCircle2,
   ChevronDown,
   GitFork,
@@ -165,4 +166,8 @@ export function AlertIcon() {
 
 export function EditBoxIcon() {
   return <SquarePen size={14} strokeWidth={1.8} aria-hidden="true" />;
+}
+
+export function NavPlaybooksIcon() {
+  return <BookMarked size={16} strokeWidth={1.7} aria-hidden="true" />;
 }

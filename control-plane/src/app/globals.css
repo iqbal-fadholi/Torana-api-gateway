@@ -1783,7 +1783,205 @@ textarea {
   line-height: 1.35;
 }
 
+/* M11-03: Onboarding Checklist, Playbooks & Recipes, Quick Glossary */
+.gw-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.gw-onboarding-card {
+  margin: 12px 24px 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid #bfdbfe;
+  background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gw-onboarding-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gw-onboarding-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gw-onboarding-title-wrap > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gw-onboarding-icon {
+  color: var(--blue-primary);
+}
+
+.gw-onboarding-progress {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.gw-onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gw-onboarding-step {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.gw-onboarding-step.done {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.gw-onboarding-step-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gw-onboarding-check {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.gw-onboarding-check.done {
+  color: #16a34a;
+}
+
+.gw-onboarding-step-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.gw-onboarding-step-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.gw-recipe-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.gw-recipe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gw-recipe-steps {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gw-recipe-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.gw-glossary-modal {
+  max-width: 640px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gw-glossary-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.gw-glossary-search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.gw-glossary-search-input {
+  padding-left: 32px;
+}
+
+.gw-glossary-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+}
+
+.gw-glossary-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gw-glossary-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gw-glossary-item-body {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
 @media (max-width: 1080px) {
+  .gw-onboarding-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .gw-designer-layout {
     flex-direction: column;
   }

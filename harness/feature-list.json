@@ -577,9 +577,9 @@
         "Searchable Quick Glossary (Cmd+K / tombol Help) menjelaskan istilah API Gateway (JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket) secara instan"
       ],
       "verification_command": "./harness/verify.sh M11",
-      "status": "pending",
-      "verified_at": null,
-      "notes": ""
+      "status": "verified",
+      "verified_at": "2026-12-07T22:53:30+07:00",
+      "notes": "Implemented 4-step DB-aware dismissible OnboardingChecklist (register API, apply security preset, publish snapshot, test in playground), 4 compilable Recipe Playbooks with inline SVG flow diagrams & 1-click Terapkan Recipe in PlaybooksView, and searchable QuickGlossaryModal (Cmd+K / Help button covering JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket). Verified via onboarding-recipes-glossary.test.ts (3/3) and ./harness/verify.sh M11."
     }
   ],
   "phase_2_plan": "docs/phase-2-enhancement-plan.md"

@@ -5,6 +5,7 @@ export type EnvName = "DEV" | "STAGING" | "PROD";
 export type NavSection =
   | "apis"
   | "policies"
+  | "playbooks"
   | "templates"
   | "aliases"
   | "consumers"
