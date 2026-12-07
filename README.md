@@ -27,6 +27,22 @@ flowchart LR
 
 ## Quick Start
 
+### One-Command Lifecycle Script (`./gateway.sh`)
+
+Start all components (`infra` + production Control Plane `:3000` + release Rust Data Plane `:8080`/`:9090`) in background daemon mode:
+
+```bash
+./gateway.sh start          # Auto-generates .env on first run, builds prod & release, starts all
+./gateway.sh status         # Check live health & PIDs across Postgres, Redis, Mock, Control & Data Plane
+./gateway.sh logs -f        # Tail Control Plane & Data Plane logs
+./gateway.sh stop           # Stop Control Plane & Data Plane (keeps Postgres/Redis containers running)
+./gateway.sh stop --with-infra # Also stop infra containers (volumes preserved)
+```
+
+Optional flags: `--foreground` (interactive Ctrl+C), `--skip-build`, or component target (`infra | control-plane | data-plane`).
+
+### Manual Component Setup
+
 1. **Start local infrastructure (PostgreSQL 16, Redis 7, Mock Upstream)**
 
    <details open>

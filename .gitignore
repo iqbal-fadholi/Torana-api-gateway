@@ -11,3 +11,4 @@
 .env
 .env.local
 .DS_Store
+/.gateway-run/

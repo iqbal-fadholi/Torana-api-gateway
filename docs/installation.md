@@ -105,6 +105,25 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 
 ## Running Both Services
 
+### Option 1: Unified Lifecycle Script (`./gateway.sh`)
+
+Use [`gateway.sh`](../gateway.sh) at the repository root to build and run all components in production mode (`NODE_ENV=production`, `DEV_ACTOR_SWITCHER=false`, Rust `--release`):
+
+```bash
+./gateway.sh start              # Starts infra + builds & starts Control Plane (:3000) and Data Plane (:8080/:9090)
+./gateway.sh start --foreground # Runs Control Plane & Data Plane in foreground (Ctrl+C stops both)
+./gateway.sh start --skip-build # Reuses existing Next.js .next build and Rust release binary
+./gateway.sh status             # Checks live health of Postgres, Redis, Mock Upstream, Control Plane & Data Plane
+./gateway.sh logs -f            # Streams logs from .gateway-run/
+./gateway.sh stop               # Stops Control Plane & Data Plane (keeps infra containers running)
+./gateway.sh stop --with-infra  # Also stops infra containers without deleting volumes
+./gateway.sh restart data-plane # Restart a single component (infra | control-plane | data-plane | all)
+```
+
+On first run, `./gateway.sh` auto-generates `.env` (`0600`) with random secrets and prints the initial `admin` login password for Control Plane **User Settings -> Sign In**.
+
+### Option 2: Manual Two-Terminal Launch
+
 Launch the Control Plane and Data Plane in two terminals:
 
 ```bash
