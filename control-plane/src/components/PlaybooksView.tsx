@@ -2,6 +2,17 @@
 
 import { useState } from "react";
 import { BookMarked, Sparkles } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { RECIPE_PLAYBOOKS, type RecipePlaybook } from "@/lib/onboarding-and-recipes";
 import type { ApiRecord } from "./types";
 
@@ -19,7 +30,7 @@ function RecipeMiniFlowSvg({ steps, title }: { steps: string[]; title: string })
   return (
     <svg
       viewBox={`0 0 ${totalWidth} 44`}
-      className="gw-mini-svg"
+      className="h-auto w-full"
       role="img"
       aria-label={`Recipe flow diagram for ${title}`}
     >
@@ -33,7 +44,7 @@ function RecipeMiniFlowSvg({ steps, title }: { steps: string[]; title: string })
                 y1={22}
                 x2={x + stepWidth + gap}
                 y2={22}
-                stroke="#94a3b8"
+                stroke="#a1a1aa"
                 strokeWidth="1.5"
               />
             )}
@@ -43,8 +54,8 @@ function RecipeMiniFlowSvg({ steps, title }: { steps: string[]; title: string })
               width={stepWidth}
               height={30}
               rx={6}
-              fill={idx === 0 ? "#eff6ff" : idx === steps.length - 1 ? "#ecfdf5" : "#f8fafc"}
-              stroke={idx === 0 ? "#93c5fd" : idx === steps.length - 1 ? "#86efac" : "#cbd5e1"}
+              fill={idx === 0 ? "#f4f4f5" : idx === steps.length - 1 ? "#ecfdf5" : "#fafafa"}
+              stroke={idx === 0 ? "#71717a" : idx === steps.length - 1 ? "#6ee7b7" : "#d4d4d8"}
               strokeWidth="1.2"
             />
             <text
@@ -53,7 +64,7 @@ function RecipeMiniFlowSvg({ steps, title }: { steps: string[]; title: string })
               textAnchor="middle"
               fontSize="8.5"
               fontWeight="600"
-              fill="#1e293b"
+              fill="#18181b"
             >
               {step.slice(0, 14)}
             </text>
@@ -70,77 +81,77 @@ export default function PlaybooksView({ apis, busy, onApplyRecipe }: PlaybooksVi
   const effectiveApiId = selectedApiId || apis[0]?.id || "";
 
   return (
-    <div className="gw-page">
-      <div className="gw-page-header">
-        <div>
-          <h1>Playbooks &amp; Recipes</h1>
-          <p>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            Playbooks &amp; Recipes
+          </h1>
+          <p className="text-xs text-muted-foreground">
             Ready-to-use API Gateway blueprints with visual flow diagrams. Pick a target API and
             apply a complete multi-stage configuration in one click.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <label
-            htmlFor="playbook-target-api"
-            style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-muted)" }}
-          >
+
+        <div className="flex items-center gap-2">
+          <Label htmlFor="playbook-target-api" className="text-muted-foreground">
             Target API:
-          </label>
-          <select
-            id="playbook-target-api"
-            className="gw-select"
-            style={{ width: "220px" }}
-            value={effectiveApiId}
-            onChange={(e) => setSelectedApiId(e.target.value)}
+          </Label>
+          <Select
+            value={effectiveApiId || undefined}
+            onValueChange={setSelectedApiId}
             disabled={apis.length === 0}
           >
-            {apis.length === 0 ? (
-              <option value="">Register an API first</option>
-            ) : (
-              apis.map((api) => (
-                <option key={api.id} value={api.id}>
+            <SelectTrigger id="playbook-target-api" size="sm" className="w-[240px]">
+              <SelectValue placeholder="Register an API first" />
+            </SelectTrigger>
+            <SelectContent>
+              {apis.map((api) => (
+                <SelectItem key={api.id} value={api.id}>
                   {api.name} ({api.basePath})
-                </option>
-              ))
-            )}
-          </select>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
-      <div className="gw-grid-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {RECIPE_PLAYBOOKS.map((recipe) => (
-          <section key={recipe.id} className="gw-card gw-recipe-card">
-            <div className="gw-recipe-header">
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <BookMarked size={16} strokeWidth={2} style={{ color: "var(--blue-primary)" }} aria-hidden="true" />
-                <h2 className="gw-card-title" style={{ margin: 0 }}>
-                  {recipe.title}
-                </h2>
+          <Card key={recipe.id} className="justify-between">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-1">
+              <div className="flex items-center gap-2">
+                <BookMarked className="size-4 text-foreground" aria-hidden="true" />
+                <CardTitle className="text-sm">{recipe.title}</CardTitle>
               </div>
-              <span className="gw-badge ok">{recipe.audience}</span>
-            </div>
+              <Badge variant="success">{recipe.audience}</Badge>
+            </CardHeader>
 
-            <p className="gw-field-hint" style={{ margin: "6px 0 10px", fontSize: "12.5px" }}>
-              {recipe.summary}
-            </p>
+            <CardContent className="flex flex-col gap-3">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {recipe.summary}
+              </p>
 
-            <div className="gw-diagram-card" style={{ marginBottom: "10px" }}>
-              <RecipeMiniFlowSvg steps={recipe.flowSteps} title={recipe.title} />
-            </div>
+              <div className="rounded-lg border bg-zinc-50/70 p-2.5">
+                <RecipeMiniFlowSvg steps={recipe.flowSteps} title={recipe.title} />
+              </div>
 
-            <ol className="gw-recipe-steps">
-              {recipe.guideSteps.map((step, i) => (
-                <li key={i}>{step}</li>
-              ))}
-            </ol>
+              <ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
+                {recipe.guideSteps.map((step, i) => (
+                  <li key={i} className="leading-relaxed">
+                    {step}
+                  </li>
+                ))}
+              </ol>
+            </CardContent>
 
-            <div className="gw-recipe-footer">
-              <span className="gw-field-hint" style={{ margin: 0 }}>
+            <CardFooter className="justify-between border-t pt-4">
+              <span className="text-xs text-muted-foreground">
                 Configures {recipe.policies.length} stage policies
               </span>
-              <button
+              <Button
                 type="button"
-                className="gw-btn primary"
+                size="sm"
                 disabled={busy || !effectiveApiId || Boolean(applyingId)}
                 onClick={async () => {
                   if (!effectiveApiId) return;
@@ -152,11 +163,11 @@ export default function PlaybooksView({ apis, busy, onApplyRecipe }: PlaybooksVi
                   }
                 }}
               >
-                <Sparkles size={13} strokeWidth={2} aria-hidden="true" />
+                <Sparkles className="size-3.5" aria-hidden="true" />
                 <span>{applyingId === recipe.id ? "Applying..." : "Terapkan Recipe"}</span>
-              </button>
-            </div>
-          </section>
+              </Button>
+            </CardFooter>
+          </Card>
         ))}
       </div>
     </div>

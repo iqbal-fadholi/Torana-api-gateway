@@ -1,7 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Play, Send, Terminal, X } from "lucide-react";
+import { AlertCircle, ArrowRight, Play, Send, Terminal } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { ApplicationRecord, RouteRecord } from "./types";
 
 export interface PlaygroundResult {
@@ -42,7 +62,9 @@ export default function TryItPlayground({
 }: TryItPlaygroundProps) {
   const [selectedRouteId, setSelectedRouteId] = useState<string>(initialRoute?.id ?? "");
   const [method, setMethod] = useState<string>(initialRoute?.method ?? "GET");
-  const [path, setPath] = useState<string>(initialRoute?.pathPattern ?? "/");
+  const [path, setPath] = useState<string>(
+    initialRoute ? initialRoute.pathPattern.replace(/\{([^}]+)\}/g, "1") : "/"
+  );
   const [apiKey, setApiKey] = useState<string>("");
   const [bearerToken, setBearerToken] = useState<string>("");
   const [headersJson, setHeadersJson] = useState<string>("{}");
@@ -62,8 +84,6 @@ export default function TryItPlayground({
       setPath(routes[0].pathPattern.replace(/\{([^}]+)\}/g, "1"));
     }
   }, [initialRoute, routes]);
-
-  if (!open) return null;
 
   async function handleExecute(e: React.FormEvent) {
     e.preventDefault();
@@ -109,42 +129,37 @@ export default function TryItPlayground({
   }
 
   return (
-    <div
-      className="gw-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Gateway Try It Playground"
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
     >
-      <div className="gw-modal" style={{ maxWidth: "740px", maxHeight: "90vh", overflowY: "auto" }}>
-        <div className="gw-modal-header">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <Terminal size={18} strokeWidth={2} aria-hidden="true" />
+      <DialogContent
+        className="sm:max-w-3xl"
+        aria-label="Gateway Try It Playground"
+      >
+        <DialogHeader>
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex size-8 items-center justify-center rounded-lg bg-secondary text-foreground">
+              <Terminal className="size-4" aria-hidden="true" />
+            </span>
             <div>
-              <h2>Built-in &quot;Try It&quot; Gateway Playground</h2>
-              <p className="gw-field-hint">
+              <DialogTitle>Built-in &quot;Try It&quot; Gateway Playground</DialogTitle>
+              <DialogDescription>
                 Send live requests to Rust Data Plane and inspect status, latency, and gateway headers.
-              </p>
+              </DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="gw-icon-btn"
-            onClick={onClose}
-            aria-label="Close Playground"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
+        </DialogHeader>
 
-        <form onSubmit={(e) => void handleExecute(e)}>
+        <form className="flex flex-col gap-4" onSubmit={(e) => void handleExecute(e)}>
           {routes.length > 0 && (
-            <div className="gw-field">
-              <label>Route Preset</label>
-              <select
-                className="gw-select"
-                value={selectedRouteId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
+            <div className="grid gap-1.5">
+              <Label>Route Preset</Label>
+              <Select
+                value={selectedRouteId || undefined}
+                onValueChange={(nextId) => {
                   setSelectedRouteId(nextId);
                   const found = routes.find((r) => r.id === nextId);
                   if (found) {
@@ -153,62 +168,79 @@ export default function TryItPlayground({
                   }
                 }}
               >
-                {routes.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.method} {r.pathPattern}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose a route" />
+                </SelectTrigger>
+                <SelectContent>
+                  {routes.map((r) => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.method} {r.pathPattern}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           )}
 
-          <div style={{ display: "flex", gap: "8px", marginBottom: "12px" }}>
-            <select
-              aria-label="HTTP Method"
-              className="gw-select"
-              style={{ width: "110px" }}
-              value={method}
-              onChange={(e) => setMethod(e.target.value)}
-            >
-              {["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <input
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <Select value={method} onValueChange={setMethod}>
+              <SelectTrigger aria-label="HTTP Method" className="w-[115px] shrink-0 font-mono">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].map((m) => (
+                  <SelectItem key={m} value={m} className="font-mono">
+                    {m}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Input
               aria-label="Request Path"
-              className="gw-input gw-mono"
+              className="flex-1 font-mono"
               value={path}
               onChange={(e) => setPath(e.target.value)}
               placeholder="/v1/orders/1?mode=fast"
               required
             />
-            <button type="submit" className="gw-btn primary" disabled={sending}>
-              {sending ? <Play size={14} aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}
+
+            <Button type="submit" disabled={sending}>
+              {sending ? (
+                <Play className="size-3.5" aria-hidden="true" />
+              ) : (
+                <Send className="size-3.5" aria-hidden="true" />
+              )}
               <span>{sending ? "Sending..." : "Send"}</span>
-            </button>
+            </Button>
           </div>
 
-          <div className="gw-grid-2">
-            <div className="gw-field">
-              <label>
-                API Key (<code>X-API-Key</code>)
-                {apps.length > 0 ? ` · ${apps.length} consumer apps registered` : ""}
-              </label>
-              <input
-                className="gw-input gw-mono"
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="pg-api-key">
+                <span>
+                  API Key (<code className="font-mono">X-API-Key</code>)
+                  {apps.length > 0 ? ` · ${apps.length} consumer apps registered` : ""}
+                </span>
+              </Label>
+              <Input
+                id="pg-api-key"
+                className="font-mono text-xs"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="gw_live_..."
               />
             </div>
-            <div className="gw-field">
-              <label>
-                Bearer Token / Mock JWT (<code>Authorization</code>)
-              </label>
-              <input
-                className="gw-input gw-mono"
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="pg-bearer">
+                <span>
+                  Bearer Token / Mock JWT (<code className="font-mono">Authorization</code>)
+                </span>
+              </Label>
+              <Input
+                id="pg-bearer"
+                className="font-mono text-xs"
                 value={bearerToken}
                 onChange={(e) => setBearerToken(e.target.value)}
                 placeholder="eyJhbGciOi..."
@@ -216,21 +248,21 @@ export default function TryItPlayground({
             </div>
           </div>
 
-          <div className="gw-grid-2">
-            <div className="gw-field">
-              <label>Custom Headers (JSON)</label>
-              <textarea
-                className="gw-textarea"
-                style={{ minHeight: "80px" }}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="pg-headers">Custom Headers (JSON)</Label>
+              <Textarea
+                id="pg-headers"
+                className="min-h-[84px] font-mono text-xs"
                 value={headersJson}
                 onChange={(e) => setHeadersJson(e.target.value)}
               />
             </div>
-            <div className="gw-field">
-              <label>Request Body</label>
-              <textarea
-                className="gw-textarea"
-                style={{ minHeight: "80px" }}
+            <div className="grid gap-1.5">
+              <Label htmlFor="pg-body">Request Body</Label>
+              <Textarea
+                id="pg-body"
+                className="min-h-[84px] font-mono text-xs"
                 value={bodyText}
                 onChange={(e) => setBodyText(e.target.value)}
                 placeholder='{"amount": 4200}'
@@ -240,49 +272,52 @@ export default function TryItPlayground({
         </form>
 
         {errorMsg && (
-          <div className="gw-conflict-box" style={{ marginTop: "8px" }}>
-            {errorMsg}
-          </div>
+          <Alert variant="destructive">
+            <AlertCircle className="size-4" aria-hidden="true" />
+            <AlertDescription>{errorMsg}</AlertDescription>
+          </Alert>
         )}
 
         {result && (
-          <div className="gw-preflight-panel" style={{ marginTop: "12px" }}>
-            <div className="gw-playground-metrics">
-              <span className={`gw-badge ${result.status < 400 ? "ok" : "err"}`}>
+          <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={result.status < 400 ? "success" : "destructive"}>
                 Status: {result.status} {result.statusText}
-              </span>
-              <span className="gw-badge">Latency: {result.latencyMs}ms</span>
-              <span className="gw-badge gw-mono">
+              </Badge>
+              <Badge variant="secondary">Latency: {result.latencyMs}ms</Badge>
+              <Badge variant="outline" className="font-mono text-[11px]">
                 X-Request-ID: {result.gatewayMeta.requestId ?? "-"}
-              </span>
-              <span className="gw-badge gw-mono">
+              </Badge>
+              <Badge variant="outline" className="font-mono text-[11px]">
                 X-Cache: {result.gatewayMeta.cacheStatus ?? "-"}
-              </span>
-              <span className="gw-badge gw-mono">
+              </Badge>
+              <Badge variant="outline" className="font-mono text-[11px]">
                 X-RateLimit-Remaining: {result.gatewayMeta.rateLimitRemaining ?? "-"}
-              </span>
+              </Badge>
             </div>
 
-            <pre className="gw-pre" style={{ maxHeight: "220px", marginTop: "10px" }}>
+            <pre className="max-h-[220px] overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
               {result.parsedJson !== undefined
                 ? JSON.stringify(result.parsedJson, null, 2)
                 : result.body || "(empty response body)"}
             </pre>
 
             {onViewTraceInAnalytics && (
-              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
-                <button
+              <div className="flex justify-end">
+                <Button
                   type="button"
-                  className="gw-btn sm"
+                  size="xs"
+                  variant="outline"
                   onClick={() => onViewTraceInAnalytics(result.gatewayMeta.requestId)}
                 >
-                  Open Live Request Trace Viewer →
-                </button>
+                  <span>Open Live Request Trace Viewer</span>
+                  <ArrowRight className="size-3" aria-hidden="true" />
+                </Button>
               </div>
             )}
           </div>
         )}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

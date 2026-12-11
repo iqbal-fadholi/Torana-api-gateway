@@ -1,6 +1,20 @@
 "use client";
 
 import { useState } from "react";
+import { Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { ApiRecord, PolicyTemplateRecord } from "./types";
 
 const DEFAULT_TEMPLATE_POLICIES = JSON.stringify(
@@ -74,140 +88,161 @@ export default function TemplatesView({
   const [targetApiByTemplate, setTargetApiByTemplate] = useState<Record<string, string>>({});
 
   return (
-    <div className="gw-page">
-      <div className="gw-page-header">
-        <div>
-          <h1>Policy Templates</h1>
-          <p>Create reusable multi-stage policy bundles and apply them across APIs in one click.</p>
-        </div>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          Policy Templates
+        </h1>
+        <p className="text-xs text-muted-foreground">
+          Create reusable multi-stage policy bundles and apply them across APIs in one click.
+        </p>
       </div>
 
-      <div className="gw-grid-2">
-        <section className="gw-card">
-          <h2 className="gw-card-title">Create Policy Template</h2>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await onCreateTemplate({ name, description, policiesText });
-              setName("");
-            }}
-          >
-            <div className="gw-field">
-              <label>Template Name</label>
-              <input
-                className="gw-input"
-                placeholder="Public External API Standard"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-            </div>
-            <div className="gw-field">
-              <label>Description</label>
-              <input
-                className="gw-input"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </div>
-            <div className="gw-field">
-              <label>Stages Bundle (JSON Array)</label>
-              <textarea
-                className="gw-textarea"
-                style={{ minHeight: "230px" }}
-                value={policiesText}
-                onChange={(e) => setPoliciesText(e.target.value)}
-                required
-              />
-            </div>
-            <button type="submit" className="gw-btn dark" disabled={busy}>
-              Save Template
-            </button>
-          </form>
-        </section>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Create Policy Template</CardTitle>
+            <CardDescription>
+              Define a JSON array of pipeline stages to reuse across multiple APIs.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await onCreateTemplate({ name, description, policiesText });
+                setName("");
+              }}
+            >
+              <div className="grid gap-1.5">
+                <Label htmlFor="tpl-name">Template Name</Label>
+                <Input
+                  id="tpl-name"
+                  placeholder="Public External API Standard"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
 
-        <section className="gw-card">
-          <h2 className="gw-card-title">Saved Templates ({templates.length})</h2>
-          {templates.length === 0 ? (
-            <div className="gw-empty">
-              No templates saved yet. Create a reusable policy bundle on the left.
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              {templates.map((tpl) => {
-                const chosenApiId = targetApiByTemplate[tpl.id] ?? apis[0]?.id ?? "";
-                return (
-                  <div
-                    key={tpl.id}
-                    style={{
-                      border: "1px solid var(--border)",
-                      borderRadius: "var(--radius-md)",
-                      padding: "14px",
-                      background: "var(--bg-subtle)",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
-                      <div>
-                        <strong>{tpl.name}</strong>
-                        <div style={{ fontSize: "12.5px", color: "var(--text-muted)", marginTop: "2px" }}>
-                          {tpl.description || "No description"}
+              <div className="grid gap-1.5">
+                <Label htmlFor="tpl-desc">Description</Label>
+                <Input
+                  id="tpl-desc"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label htmlFor="tpl-json">Stages Bundle (JSON Array)</Label>
+                <Textarea
+                  id="tpl-json"
+                  className="min-h-[240px] font-mono text-xs"
+                  value={policiesText}
+                  onChange={(e) => setPoliciesText(e.target.value)}
+                  required
+                />
+              </div>
+
+              <Button type="submit" disabled={busy} className="w-fit">
+                Save Template
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Saved Templates ({templates.length})</CardTitle>
+            <CardDescription>
+              Apply any saved bundle directly to an API scope.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {templates.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No templates saved yet. Create a reusable policy bundle on the left.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {templates.map((tpl) => {
+                  const chosenApiId = targetApiByTemplate[tpl.id] ?? apis[0]?.id ?? "";
+                  return (
+                    <div
+                      key={tpl.id}
+                      className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold text-foreground">
+                            {tpl.name}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            {tpl.description || "No description"}
+                          </div>
                         </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                          disabled={busy}
+                          onClick={() => void onDeleteTemplate(tpl.id)}
+                        >
+                          <Trash2 className="size-3" aria-hidden="true" />
+                          <span>Delete</span>
+                        </Button>
                       </div>
-                      <button
-                        type="button"
-                        className="gw-btn sm danger-outline"
-                        disabled={busy}
-                        onClick={() => void onDeleteTemplate(tpl.id)}
-                      >
-                        Delete
-                      </button>
-                    </div>
 
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", margin: "10px 0" }}>
-                      {tpl.policiesJson.map((p, idx) => (
-                        <span key={idx} className="gw-badge">
-                          Stage {p.stage}: {p.policy_type}
-                        </span>
-                      ))}
-                    </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {tpl.policiesJson.map((p, idx) => (
+                          <Badge key={idx} variant="secondary" className="font-mono text-[10px]">
+                            Stage {p.stage}: {p.policy_type}
+                          </Badge>
+                        ))}
+                      </div>
 
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                      <select
-                        className="gw-select"
-                        style={{ flex: 1 }}
-                        value={chosenApiId}
-                        onChange={(e) =>
-                          setTargetApiByTemplate((prev) => ({
-                            ...prev,
-                            [tpl.id]: e.target.value,
-                          }))
-                        }
-                      >
-                        {apis.length === 0 ? (
-                          <option value="">No APIs available</option>
-                        ) : (
-                          apis.map((api) => (
-                            <option key={api.id} value={api.id}>
-                              {api.name} ({api.basePath})
-                            </option>
-                          ))
-                        )}
-                      </select>
-                      <button
-                        type="button"
-                        className="gw-btn primary sm"
-                        disabled={busy || !chosenApiId}
-                        onClick={() => void onApplyTemplate(tpl, chosenApiId)}
-                      >
-                        Apply to API
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <Select
+                          value={chosenApiId || undefined}
+                          onValueChange={(nextVal) =>
+                            setTargetApiByTemplate((prev) => ({
+                              ...prev,
+                              [tpl.id]: nextVal,
+                            }))
+                          }
+                          disabled={apis.length === 0}
+                        >
+                          <SelectTrigger size="sm" className="flex-1 bg-background">
+                            <SelectValue placeholder="No APIs available" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {apis.map((api) => (
+                              <SelectItem key={api.id} value={api.id}>
+                                {api.name} ({api.basePath})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy || !chosenApiId}
+                          onClick={() => void onApplyTemplate(tpl, chosenApiId)}
+                        >
+                          Apply to API
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

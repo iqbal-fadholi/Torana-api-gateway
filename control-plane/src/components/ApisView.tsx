@@ -1,8 +1,40 @@
 "use client";
 
 import { useState } from "react";
+import { ArrowRight, Play, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { MethodBadge } from "@/components/ui/method-badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import HelpTooltip from "./HelpTooltip";
-import { DEFAULT_UPSTREAM_URL, type ApiRecord, type DesignerTarget, type RouteRecord } from "./types";
+import {
+  DEFAULT_UPSTREAM_URL,
+  type ApiRecord,
+  type DesignerTarget,
+  type RouteRecord,
+} from "./types";
 
 const SAMPLE_OPENAPI = JSON.stringify(
   {
@@ -83,397 +115,452 @@ export default function ApisView({
   const apiRoutes = activeApi ? routes.filter((r) => r.apiId === activeApi.id) : [];
 
   return (
-    <div className="gw-page">
-      <div className="gw-page-header">
-        <div>
-          <h1>API Registry & Routes</h1>
-          <p>Register REST/GraphQL/WebSocket APIs, import OpenAPI 3.0 specs, and configure routes.</p>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <Tabs
+        value={mode}
+        onValueChange={(v) => setMode(v as "registry" | "openapi" | "gitops")}
+        className="gap-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              API Registry &amp; Routes
+            </h1>
+            <p className="text-xs text-muted-foreground">
+              Register REST/GraphQL/WebSocket APIs, import OpenAPI 3.0 specs, and configure routes.
+            </p>
+          </div>
+          <TabsList>
+            <TabsTrigger value="registry">API Registry ({apis.length})</TabsTrigger>
+            <TabsTrigger value="openapi">OpenAPI Import / Re-Sync</TabsTrigger>
+            <TabsTrigger value="gitops">GitOps Bundle</TabsTrigger>
+          </TabsList>
         </div>
-        <div className="gw-subtabs" style={{ marginBottom: 0 }}>
-          <button
-            type="button"
-            className={`gw-subtab ${mode === "registry" ? "active" : ""}`}
-            onClick={() => setMode("registry")}
-          >
-            API Registry ({apis.length})
-          </button>
-          <button
-            type="button"
-            className={`gw-subtab ${mode === "openapi" ? "active" : ""}`}
-            onClick={() => setMode("openapi")}
-          >
-            OpenAPI Import / Re-Sync
-          </button>
-          <button
-            type="button"
-            className={`gw-subtab ${mode === "gitops" ? "active" : ""}`}
-            onClick={() => setMode("gitops")}
-          >
-            GitOps Bundle
-          </button>
-        </div>
-      </div>
 
-      {mode === "gitops" ? (
-        <section className="gw-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-            <div>
-              <h2 className="gw-card-title" style={{ marginBottom: "2px" }}>Declarative GitOps Export &amp; Import</h2>
-              <p className="gw-field-hint" style={{ margin: 0 }}>
-                Export/import APIs, routes, policies, templates, and alias skeletons (secret alias values stay hidden as <code>null</code>).
-              </p>
-            </div>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-              <select
-                aria-label="GitOps Format"
-                className="gw-select"
-                style={{ width: "96px" }}
-                value={gitopsFormat}
-                onChange={(e) => setGitopsFormat(e.target.value as "yaml" | "json")}
-              >
-                <option value="yaml">YAML</option>
-                <option value="json">JSON</option>
-              </select>
-              {onExportGitOps && (
-                <button
-                  type="button"
-                  className="gw-btn"
-                  disabled={busy}
-                  onClick={async () => {
-                    const out = await onExportGitOps(gitopsFormat);
-                    if (out !== null) setGitopsBundleText(out);
-                  }}
+        <TabsContent value="gitops" className="mt-0">
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-sm">Declarative GitOps Export &amp; Import</CardTitle>
+                <CardDescription className="mt-1">
+                  Export/import APIs, routes, policies, templates, and alias skeletons (secret alias
+                  values stay hidden as <code className="font-mono">null</code>).
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={gitopsFormat}
+                  onValueChange={(v) => setGitopsFormat(v as "yaml" | "json")}
                 >
-                  Export Bundle
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="gw-field">
-            <label>Bundle Payload (JSON or YAML)</label>
-            <textarea
-              className="gw-textarea"
-              style={{ minHeight: "280px" }}
-              value={gitopsBundleText}
-              onChange={(e) => setGitopsBundleText(e.target.value)}
-              placeholder="Click Export Bundle or paste a YAML/JSON bundle to import..."
-            />
-          </div>
-
-          {onImportGitOps && (
-            <button
-              type="button"
-              className="gw-btn primary"
-              disabled={busy || gitopsBundleText.trim().length === 0}
-              onClick={async () => {
-                await onImportGitOps(gitopsBundleText);
-                setMode("registry");
-              }}
-            >
-              Import GitOps Bundle
-            </button>
-          )}
-        </section>
-      ) : mode === "openapi" ? (
-        <section className="gw-card">
-          <h2 className="gw-card-title">Import or Re-Sync OpenAPI 3.0 Specification</h2>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await onImportOpenApi({ specText: openApiText, upstreamUrl: openApiUpstream });
-              setMode("registry");
-            }}
-          >
-            <div className="gw-field">
-              <label className="gw-label-with-help">
-                Upstream Origin / Alias
-                <HelpTooltip fieldKey="alias_syntax" guidedMode={guidedMode} />
-              </label>
-              <input
-                className="gw-input"
-                value={openApiUpstream}
-                onChange={(e) => setOpenApiUpstream(e.target.value)}
-                placeholder={`${DEFAULT_UPSTREAM_URL} or \${alias.BACKEND_URL}`}
-              />
-            </div>
-            <div className="gw-field">
-              <label>OpenAPI 3.0 JSON or YAML</label>
-              <textarea
-                className="gw-textarea"
-                style={{ minHeight: "260px" }}
-                value={openApiText}
-                onChange={(e) => setOpenApiText(e.target.value)}
-              />
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
-              <button type="submit" className="gw-btn primary" disabled={busy}>
-                Import New OpenAPI 3.0 API
-              </button>
-              {activeApi && onResyncOpenApi && (
-                <>
-                  <button
+                  <SelectTrigger aria-label="GitOps Format" size="sm" className="w-24">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="yaml">YAML</SelectItem>
+                    <SelectItem value="json">JSON</SelectItem>
+                  </SelectContent>
+                </Select>
+                {onExportGitOps && (
+                  <Button
                     type="button"
-                    className="gw-btn"
+                    variant="outline"
+                    size="sm"
                     disabled={busy}
                     onClick={async () => {
-                      await onResyncOpenApi({
-                        apiId: activeApi.id,
-                        specText: openApiText,
-                        pruneRemovedRoutes: resyncPrune,
-                      });
-                      setMode("registry");
+                      const out = await onExportGitOps(gitopsFormat);
+                      if (out !== null) setGitopsBundleText(out);
                     }}
                   >
-                    Re-Sync Routes for &quot;{activeApi.name}&quot; (Preserve Policies)
-                  </button>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px" }}>
-                    <input
-                      type="checkbox"
-                      checked={resyncPrune}
-                      onChange={(e) => setResyncPrune(e.target.checked)}
-                    />
-                    Prune removed routes
-                  </label>
-                </>
-              )}
-            </div>
-          </form>
-        </section>
-      ) : (
-        <div className="gw-grid-2">
-          <section className="gw-card">
-            <h2 className="gw-card-title">Registered APIs</h2>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await onCreateApi({ name: apiName, slug: apiSlug, basePath: apiBasePath });
-                setApiName("");
-                setApiSlug("");
-              }}
-              style={{ marginBottom: "16px", paddingBottom: "16px", borderBottom: "1px solid var(--border)" }}
-            >
-              <div className="gw-grid-2" style={{ gap: "10px" }}>
-                <div className="gw-field">
-                  <label>API Name</label>
-                  <input
-                    className="gw-input"
-                    placeholder="Orders Service"
-                    value={apiName}
-                    onChange={(e) => setApiName(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="gw-field">
-                  <label>Slug</label>
-                  <input
-                    className="gw-input"
-                    placeholder="orders-service"
-                    value={apiSlug}
-                    onChange={(e) => setApiSlug(e.target.value)}
-                    required
-                  />
-                </div>
+                    Export Bundle
+                  </Button>
+                )}
               </div>
-              <div className="gw-field">
-                <label className="gw-label-with-help">
-                  Base Path
-                  <HelpTooltip fieldKey="api_base_path" guidedMode={guidedMode} />
-                </label>
-                <input
-                  className="gw-input"
-                  value={apiBasePath}
-                  onChange={(e) => setApiBasePath(e.target.value)}
-                  required
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              <div className="grid gap-1.5">
+                <Label htmlFor="gitops-payload">Bundle Payload (JSON or YAML)</Label>
+                <Textarea
+                  id="gitops-payload"
+                  className="min-h-[280px] font-mono text-xs"
+                  value={gitopsBundleText}
+                  onChange={(e) => setGitopsBundleText(e.target.value)}
+                  placeholder="Click Export Bundle or paste a YAML/JSON bundle to import..."
                 />
               </div>
-              <button type="submit" className="gw-btn dark" disabled={busy}>
-                + Register API
-              </button>
-            </form>
 
-            {apis.length === 0 ? (
-              <div className="gw-empty">No APIs registered yet. Create one above or import OpenAPI 3.0.</div>
-            ) : (
-              <div className="gw-table-wrap">
-                <table className="gw-table">
-                  <thead>
-                    <tr>
-                      <th>API</th>
-                      <th>Base Path</th>
-                      <th>Status</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {apis.map((api) => (
-                      <tr
-                        key={api.id}
-                        className={`clickable ${activeApi?.id === api.id ? "selected" : ""}`}
-                        onClick={() => onSelectApi(api.id)}
-                      >
-                        <td>
-                          <strong>{api.name}</strong>
-                          <div className="gw-mono" style={{ color: "var(--text-muted)" }}>
-                            {api.slug} · {api.version}
-                          </div>
-                        </td>
-                        <td className="gw-mono">{api.basePath}</td>
-                        <td>
-                          <span className="gw-badge ok">{api.status}</span>
-                        </td>
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <div style={{ display: "flex", gap: "6px" }}>
-                            <button
-                              type="button"
-                              className="gw-btn sm"
-                              onClick={() => onOpenPolicyDesigner({ kind: "API", apiId: api.id })}
-                            >
-                              Policies
-                            </button>
-                            <button
-                              type="button"
-                              className="gw-btn sm danger-outline"
-                              disabled={busy}
-                              onClick={() => void onDeleteApi(api.id)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="gw-card">
-            <h2 className="gw-card-title">
-              <span>{activeApi ? `Routes · ${activeApi.name}` : "Routes"}</span>
-              {activeApi && (
-                <button
+              {onImportGitOps && (
+                <Button
                   type="button"
-                  className="gw-btn sm"
-                  onClick={() => onOpenPolicyDesigner({ kind: "API", apiId: activeApi.id })}
+                  className="w-fit"
+                  disabled={busy || gitopsBundleText.trim().length === 0}
+                  onClick={async () => {
+                    await onImportGitOps(gitopsBundleText);
+                    setMode("registry");
+                  }}
                 >
-                  Open in Policy Designer →
-                </button>
+                  Import GitOps Bundle
+                </Button>
               )}
-            </h2>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
-            {!activeApi ? (
-              <div className="gw-empty">Select an API on the left to manage its routes.</div>
-            ) : (
-              <>
+        <TabsContent value="openapi" className="mt-0">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Import or Re-Sync OpenAPI 3.0 Specification</CardTitle>
+              <CardDescription>
+                Import a fresh API definition or re-sync routes while keeping attached policies intact.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="flex flex-col gap-4"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await onImportOpenApi({ specText: openApiText, upstreamUrl: openApiUpstream });
+                  setMode("registry");
+                }}
+              >
+                <div className="grid gap-1.5">
+                  <Label htmlFor="openapi-upstream">
+                    <span>Upstream Origin / Alias</span>
+                    <HelpTooltip fieldKey="alias_syntax" guidedMode={guidedMode} />
+                  </Label>
+                  <Input
+                    id="openapi-upstream"
+                    className="font-mono"
+                    value={openApiUpstream}
+                    onChange={(e) => setOpenApiUpstream(e.target.value)}
+                    placeholder={`${DEFAULT_UPSTREAM_URL} or \${alias.BACKEND_URL}`}
+                  />
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="openapi-spec">OpenAPI 3.0 JSON or YAML</Label>
+                  <Textarea
+                    id="openapi-spec"
+                    className="min-h-[260px] font-mono text-xs"
+                    value={openApiText}
+                    onChange={(e) => setOpenApiText(e.target.value)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button type="submit" disabled={busy}>
+                    Import New OpenAPI 3.0 API
+                  </Button>
+                  {activeApi && onResyncOpenApi && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={async () => {
+                          await onResyncOpenApi({
+                            apiId: activeApi.id,
+                            specText: openApiText,
+                            pruneRemovedRoutes: resyncPrune,
+                          });
+                          setMode("registry");
+                        }}
+                      >
+                        Re-Sync Routes for &quot;{activeApi.name}&quot; (Preserve Policies)
+                      </Button>
+                      <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                        <Checkbox
+                          checked={resyncPrune}
+                          onCheckedChange={(checked) => setResyncPrune(checked === true)}
+                        />
+                        <span>Prune removed routes</span>
+                      </label>
+                    </>
+                  )}
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="registry" className="mt-0">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Registered APIs</CardTitle>
+                <CardDescription>
+                  Select an API row to inspect and configure its routes on the right.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-5">
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await onCreateRoute({
-                      apiId: activeApi.id,
-                      method: routeMethod,
-                      pathPattern: routePath,
-                    });
+                    await onCreateApi({ name: apiName, slug: apiSlug, basePath: apiBasePath });
+                    setApiName("");
+                    setApiSlug("");
                   }}
-                  style={{ display: "flex", gap: "8px", marginBottom: "14px" }}
+                  className="flex flex-col gap-3 border-b pb-5"
                 >
-                  <select
-                    className="gw-select"
-                    style={{ width: "106px" }}
-                    value={routeMethod}
-                    onChange={(e) => setRouteMethod(e.target.value)}
-                  >
-                    {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    className="gw-input"
-                    value={routePath}
-                    onChange={(e) => setRoutePath(e.target.value)}
-                    placeholder="/v1/orders/{id}"
-                    required
-                  />
-                  <button type="submit" className="gw-btn primary" disabled={busy}>
-                    + Route
-                  </button>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="api-name">API Name</Label>
+                      <Input
+                        id="api-name"
+                        placeholder="Orders Service"
+                        value={apiName}
+                        onChange={(e) => setApiName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="api-slug">Slug</Label>
+                      <Input
+                        id="api-slug"
+                        className="font-mono"
+                        placeholder="orders-service"
+                        value={apiSlug}
+                        onChange={(e) => setApiSlug(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="api-base-path">
+                      <span>Base Path</span>
+                      <HelpTooltip fieldKey="api_base_path" guidedMode={guidedMode} />
+                    </Label>
+                    <Input
+                      id="api-base-path"
+                      className="font-mono"
+                      value={apiBasePath}
+                      onChange={(e) => setApiBasePath(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" size="sm" disabled={busy} className="w-fit">
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    <span>Register API</span>
+                  </Button>
                 </form>
 
-                {apiRoutes.length === 0 ? (
-                  <div className="gw-empty">No routes configured for {activeApi.name}.</div>
+                {apis.length === 0 ? (
+                  <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                    No APIs registered yet. Create one above or import OpenAPI 3.0.
+                  </div>
                 ) : (
-                  <div className="gw-table-wrap">
-                    <table className="gw-table">
-                      <thead>
-                        <tr>
-                          <th>Method</th>
-                          <th>Path</th>
-                          <th>Mock</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {apiRoutes.map((r) => (
-                          <tr key={r.id}>
-                            <td>
-                              <span className={`gw-method-badge ${r.method}`}>{r.method}</span>
-                            </td>
-                            <td className="gw-mono">{r.pathPattern}</td>
-                            <td>
-                              <button
-                                type="button"
-                                className={`gw-switch ${r.mockEnabled ? "on" : ""}`}
-                                aria-label={`Mock ${r.method} ${r.pathPattern}`}
-                                disabled={busy}
-                                onClick={() => void onToggleRouteMock(r)}
-                              >
-                                <span className="gw-switch-thumb" />
-                              </button>
-                            </td>
-                            <td>
-                              <div style={{ display: "flex", gap: "6px" }}>
-                                {onOpenPlayground && (
-                                  <button
-                                    type="button"
-                                    className="gw-btn sm"
-                                    onClick={() => onOpenPlayground(r)}
-                                  >
-                                    Try It
-                                  </button>
-                                )}
-                                <button
+                  <div className="rounded-md border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>API</TableHead>
+                          <TableHead>Base Path</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {apis.map((api) => (
+                          <TableRow
+                            key={api.id}
+                            data-state={activeApi?.id === api.id ? "selected" : undefined}
+                            className={cn(
+                              "cursor-pointer",
+                              activeApi?.id === api.id && "bg-muted/70"
+                            )}
+                            onClick={() => onSelectApi(api.id)}
+                          >
+                            <TableCell>
+                              <div className="font-semibold text-foreground">{api.name}</div>
+                              <div className="font-mono text-[11px] text-muted-foreground">
+                                {api.slug} · {api.version}
+                              </div>
+                            </TableCell>
+                            <TableCell className="font-mono">{api.basePath}</TableCell>
+                            <TableCell>
+                              <Badge variant="success">{api.status}</Badge>
+                            </TableCell>
+                            <TableCell
+                              className="text-right"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
                                   type="button"
-                                  className="gw-btn sm"
+                                  size="xs"
+                                  variant="outline"
                                   onClick={() =>
-                                    onOpenPolicyDesigner({ kind: "ROUTE", routeId: r.id })
+                                    onOpenPolicyDesigner({ kind: "API", apiId: api.id })
                                   }
                                 >
-                                  Design Policies
-                                </button>
-                                <button
+                                  Policies
+                                </Button>
+                                <Button
                                   type="button"
-                                  className="gw-btn sm danger-outline"
+                                  size="xs"
+                                  variant="outline"
+                                  className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
                                   disabled={busy}
-                                  onClick={() => void onDeleteRoute(r.id)}
+                                  onClick={() => void onDeleteApi(api.id)}
                                 >
-                                  ×
-                                </button>
+                                  <Trash2 className="size-3" aria-hidden="true" />
+                                  <span>Delete</span>
+                                </Button>
                               </div>
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         ))}
-                      </tbody>
-                    </table>
+                      </TableBody>
+                    </Table>
                   </div>
                 )}
-              </>
-            )}
-          </section>
-        </div>
-      )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">
+                    {activeApi ? `Routes · ${activeApi.name}` : "Routes"}
+                  </CardTitle>
+                  <CardDescription>
+                    Add method/path routes, toggle instant mocking, or open Policy Designer.
+                  </CardDescription>
+                </div>
+                {activeApi && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenPolicyDesigner({ kind: "API", apiId: activeApi.id })}
+                  >
+                    <span>Open in Policy Designer</span>
+                    <ArrowRight className="size-3" aria-hidden="true" />
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                {!activeApi ? (
+                  <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                    Select an API on the left to manage its routes.
+                  </div>
+                ) : (
+                  <>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        await onCreateRoute({
+                          apiId: activeApi.id,
+                          method: routeMethod,
+                          pathPattern: routePath,
+                        });
+                      }}
+                      className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                    >
+                      <Select value={routeMethod} onValueChange={setRouteMethod}>
+                        <SelectTrigger className="w-[106px] shrink-0 font-mono">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
+                            <SelectItem key={m} value={m} className="font-mono">
+                              {m}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        className="flex-1 font-mono"
+                        value={routePath}
+                        onChange={(e) => setRoutePath(e.target.value)}
+                        placeholder="/v1/orders/{id}"
+                        required
+                      />
+                      <Button type="submit" size="sm" disabled={busy}>
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        <span>Route</span>
+                      </Button>
+                    </form>
+
+                    {apiRoutes.length === 0 ? (
+                      <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                        No routes configured for {activeApi.name}.
+                      </div>
+                    ) : (
+                      <div className="rounded-md border">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Method</TableHead>
+                              <TableHead>Path</TableHead>
+                              <TableHead>Mock</TableHead>
+                              <TableHead className="text-right">Actions</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {apiRoutes.map((r) => (
+                              <TableRow key={r.id}>
+                                <TableCell>
+                                  <MethodBadge method={r.method} />
+                                </TableCell>
+                                <TableCell className="font-mono">{r.pathPattern}</TableCell>
+                                <TableCell>
+                                  <Switch
+                                    checked={r.mockEnabled}
+                                    aria-label={`Mock ${r.method} ${r.pathPattern}`}
+                                    disabled={busy}
+                                    onCheckedChange={() => void onToggleRouteMock(r)}
+                                  />
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {onOpenPlayground && (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        onClick={() => onOpenPlayground(r)}
+                                      >
+                                        <Play className="size-3" aria-hidden="true" />
+                                        <span>Try It</span>
+                                      </Button>
+                                    )}
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() =>
+                                        onOpenPolicyDesigner({ kind: "ROUTE", routeId: r.id })
+                                      }
+                                    >
+                                      <SlidersHorizontal className="size-3" aria-hidden="true" />
+                                      <span>Design Policies</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="outline"
+                                      className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                      aria-label={`Delete ${r.method} ${r.pathPattern}`}
+                                      disabled={busy}
+                                      onClick={() => void onDeleteRoute(r.id)}
+                                    >
+                                      <X className="size-3.5" aria-hidden="true" />
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -1,6 +1,11 @@
 "use client";
 
 import { CheckCircle2, Database, Layers, RefreshCw, Server } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { cn } from "@/lib/utils";
 import type {
   AnalyticsSummaryState,
   AuditLogRecord,
@@ -78,7 +83,7 @@ function SparklineSvg({
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
-      className="gw-dash-sparkline"
+      className="h-7 w-full"
       role="img"
       aria-label={label}
     >
@@ -141,9 +146,14 @@ export default function DashboardView({
   const upTotal = systemHealth?.resources.upstreamTotalCount ?? 0;
 
   const totalRequests =
-    analytics?.totalRequests ?? systemHealth?.trafficSummary?.totalRequests ?? dp?.requestsTotal ?? 0;
+    analytics?.totalRequests ??
+    systemHealth?.trafficSummary?.totalRequests ??
+    dp?.requestsTotal ??
+    0;
   const p95Ms =
-    analytics?.latencyPercentiles.p95Ms ?? systemHealth?.trafficSummary?.p95LatencyMs ?? 0;
+    analytics?.latencyPercentiles.p95Ms ??
+    systemHealth?.trafficSummary?.p95LatencyMs ??
+    0;
   const combinedErrorPct = analytics
     ? Math.round((analytics.errorRate4xxPct + analytics.errorRate5xxPct) * 100) / 100
     : systemHealth?.trafficSummary?.errorRatePct ?? 0;
@@ -179,64 +189,74 @@ export default function DashboardView({
   const recentActivity = activityItems.slice(0, 4);
 
   return (
-    <div className="gw-page">
-      <div className="gw-page-header">
-        <div>
-          <h1>System Dashboard</h1>
-          <p>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            System Dashboard
+          </h1>
+          <p className="text-xs text-muted-foreground">
             Real-time health, resource utilization, and activity across your gateway infrastructure.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button
+
+        <div className="flex items-center gap-2">
+          <Button
             type="button"
-            className={`gw-btn sm ${autoRefresh ? "gw-autorefresh-on" : ""}`}
+            variant={autoRefresh ? "secondary" : "outline"}
+            size="sm"
             onClick={onToggleAutoRefresh}
             aria-pressed={autoRefresh}
             title="Toggle 5-second automatic health polling"
           >
             <span>Auto-refresh: {autoRefresh ? "5s" : "Off"}</span>
             <RefreshCw
-              size={13}
-              strokeWidth={2}
-              className={autoRefresh ? "gw-spin-subtle" : ""}
+              className={cn("size-3.5", autoRefresh && "animate-spin")}
+              style={autoRefresh ? { animationDuration: "6s" } : undefined}
               aria-hidden="true"
             />
-          </button>
-          <button type="button" className="gw-btn sm" onClick={onRefreshNow}>
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={onRefreshNow}>
             Refresh
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Section 1: Service Health Status */}
-      <div className="gw-dash-section">
-        <h2 className="gw-dash-section-title">Service Health Status</h2>
-        <div className="gw-grid-3">
-          <section className="gw-card gw-health-card">
-            <div className="gw-health-card-top">
-              <div className="gw-health-name-wrap">
-                <span className="gw-health-icon">
-                  <Server size={16} strokeWidth={1.9} aria-hidden="true" />
+      <div className="flex flex-col gap-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Service Health Status
+        </h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <Card className="gap-3 py-4">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 px-4">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground">
+                  <Server className="size-4" aria-hidden="true" />
                 </span>
-                <strong className="gw-health-name">Rust Data Plane</strong>
+                <CardTitle className="text-sm">Rust Data Plane</CardTitle>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
                 {dpOnline && syncStatus === "IN_SYNC" && (
-                  <span className="gw-badge ok">In Sync</span>
+                  <Badge variant="success">In Sync</Badge>
                 )}
                 {dpOnline && syncStatus === "OUT_OF_SYNC" && (
-                  <span className="gw-badge warn">
+                  <Badge variant="warning">
                     Out of Sync{latestPubVer !== null ? ` (v${latestPubVer})` : ""}
-                  </span>
+                  </Badge>
                 )}
-                <span className={`gw-badge ${dpOnline ? "ok" : "err"}`}>
+                <Badge variant={dpOnline ? "success" : "destructive"} className="gap-1.5">
                   <span>{dpOnline ? "ONLINE" : "OFFLINE"}</span>
-                  <span className={`gw-status-dot ${dpOnline ? "green" : "red"}`} />
-                </span>
+                  <span
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      dpOnline ? "bg-emerald-600" : "bg-red-600"
+                    )}
+                  />
+                </Badge>
               </div>
-            </div>
-            <div className="gw-health-meta">
+            </CardHeader>
+            <CardContent className="px-4 text-xs text-muted-foreground">
               {dpOnline ? (
                 <>
                   Synced v{dp?.configVersion ?? 0} &bull; Uptime {formatUptime(dp?.uptimeSecs ?? 0)}
@@ -245,181 +265,210 @@ export default function DashboardView({
               ) : (
                 <>Admin probe unreachable ({dp?.adminUrl ?? "127.0.0.1:9090"})</>
               )}
-            </div>
-          </section>
+            </CardContent>
+          </Card>
 
-          <section className="gw-card gw-health-card">
-            <div className="gw-health-card-top">
-              <div className="gw-health-name-wrap">
-                <span className="gw-health-icon">
-                  <Layers size={16} strokeWidth={1.9} aria-hidden="true" />
+          <Card className="gap-3 py-4">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 px-4">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground">
+                  <Layers className="size-4" aria-hidden="true" />
                 </span>
-                <strong className="gw-health-name">Redis 7</strong>
+                <CardTitle className="text-sm">Redis 7</CardTitle>
               </div>
-              <span className={`gw-badge ${redisConnected ? "ok" : "err"}`}>
+              <Badge variant={redisConnected ? "success" : "destructive"}>
                 {redisConnected ? "CONNECTED ✓" : "DISCONNECTED"}
-              </span>
-            </div>
-            <div className="gw-health-meta">
+              </Badge>
+            </CardHeader>
+            <CardContent className="px-4 text-xs text-muted-foreground">
               {redisConnected && systemHealth?.redis.latencyMs !== null
                 ? `(${systemHealth?.redis.latencyMs}ms latency)`
                 : systemHealth?.redis.error ?? "Waiting for Redis ping..."}
-            </div>
-          </section>
+            </CardContent>
+          </Card>
 
-          <section className="gw-card gw-health-card">
-            <div className="gw-health-card-top">
-              <div className="gw-health-name-wrap">
-                <span className="gw-health-icon">
-                  <Database size={16} strokeWidth={1.9} aria-hidden="true" />
+          <Card className="gap-3 py-4">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 px-4">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground">
+                  <Database className="size-4" aria-hidden="true" />
                 </span>
-                <strong className="gw-health-name">PostgreSQL 16</strong>
+                <CardTitle className="text-sm">PostgreSQL 16</CardTitle>
               </div>
-              <span className={`gw-badge ${pgConnected ? "ok" : "err"}`}>
+              <Badge variant={pgConnected ? "success" : "destructive"}>
                 {pgConnected ? "CONNECTED ✓" : "DISCONNECTED"}
-              </span>
-            </div>
-            <div className="gw-health-meta">
+              </Badge>
+            </CardHeader>
+            <CardContent className="px-4 text-xs text-muted-foreground">
               {pgConnected && systemHealth?.postgres.latencyMs !== null
                 ? `(${systemHealth?.postgres.latencyMs}ms latency)`
                 : systemHealth?.postgres.error ?? "Waiting for PostgreSQL check..."}
-            </div>
-          </section>
+            </CardContent>
+          </Card>
         </div>
       </div>
 
       {/* Section 2: Server Resources */}
-      <div className="gw-dash-section">
-        <h2 className="gw-dash-section-title">Server Resources</h2>
-        <section className="gw-card gw-resources-card">
-          <div className="gw-resource-cell">
-            <div className="gw-resource-label">Server CPU Usage</div>
-            <div className="gw-resource-val">{cpuPct}%</div>
-            <div className="gw-progress-track">
-              <div className="gw-progress-fill" style={{ width: `${cpuPct}%` }} />
+      <div className="flex flex-col gap-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Server Resources
+        </h2>
+        <Card className="py-0">
+          <CardContent className="grid grid-cols-1 divide-y p-0 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+            <div className="flex flex-col gap-2 p-4">
+              <div className="text-xs font-medium text-muted-foreground">Server CPU Usage</div>
+              <div className="text-2xl font-semibold tracking-tight tabular-nums">{cpuPct}%</div>
+              <Progress value={cpuPct} className="h-1.5" />
             </div>
-          </div>
 
-          <div className="gw-resource-cell">
-            <div className="gw-resource-label">Server RAM Usage</div>
-            <div className="gw-resource-val">
-              {ramUsed} GB{" "}
-              <span className="gw-resource-sub">
-                / {ramTotal} GB &middot; {ramPct}%
-              </span>
+            <div className="flex flex-col gap-2 p-4">
+              <div className="text-xs font-medium text-muted-foreground">Server RAM Usage</div>
+              <div className="text-2xl font-semibold tracking-tight tabular-nums">
+                {ramUsed} GB{" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  / {ramTotal} GB &middot; {ramPct}%
+                </span>
+              </div>
+              <Progress value={ramPct} className="h-1.5" />
             </div>
-            <div className="gw-progress-track">
-              <div className="gw-progress-fill" style={{ width: `${ramPct}%` }} />
-            </div>
-          </div>
 
-          <div className="gw-resource-cell">
-            <div className="gw-resource-label">Active Routes</div>
-            <div className="gw-resource-val-row">
-              <span className="gw-resource-val">{activeRoutes}</span>
-              {activeRoutes > 0 ? (
-                <>
-                  <span className="gw-badge ok">OK</span>
-                  <span className="gw-badge ok">Healthy</span>
-                </>
-              ) : (
-                <span className="gw-badge">No routes</span>
-              )}
+            <div className="flex flex-col gap-2 p-4">
+              <div className="text-xs font-medium text-muted-foreground">Active Routes</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-2xl font-semibold tracking-tight tabular-nums">
+                  {activeRoutes}
+                </span>
+                {activeRoutes > 0 ? (
+                  <>
+                    <Badge variant="success">OK</Badge>
+                    <Badge variant="success">Healthy</Badge>
+                  </>
+                ) : (
+                  <Badge variant="secondary">No routes</Badge>
+                )}
+              </div>
             </div>
-          </div>
 
-          <div className="gw-resource-cell">
-            <div className="gw-resource-label" style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-              <span>Upstream Health</span>
-              <CheckCircle2
-                size={14}
-                style={{ color: dpOnline || upTotal === 0 ? "#16a34a" : "#d97706" }}
-                aria-hidden="true"
-              />
+            <div className="flex flex-col gap-2 p-4">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <span>Upstream Health</span>
+                <CheckCircle2
+                  className={cn(
+                    "size-3.5",
+                    dpOnline || upTotal === 0 ? "text-emerald-600" : "text-amber-600"
+                  )}
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-semibold tracking-tight tabular-nums">
+                  {upHealthy}/{upTotal}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {upTotal === 0
+                    ? "Unconfigured"
+                    : dpOnline
+                      ? "Healthy"
+                      : "Data Plane Offline"}
+                </span>
+              </div>
             </div>
-            <div className="gw-resource-val-row">
-              <span className="gw-resource-val">
-                {upHealthy}/{upTotal}
-              </span>
-              <span className="gw-resource-sub">
-                {upTotal === 0
-                  ? "Unconfigured"
-                  : dpOnline
-                    ? "Healthy"
-                    : "Data Plane Offline"}
-              </span>
-            </div>
-          </div>
-        </section>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Section 3: Quick Traffic Summary (24h) + Recent Publish & Audit Activity */}
-      <div className="gw-dash-bottom-grid">
-        <div className="gw-dash-section">
-          <div className="gw-dash-section-head">
-            <h2 className="gw-dash-section-title">Quick Traffic Summary (24h)</h2>
-            <button type="button" className="gw-btn sm" onClick={onOpenAnalytics}>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Quick Traffic Summary (24h)
+            </h2>
+            <Button type="button" variant="outline" size="xs" onClick={onOpenAnalytics}>
               Full Analytics
-            </button>
+            </Button>
           </div>
-          <section className="gw-card gw-traffic-summary-card">
-            <div className="gw-traffic-kpi-col">
-              <div className="gw-resource-label">Requests</div>
-              <div className="gw-resource-val">{formatCompactNumber(totalRequests)}</div>
-              <SparklineSvg
-                values={reqSeries}
-                stroke="#1e607a"
-                fill="rgba(30, 96, 122, 0.14)"
-                label="Requests sparkline"
-              />
-            </div>
-            <div className="gw-traffic-kpi-col">
-              <div className="gw-resource-label">p95 Latency</div>
-              <div className="gw-resource-val">{p95Ms}ms</div>
-              <SparklineSvg
-                values={latSeries}
-                stroke="#2563eb"
-                fill="rgba(37, 99, 235, 0.14)"
-                label="p95 Latency sparkline"
-              />
-            </div>
-            <div className="gw-traffic-kpi-col">
-              <div className="gw-resource-label">Error Rate</div>
-              <div className="gw-resource-val">{combinedErrorPct}%</div>
-              <SparklineSvg
-                values={errSeries}
-                stroke="#475569"
-                fill="rgba(71, 85, 105, 0.14)"
-                label="Error Rate sparkline"
-              />
-            </div>
-          </section>
+          <Card className="py-0">
+            <CardContent className="grid grid-cols-1 divide-y p-0 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              <div className="flex flex-col gap-2 p-4">
+                <div className="text-xs font-medium text-muted-foreground">Requests</div>
+                <div className="text-xl font-semibold tracking-tight tabular-nums">
+                  {formatCompactNumber(totalRequests)}
+                </div>
+                <SparklineSvg
+                  values={reqSeries}
+                  stroke="#18181b"
+                  fill="rgba(24, 24, 27, 0.1)"
+                  label="Requests sparkline"
+                />
+              </div>
+              <div className="flex flex-col gap-2 p-4">
+                <div className="text-xs font-medium text-muted-foreground">p95 Latency</div>
+                <div className="text-xl font-semibold tracking-tight tabular-nums">
+                  {p95Ms}ms
+                </div>
+                <SparklineSvg
+                  values={latSeries}
+                  stroke="#52525b"
+                  fill="rgba(82, 82, 91, 0.1)"
+                  label="p95 Latency sparkline"
+                />
+              </div>
+              <div className="flex flex-col gap-2 p-4">
+                <div className="text-xs font-medium text-muted-foreground">Error Rate</div>
+                <div className="text-xl font-semibold tracking-tight tabular-nums">
+                  {combinedErrorPct}%
+                </div>
+                <SparklineSvg
+                  values={errSeries}
+                  stroke="#dc2626"
+                  fill="rgba(220, 38, 38, 0.1)"
+                  label="Error Rate sparkline"
+                />
+              </div>
+            </CardContent>
+          </Card>
         </div>
 
-        <div className="gw-dash-section">
-          <div className="gw-dash-section-head">
-            <h2 className="gw-dash-section-title">Recent Publish &amp; Audit Activity</h2>
-            <button type="button" className="gw-btn sm" onClick={onOpenSettings}>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Recent Publish &amp; Audit Activity
+            </h2>
+            <Button type="button" variant="outline" size="xs" onClick={onOpenSettings}>
               View All
-            </button>
+            </Button>
           </div>
-          <section className="gw-card gw-activity-card">
-            {recentActivity.length === 0 ? (
-              <div className="gw-empty">No recent publishes or audit events yet.</div>
-            ) : (
-              <ul className="gw-activity-list">
-                {recentActivity.map((item) => (
-                  <li key={item.id} className="gw-activity-row">
-                    <span className="gw-activity-text">{item.label}</span>
-                    <div className="gw-activity-meta">
-                      <span className="gw-badge ok">{item.badge}</span>
-                      <span className="gw-badge">{formatRelativeTime(item.timeIso)}</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          <Card className="py-4">
+            <CardContent className="px-4">
+              {recentActivity.length === 0 ? (
+                <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+                  No recent publishes or audit events yet.
+                </div>
+              ) : (
+                <ul className="divide-y">
+                  {recentActivity.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+                    >
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {item.label}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Badge variant="success" className="text-[10px]">
+                          {item.badge}
+                        </Badge>
+                        <Badge variant="secondary" className="text-[10px]">
+                          {formatRelativeTime(item.timeIso)}
+                        </Badge>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
         </div>
       </div>
     </div>
