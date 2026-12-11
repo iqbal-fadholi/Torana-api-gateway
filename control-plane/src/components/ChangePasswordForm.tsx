@@ -3,6 +3,11 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Check, Eye, EyeOff, KeyRound, LogOut } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 import AuthShell from "./AuthShell";
 import type { UserProfileRecord } from "./types";
 
@@ -89,69 +94,74 @@ export default function ChangePasswordForm({
           : `Update password for ${user?.displayName ?? user?.username ?? "your account"}.`
       }
       footer={
-        <div className="gw-auth-footer-actions">
+        <div className="flex items-center gap-4">
           {!forced && (
-            <button
+            <Button
               type="button"
-              className="gw-auth-link-btn"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs text-muted-foreground"
               onClick={() => router.push("/")}
             >
               Back to Console
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
-            className="gw-auth-link-btn"
+            variant="link"
+            size="sm"
+            className="h-auto p-0 text-xs text-muted-foreground"
             onClick={() => void handleSignOut()}
           >
-            <LogOut size={12} aria-hidden="true" />
+            <LogOut className="size-3" aria-hidden="true" />
             <span>Sign out</span>
-          </button>
+          </Button>
         </div>
       }
     >
       {error && (
-        <div className="gw-auth-alert error" role="alert">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>{error}</span>
-        </div>
+        <Alert variant="destructive" role="alert">
+          <AlertCircle className="size-4" aria-hidden="true" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
 
-      <form className="gw-auth-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="gw-field">
-          <label htmlFor="cp-current-password">Current Password</label>
-          <div className="gw-password-wrap">
-            <input
+      <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="grid gap-1.5">
+          <Label htmlFor="cp-current-password">Current Password</Label>
+          <div className="relative">
+            <Input
               id="cp-current-password"
               type={showPasswords ? "text" : "password"}
               autoComplete="current-password"
               autoFocus
-              className="gw-input gw-password-input"
+              className="pr-10"
               placeholder="Enter current or temporary password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               disabled={submitting}
               required
             />
-            <button
+            <Button
               type="button"
-              className="gw-password-toggle"
+              variant="ghost"
+              size="icon-sm"
+              className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => setShowPasswords((prev) => !prev)}
               aria-label={showPasswords ? "Hide passwords" : "Show passwords"}
               tabIndex={-1}
             >
-              {showPasswords ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
+              {showPasswords ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            </Button>
           </div>
         </div>
 
-        <div className="gw-field">
-          <label htmlFor="cp-new-password">New Password</label>
-          <input
+        <div className="grid gap-1.5">
+          <Label htmlFor="cp-new-password">New Password</Label>
+          <Input
             id="cp-new-password"
             type={showPasswords ? "text" : "password"}
             autoComplete="new-password"
-            className="gw-input"
             placeholder="Minimum 8 characters"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
@@ -161,13 +171,12 @@ export default function ChangePasswordForm({
           />
         </div>
 
-        <div className="gw-field">
-          <label htmlFor="cp-confirm-password">Confirm New Password</label>
-          <input
+        <div className="grid gap-1.5">
+          <Label htmlFor="cp-confirm-password">Confirm New Password</Label>
+          <Input
             id="cp-confirm-password"
             type={showPasswords ? "text" : "password"}
             autoComplete="new-password"
-            className="gw-input"
             placeholder="Re-enter new password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
@@ -176,31 +185,46 @@ export default function ChangePasswordForm({
           />
         </div>
 
-        <div className="gw-auth-checklist">
-          <div className={`gw-auth-check-item ${lengthOk ? "ok" : ""}`}>
-            <Check size={12} aria-hidden="true" />
+        <div className="flex flex-col gap-1.5 rounded-md border bg-muted/40 px-3 py-2.5 text-xs">
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              lengthOk ? "font-medium text-emerald-700" : "text-muted-foreground"
+            )}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
             <span>At least 8 characters</span>
           </div>
-          <div className={`gw-auth-check-item ${differsOk ? "ok" : ""}`}>
-            <Check size={12} aria-hidden="true" />
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              differsOk ? "font-medium text-emerald-700" : "text-muted-foreground"
+            )}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
             <span>Different from current password</span>
           </div>
-          <div className={`gw-auth-check-item ${matchOk ? "ok" : ""}`}>
-            <Check size={12} aria-hidden="true" />
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              matchOk ? "font-medium text-emerald-700" : "text-muted-foreground"
+            )}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
             <span>Passwords match</span>
           </div>
         </div>
 
-        <button
+        <Button
           type="submit"
-          className="gw-btn dark gw-auth-submit"
+          className="mt-1 w-full"
           disabled={
             submitting || !currentPassword || !lengthOk || !differsOk || !matchOk
           }
         >
-          <KeyRound size={15} aria-hidden="true" />
+          <KeyRound className="size-4" aria-hidden="true" />
           <span>{submitting ? "Updating Password…" : "Save New Password & Continue"}</span>
-        </button>
+        </Button>
       </form>
     </AuthShell>
   );

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
 import { HelpCircle } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { FIELD_HELP_TOOLTIPS } from "@/lib/policy-guides";
 
 interface HelpTooltipProps {
@@ -16,66 +17,44 @@ export default function HelpTooltip({
   align = "left",
 }: HelpTooltipProps) {
   const tip = FIELD_HELP_TOOLTIPS[fieldKey];
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const popoverId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    function handleOutside(event: MouseEvent) {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    }
-    function handleEsc(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleEsc);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleEsc);
-    };
-  }, [open]);
-
   if (!tip) return null;
 
   return (
-    <span ref={wrapRef} className="gw-help-tooltip-wrap">
-      <button
-        type="button"
-        className={`gw-help-trigger ${guidedMode ? "guided" : ""}`}
-        aria-label={`Help: ${tip.title}`}
-        aria-expanded={open}
-        aria-controls={popoverId}
-        title={tip.summary}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-      >
-        <HelpCircle size={13} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {open && (
-        <span
-          id={popoverId}
-          role="tooltip"
-          className={`gw-help-popover ${align === "right" ? "align-right" : ""}`}
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "inline-flex size-4 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+            guidedMode
+              ? "text-foreground/70 hover:bg-accent hover:text-foreground"
+              : "text-muted-foreground/60 hover:bg-accent hover:text-muted-foreground"
+          )}
+          aria-label={`Help: ${tip.title}`}
+          title={tip.summary}
           onClick={(e) => e.stopPropagation()}
         >
-          <strong className="gw-help-popover-title">{tip.title}</strong>
-          <span className="gw-help-popover-body">{tip.summary}</span>
-          {tip.pitfall && (
-            <span className="gw-help-popover-pitfall">
-              <strong>Watch out:</strong> {tip.pitfall}
-            </span>
-          )}
-          {tip.example && (
-            <code className="gw-help-popover-example">{tip.example}</code>
-          )}
-        </span>
-      )}
-    </span>
+          <HelpCircle className="size-3.5" strokeWidth={2} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align={align === "right" ? "end" : "start"}
+        className="flex w-72 flex-col gap-2 p-3 text-xs"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="font-semibold text-foreground">{tip.title}</div>
+        <p className="leading-relaxed text-muted-foreground">{tip.summary}</p>
+        {tip.pitfall && (
+          <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900">
+            <strong className="font-semibold">Watch out:</strong> {tip.pitfall}
+          </div>
+        )}
+        {tip.example && (
+          <code className="block overflow-x-auto rounded-md border bg-muted px-2 py-1.5 font-mono text-[11px] text-foreground">
+            {tip.example}
+          </code>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }

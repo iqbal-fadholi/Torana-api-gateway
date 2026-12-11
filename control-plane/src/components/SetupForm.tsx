@@ -3,6 +3,11 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Check, Eye, EyeOff, ShieldPlus } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 import AuthShell from "./AuthShell";
 
 export default function SetupForm() {
@@ -75,21 +80,20 @@ export default function SetupForm() {
       subtitle="No users exist yet. Create the initial Platform Admin account to unlock and secure your Control Plane."
     >
       {error && (
-        <div className="gw-auth-alert error" role="alert">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>{error}</span>
-        </div>
+        <Alert variant="destructive" role="alert">
+          <AlertCircle className="size-4" aria-hidden="true" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
 
-      <form className="gw-auth-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="gw-field">
-          <label htmlFor="setup-display-name">Full Name</label>
-          <input
+      <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="grid gap-1.5">
+          <Label htmlFor="setup-display-name">Full Name</Label>
+          <Input
             id="setup-display-name"
             type="text"
             autoComplete="name"
             autoFocus
-            className="gw-input"
             placeholder="Platform Administrator"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
@@ -98,14 +102,14 @@ export default function SetupForm() {
           />
         </div>
 
-        <div className="gw-auth-grid-2">
-          <div className="gw-field">
-            <label htmlFor="setup-username">Username</label>
-            <input
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid gap-1.5">
+            <Label htmlFor="setup-username">Username</Label>
+            <Input
               id="setup-username"
               type="text"
               autoComplete="username"
-              className="gw-input gw-mono"
+              className="font-mono"
               placeholder="admin"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -113,13 +117,12 @@ export default function SetupForm() {
               required
             />
           </div>
-          <div className="gw-field">
-            <label htmlFor="setup-email">Work Email</label>
-            <input
+          <div className="grid gap-1.5">
+            <Label htmlFor="setup-email">Work Email</Label>
+            <Input
               id="setup-email"
               type="email"
               autoComplete="email"
-              className="gw-input"
               placeholder="admin@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -129,14 +132,14 @@ export default function SetupForm() {
           </div>
         </div>
 
-        <div className="gw-field">
-          <label htmlFor="setup-password">Password</label>
-          <div className="gw-password-wrap">
-            <input
+        <div className="grid gap-1.5">
+          <Label htmlFor="setup-password">Password</Label>
+          <div className="relative">
+            <Input
               id="setup-password"
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
-              className="gw-input gw-password-input"
+              className="pr-10"
               placeholder="Minimum 8 characters"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -144,25 +147,26 @@ export default function SetupForm() {
               required
               minLength={8}
             />
-            <button
+            <Button
               type="button"
-              className="gw-password-toggle"
+              variant="ghost"
+              size="icon-sm"
+              className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
               tabIndex={-1}
             >
-              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
+              {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            </Button>
           </div>
         </div>
 
-        <div className="gw-field">
-          <label htmlFor="setup-confirm-password">Confirm Password</label>
-          <input
+        <div className="grid gap-1.5">
+          <Label htmlFor="setup-confirm-password">Confirm Password</Label>
+          <Input
             id="setup-confirm-password"
             type={showPassword ? "text" : "password"}
             autoComplete="new-password"
-            className="gw-input"
             placeholder="Re-enter your password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
@@ -171,20 +175,30 @@ export default function SetupForm() {
           />
         </div>
 
-        <div className="gw-auth-checklist">
-          <div className={`gw-auth-check-item ${passwordValid ? "ok" : ""}`}>
-            <Check size={12} aria-hidden="true" />
+        <div className="flex flex-wrap gap-3 rounded-md border bg-muted/40 px-3 py-2 text-xs">
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              passwordValid ? "font-medium text-emerald-700" : "text-muted-foreground"
+            )}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
             <span>At least 8 characters</span>
           </div>
-          <div className={`gw-auth-check-item ${passwordsMatch ? "ok" : ""}`}>
-            <Check size={12} aria-hidden="true" />
+          <div
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              passwordsMatch ? "font-medium text-emerald-700" : "text-muted-foreground"
+            )}
+          >
+            <Check className="size-3.5" aria-hidden="true" />
             <span>Passwords match</span>
           </div>
         </div>
 
-        <button
+        <Button
           type="submit"
-          className="gw-btn dark gw-auth-submit"
+          className="mt-1 w-full"
           disabled={
             submitting ||
             !displayName.trim() ||
@@ -194,9 +208,9 @@ export default function SetupForm() {
             !passwordsMatch
           }
         >
-          <ShieldPlus size={15} aria-hidden="true" />
+          <ShieldPlus className="size-4" aria-hidden="true" />
           <span>{submitting ? "Creating Admin Account…" : "Create Admin & Enter Console"}</span>
-        </button>
+        </Button>
       </form>
     </AuthShell>
   );

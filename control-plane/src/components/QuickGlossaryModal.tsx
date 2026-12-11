@@ -1,7 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { BookOpen, Search, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { BookOpen } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import { filterGlossaryTerms } from "@/lib/onboarding-and-recipes";
 
 interface QuickGlossaryModalProps {
@@ -11,89 +20,80 @@ interface QuickGlossaryModalProps {
 
 export default function QuickGlossaryModal({ open, onClose }: QuickGlossaryModalProps) {
   const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, open]);
-
   const results = useMemo(() => filterGlossaryTerms(query), [query]);
 
-  if (!open) return null;
-
   return (
-    <div
-      className="gw-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Quick Glossary and Help Center"
-      onClick={onClose}
+    <CommandDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          setQuery("");
+          onClose();
+        }
+      }}
+      title="API Gateway Quick Glossary"
+      description="Instant plain-language definitions for gateway concepts (press Cmd+K / Ctrl+K anytime)."
+      className="sm:max-w-2xl"
     >
-      <div
-        className="gw-modal gw-glossary-modal"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="gw-modal-header">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <BookOpen size={18} strokeWidth={2} style={{ color: "var(--blue-primary)" }} aria-hidden="true" />
-            <div>
-              <h2>API Gateway Quick Glossary</h2>
-              <p className="gw-field-hint" style={{ margin: 0 }}>
-                Instant plain-language definitions for gateway concepts (press Cmd+K / Ctrl+K anytime).
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="gw-icon-btn"
-            onClick={onClose}
-            aria-label="Close Quick Glossary"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
+      <div className="flex items-center gap-2.5 border-b px-4 py-3 pr-10">
+        <span className="inline-flex size-7 items-center justify-center rounded-md bg-secondary text-foreground">
+          <BookOpen className="size-4" aria-hidden="true" />
+        </span>
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">
+            API Gateway Quick Glossary
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Instant plain-language definitions for gateway concepts (press Cmd+K / Ctrl+K anytime).
+          </p>
         </div>
+      </div>
 
-        <div className="gw-glossary-search-wrap">
-          <Search size={14} className="gw-glossary-search-icon" aria-hidden="true" />
-          <input
-            type="search"
-            autoFocus
-            aria-label="Search glossary terms"
-            className="gw-input gw-glossary-search-input"
-            placeholder="Search JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
+      <CommandInput
+        aria-label="Search glossary terms"
+        placeholder="Search JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket..."
+        value={query}
+        onValueChange={setQuery}
+      />
 
-        <div className="gw-glossary-list">
-          {results.length === 0 ? (
-            <div className="gw-empty">No glossary terms matched &quot;{query}&quot;.</div>
-          ) : (
-            results.map((entry) => (
-              <article key={entry.term} className="gw-glossary-item">
-                <div className="gw-glossary-item-head">
-                  <strong>{entry.term}</strong>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <span className="gw-badge">{entry.category}</span>
+      <CommandList className="p-2">
+        <CommandEmpty>No glossary terms matched &quot;{query}&quot;.</CommandEmpty>
+        {results.length > 0 && (
+          <CommandGroup heading={`Gateway Concepts (${results.length})`}>
+            {results.map((entry) => (
+              <CommandItem
+                key={entry.term}
+                value={`${entry.term} ${entry.category} ${entry.summary}`}
+                className="mb-1.5 flex flex-col items-stretch gap-1.5 rounded-lg border border-border/70 bg-background p-3 data-[selected=true]:border-zinc-400 data-[selected=true]:bg-zinc-50"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="text-sm font-semibold text-foreground">
+                    {entry.term}
+                  </strong>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="secondary" className="text-[10px]">
+                      {entry.category}
+                    </Badge>
                     {entry.relatedStage && (
-                      <span className="gw-badge ok">{entry.relatedStage}</span>
+                      <Badge variant="success" className="text-[10px]">
+                        {entry.relatedStage}
+                      </Badge>
                     )}
                   </div>
                 </div>
-                <p className="gw-glossary-item-body">{entry.summary}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {entry.summary}
+                </p>
                 {entry.example && (
-                  <code className="gw-help-popover-example">{entry.example}</code>
+                  <code className="mt-0.5 block overflow-x-auto rounded border bg-muted/60 px-2 py-1 font-mono text-[11px] text-foreground">
+                    {entry.example}
+                  </code>
                 )}
-              </article>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+      </CommandList>
+    </CommandDialog>
   );
 }

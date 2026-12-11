@@ -2,6 +2,15 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ShieldCheck } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import { BrandLogoIcon } from "./icons";
 
 interface AuthShellProps {
@@ -44,28 +53,38 @@ export default function AuthShell({
   }, []);
 
   return (
-    <main className="gw-auth-page">
-      <div className="gw-auth-container">
-        <div className="gw-auth-brand">
-          <div className="gw-auth-logo-row">
-            <span className="gw-auth-logo-mark" aria-hidden="true">
+    <main className="flex min-h-screen w-full items-center justify-center bg-zinc-50 px-4 py-10">
+      <div className="flex w-full max-w-[440px] flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs"
+              aria-hidden="true"
+            >
               <BrandLogoIcon />
             </span>
             <div>
-              <div className="gw-auth-brand-name">Custom API Gateway</div>
-              <div className="gw-auth-brand-sub">Control Plane</div>
+              <div className="text-sm font-semibold tracking-tight text-foreground">
+                Custom API Gateway
+              </div>
+              <div className="text-xs text-muted-foreground">Control Plane</div>
             </div>
           </div>
 
-          <div className="gw-auth-status-pill" aria-live="polite">
+          <Badge
+            variant="outline"
+            className="gap-1.5 rounded-full bg-background px-2.5 py-1 text-[11px] font-medium text-muted-foreground"
+            aria-live="polite"
+          >
             <span
-              className={`gw-auth-status-dot ${
+              className={cn(
+                "size-2 rounded-full",
                 status === null
-                  ? "checking"
+                  ? "bg-zinc-400 animate-pulse"
                   : status.gatewayStatus === "ONLINE"
-                    ? "online"
-                    : "offline"
-              }`}
+                    ? "bg-emerald-500"
+                    : "bg-amber-500"
+              )}
             />
             <span>
               {status === null
@@ -74,23 +93,31 @@ export default function AuthShell({
                   ? "Data Plane Online"
                   : "Control Plane Ready · Data Plane Offline"}
             </span>
-          </div>
+          </Badge>
         </div>
 
-        <section className="gw-auth-card" aria-label={title}>
-          <div className="gw-auth-card-head">
-            {badge && <span className="gw-auth-badge">{badge}</span>}
-            <h1 className="gw-auth-title">{title}</h1>
-            <p className="gw-auth-subtitle">{subtitle}</p>
-          </div>
+        <Card className="gap-5 py-6 shadow-sm" aria-label={title}>
+          <CardHeader className="px-6">
+            {badge && (
+              <Badge variant="secondary" className="mb-1 w-fit text-[11px]">
+                {badge}
+              </Badge>
+            )}
+            <CardTitle className="text-xl">{title}</CardTitle>
+            <CardDescription className="text-xs leading-relaxed">
+              {subtitle}
+            </CardDescription>
+          </CardHeader>
 
-          {children}
-        </section>
+          <CardContent className="flex flex-col gap-4 px-6">{children}</CardContent>
+        </Card>
 
         {footer ? (
-          <div className="gw-auth-footer">{footer}</div>
+          <div className="flex items-center justify-center text-xs text-muted-foreground">
+            {footer}
+          </div>
         ) : (
-          <div className="gw-auth-footer">
+          <div className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
             <ShieldCheck size={13} aria-hidden="true" />
             <span>Protected by signed HttpOnly sessions &amp; RBAC audit logging</span>
           </div>

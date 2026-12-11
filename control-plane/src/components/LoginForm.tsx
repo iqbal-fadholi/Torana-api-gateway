@@ -3,6 +3,11 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, LogIn } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import AuthShell from "./AuthShell";
 
 interface LoginFormProps {
@@ -101,39 +106,35 @@ export default function LoginForm({ reason, nextPath }: LoginFormProps) {
       subtitle="Enter your username or email address to manage APIs, policies, and gateway snapshots."
     >
       {noticeText && !error && (
-        <div
-          className={`gw-auth-alert ${reason === "signed_out" ? "info" : "warn"}`}
-          role="status"
-        >
+        <Alert variant={reason === "signed_out" ? "success" : "warning"} role="status">
           {reason === "signed_out" ? (
-            <CheckCircle2 size={15} aria-hidden="true" />
+            <CheckCircle2 className="size-4" aria-hidden="true" />
           ) : (
-            <AlertCircle size={15} aria-hidden="true" />
+            <AlertCircle className="size-4" aria-hidden="true" />
           )}
-          <span>{noticeText}</span>
-        </div>
+          <AlertDescription>{noticeText}</AlertDescription>
+        </Alert>
       )}
 
       {error && (
-        <div className="gw-auth-alert error" role="alert">
-          <AlertCircle size={15} aria-hidden="true" />
-          <div>
+        <Alert variant="destructive" role="alert">
+          <AlertCircle className="size-4" aria-hidden="true" />
+          <AlertDescription>
             <div>{error}</div>
-            {attemptsHint && <div className="gw-auth-alert-sub">{attemptsHint}</div>}
-          </div>
-        </div>
+            {attemptsHint && <div className="mt-1 opacity-90">{attemptsHint}</div>}
+          </AlertDescription>
+        </Alert>
       )}
 
-      <form className="gw-auth-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="gw-field">
-          <label htmlFor="login-identifier">Username or Email</label>
-          <input
+      <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="grid gap-1.5">
+          <Label htmlFor="login-identifier">Username or Email</Label>
+          <Input
             id="login-identifier"
             name="identifier"
             type="text"
             autoComplete="username"
             autoFocus
-            className="gw-input"
             placeholder="admin or admin@company.com"
             value={identifier}
             onChange={(e) => setIdentifier(e.target.value)}
@@ -142,57 +143,62 @@ export default function LoginForm({ reason, nextPath }: LoginFormProps) {
           />
         </div>
 
-        <div className="gw-field">
-          <label htmlFor="login-password">Password</label>
-          <div className="gw-password-wrap">
-            <input
+        <div className="grid gap-1.5">
+          <Label htmlFor="login-password">Password</Label>
+          <div className="relative">
+            <Input
               id="login-password"
               name="password"
               type={showPassword ? "text" : "password"}
               autoComplete="current-password"
-              className="gw-input gw-password-input"
+              className="pr-10"
               placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={submitting}
               required
             />
-            <button
+            <Button
               type="button"
-              className="gw-password-toggle"
+              variant="ghost"
+              size="icon-sm"
+              className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
               tabIndex={-1}
             >
-              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
+              {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            </Button>
           </div>
         </div>
 
-        <div className="gw-auth-options-row">
-          <label className="gw-auth-checkbox">
-            <input
-              type="checkbox"
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <label
+            htmlFor="login-remember"
+            className="flex cursor-pointer items-center gap-2 text-muted-foreground"
+          >
+            <Checkbox
+              id="login-remember"
               checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
+              onCheckedChange={(checked) => setRememberMe(checked === true)}
               disabled={submitting}
             />
             <span>Remember me for 7 days</span>
           </label>
-          <span className="gw-auth-ttl-hint">
-            <Lock size={11} aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <Lock className="size-3" aria-hidden="true" />
             {rememberMe ? "7d session" : "24h session"}
           </span>
         </div>
 
-        <button
+        <Button
           type="submit"
-          className="gw-btn dark gw-auth-submit"
+          className="mt-1 w-full"
           disabled={submitting || !identifier.trim() || !password}
         >
-          <LogIn size={15} aria-hidden="true" />
+          <LogIn className="size-4" aria-hidden="true" />
           <span>{submitting ? "Signing in…" : "Sign in"}</span>
-        </button>
+        </Button>
       </form>
     </AuthShell>
   );
