@@ -116,6 +116,7 @@ export default function GatewayConsole({
   const [playgroundTested, setPlaygroundTested] = useState<boolean>(false);
   const [glossaryOpen, setGlossaryOpen] = useState<boolean>(false);
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [bannerPaused, setBannerPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [publishReviewOpen, setPublishReviewOpen] = useState(false);
@@ -339,6 +340,19 @@ export default function GatewayConsole({
       });
     }
   }, [activeActor, analyticsFilters, env, refreshPreview, selectedApiId]);
+
+  useEffect(() => {
+    if (!banner) {
+      setBannerPaused(false);
+      return;
+    }
+    if (bannerPaused) return;
+    const timeoutMs = banner.kind === "error" ? 8000 : 5000;
+    const timer = window.setTimeout(() => {
+      setBanner(null);
+    }, timeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [banner, bannerPaused]);
 
   useEffect(() => {
     try {
@@ -1095,7 +1109,12 @@ export default function GatewayConsole({
         </header>
 
         {banner && (
-          <div className={`gw-alert-bar ${banner.kind}`}>
+          <div
+            className={`gw-alert-bar ${banner.kind}`}
+            role="status"
+            onMouseEnter={() => setBannerPaused(true)}
+            onMouseLeave={() => setBannerPaused(false)}
+          >
             <span>{banner.text}</span>
             <button
               type="button"
