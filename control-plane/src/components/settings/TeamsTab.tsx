@@ -66,7 +66,10 @@ export function TeamsTab({
         <CardContent className="flex flex-col gap-5">
           {(sessionInfo?.devActorSwitcherEnabled ?? false) && (
             <div className="flex flex-col gap-1.5 border-b pb-4">
-              <Label htmlFor="dev-actor-switcher">Dev Actor Switcher (`x-actor-id`)</Label>
+              <Label htmlFor="dev-actor-switcher">
+                <span>Dev Actor Switcher</span>
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">x-actor-id</code>
+              </Label>
               <Input
                 id="dev-actor-switcher"
                 className="font-mono"
@@ -148,7 +151,10 @@ export function TeamsTab({
       <Card>
         <CardHeader>
           <CardTitle className="text-sm">Teams &amp; Privileges</CardTitle>
-          <CardDescription>All RBAC teams enforcing access on `/api/v1/*` routes.</CardDescription>
+          <CardDescription>
+            All RBAC teams enforcing access on{" "}
+            <code className="font-mono">/api/v1/*</code> routes.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {teams.length === 0 ? (

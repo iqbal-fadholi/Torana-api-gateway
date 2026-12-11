@@ -276,6 +276,7 @@ export default function AnalyticsView({
                       dataKey="requestCount"
                       fill="var(--color-requestCount)"
                       radius={[4, 4, 0, 0]}
+                      maxBarSize={42}
                     />
                   </BarChart>
                 </ChartContainer>

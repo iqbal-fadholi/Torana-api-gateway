@@ -151,6 +151,7 @@ export function AccountTab({
                 <Input
                   id="acc-current-pw"
                   type={showOwnPw ? "text" : "password"}
+                  autoComplete="current-password"
                   className="pr-10"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
@@ -175,6 +176,7 @@ export function AccountTab({
               <Input
                 id="acc-new-pw"
                 type={showOwnPw ? "text" : "password"}
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Minimum 8 characters"
@@ -188,6 +190,7 @@ export function AccountTab({
               <Input
                 id="acc-confirm-pw"
                 type={showOwnPw ? "text" : "password"}
+                autoComplete="new-password"
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
                 placeholder="Re-enter new password"

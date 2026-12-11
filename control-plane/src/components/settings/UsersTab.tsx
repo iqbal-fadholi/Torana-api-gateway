@@ -161,6 +161,7 @@ export function UsersTab({
                   <Label htmlFor="nu-username">Username</Label>
                   <Input
                     id="nu-username"
+                    autoComplete="off"
                     className="font-mono"
                     placeholder="alice"
                     value={newUsername}
@@ -187,6 +188,7 @@ export function UsersTab({
                   <Input
                     id="nu-password"
                     type={showNewUserPw ? "text" : "password"}
+                    autoComplete="new-password"
                     className="pr-10"
                     placeholder="Minimum 8 characters"
                     value={newUserPassword}
@@ -464,6 +466,7 @@ export function UsersTab({
               <Input
                 id="reset-pw-input"
                 type="password"
+                autoComplete="new-password"
                 value={resetPasswordValue}
                 onChange={(e) => setResetPasswordValue(e.target.value)}
                 placeholder="Minimum 8 characters"
