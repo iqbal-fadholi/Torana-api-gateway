@@ -14,7 +14,10 @@ import ConsumersView from "./ConsumersView";
 import DashboardView from "./DashboardView";
 import OnboardingChecklist from "./OnboardingChecklist";
 import PlaybooksView from "./PlaybooksView";
+import type { ConfigSnapshot } from "@/compiler/types";
+import { buildPublishReviewSummary } from "@/lib/publish-review";
 import PolicyDesigner from "./PolicyDesigner";
+import PublishReviewModal from "./PublishReviewModal";
 import QuickGlossaryModal from "./QuickGlossaryModal";
 import TemplatesView from "./TemplatesView";
 import TryItPlayground from "./TryItPlayground";
@@ -115,6 +118,7 @@ export default function GatewayConsole({
   const [banner, setBanner] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [promoteOpen, setPromoteOpen] = useState(false);
+  const [publishReviewOpen, setPublishReviewOpen] = useState(false);
   const [playgroundOpen, setPlaygroundOpen] = useState(false);
   const [playgroundRoute, setPlaygroundRoute] = useState<RouteRecord | null>(null);
   const [promoteSourceEnv, setPromoteSourceEnv] = useState<EnvName>("DEV");
@@ -485,13 +489,18 @@ export default function GatewayConsole({
     }
   }
 
-  async function handlePublishSnapshot() {
+  async function handlePublishSnapshot(opts?: { releaseNote?: string }) {
     try {
       const res = await apiCall("/api/v1/snapshots/publish", {
         method: "POST",
-        body: JSON.stringify({ env, publishedBy: activeActor || "admin-ui" }),
+        body: JSON.stringify({
+          env,
+          publishedBy: activeActor || "admin-ui",
+          ...(opts?.releaseNote ? { releaseNote: opts.releaseNote } : {}),
+        }),
       });
       const snap = res.snapshot as { version?: number; checksum?: string } | undefined;
+      setPublishReviewOpen(false);
       setBanner({
         kind: "success",
         text: `Published v${snap?.version ?? "?"} (${snap?.checksum?.slice(0, 16) ?? ""}...) to Data Plane via Redis Pub/Sub.`,
@@ -500,6 +509,12 @@ export default function GatewayConsole({
     } catch (err) {
       setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
     }
+  }
+
+  function handleOpenPublishReview() {
+    setBanner(null);
+    setPublishReviewOpen(true);
+    void refreshPreview(env, activeActor);
   }
 
   async function handleSavePolicy(params: {
@@ -568,8 +583,27 @@ export default function GatewayConsole({
     }
   }
 
-  const latestVersion = snapshots[0]?.version ?? 0;
+  const latestSnapshot = useMemo(
+    () =>
+      snapshots.length > 0
+        ? [...snapshots].sort((a, b) => b.version - a.version)[0]
+        : null,
+    [snapshots]
+  );
+  const latestVersion = latestSnapshot?.version ?? 0;
   const draftVersion = latestVersion + 1;
+
+  const publishReview = useMemo(
+    () =>
+      buildPublishReviewSummary({
+        publishedSnapshot:
+          (latestSnapshot?.payloadJson as unknown as ConfigSnapshot | undefined) ?? null,
+        draftSnapshot: preview?.snapshot ?? null,
+        apis,
+        apps,
+      }),
+    [apis, apps, latestSnapshot, preview]
+  );
 
   const activeRoute = useMemo(
     () =>
@@ -606,7 +640,7 @@ export default function GatewayConsole({
     } else if (stepId === "apply_preset") {
       setNav("policies");
     } else if (stepId === "publish_snapshot") {
-      void handlePublishSnapshot();
+      handleOpenPublishReview();
     } else if (stepId === "test_playground") {
       setPlaygroundRoute(routes[0] ?? null);
       setPlaygroundOpen(true);
@@ -936,9 +970,17 @@ export default function GatewayConsole({
               type="button"
               className="gw-btn primary"
               disabled={busy}
-              onClick={() => void handlePublishSnapshot()}
+              onClick={handleOpenPublishReview}
             >
-              Publish v{draftVersion}
+              <span>Publish v{draftVersion}</span>
+              {publishReview.counts.totalChanged > 0 && (
+                <span
+                  className="gw-publish-count"
+                  title={`${publishReview.counts.totalChanged} item berubah`}
+                >
+                  {publishReview.counts.totalChanged}
+                </span>
+              )}
             </button>
 
             <div className="gw-profile-wrap" ref={profileMenuRef}>
@@ -1743,6 +1785,38 @@ export default function GatewayConsole({
             setPlaygroundOpen(false);
             setNav("analytics");
             void loadAll();
+          }}
+        />
+        <PublishReviewModal
+          open={publishReviewOpen}
+          env={env}
+          draftVersion={draftVersion}
+          preview={preview}
+          review={publishReview}
+          busy={busy}
+          onClose={() => setPublishReviewOpen(false)}
+          onConfirmPublish={handlePublishSnapshot}
+          onEditGlobalSecurity={() => {
+            setPublishReviewOpen(false);
+            setDesignerTarget({ kind: "GLOBAL" });
+            setNav("policies");
+          }}
+          onEditRoute={(routeId) => {
+            setPublishReviewOpen(false);
+            setDesignerTarget({ kind: "ROUTE", routeId });
+            setNav("policies");
+          }}
+          onEditConsumers={() => {
+            setPublishReviewOpen(false);
+            setNav("consumers");
+          }}
+          onGoToPolicies={() => {
+            setPublishReviewOpen(false);
+            setNav("policies");
+          }}
+          onGoToAliases={() => {
+            setPublishReviewOpen(false);
+            setNav("aliases");
           }}
         />
         <QuickGlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />

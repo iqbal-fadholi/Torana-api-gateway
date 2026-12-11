@@ -170,6 +170,7 @@ export const updateApplicationSchema = z
 export const publishSnapshotSchema = z.object({
   env: aliasEnvSchema.default("DEV"),
   publishedBy: z.string().min(1).default("admin"),
+  releaseNote: z.string().trim().max(500).optional(),
 });
 
 export const promoteSnapshotSchema = z.object({

@@ -2700,3 +2700,347 @@ textarea {
     display: none;
   }
 }
+
+/* ---------- Publish Review Modal ---------- */
+.gw-publish-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.gw-modal.gw-review-modal {
+  max-width: 780px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.gw-review-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.gw-review-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.gw-review-pill.added {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.gw-review-pill.modified {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.gw-review-pill.removed {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.gw-review-pill.unchanged {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.gw-review-zero-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 12.5px;
+  margin-bottom: 12px;
+}
+
+.gw-review-force-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  color: #1e3a8a;
+}
+
+.gw-review-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.gw-review-tab {
+  border: none;
+  background: transparent;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.gw-review-tab:hover {
+  color: var(--text-primary);
+}
+
+.gw-review-tab.active {
+  color: var(--accent, #2563eb);
+  border-bottom-color: var(--accent, #2563eb);
+}
+
+.gw-review-body {
+  overflow-y: auto;
+  max-height: 360px;
+  padding-right: 2px;
+}
+
+.gw-review-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gw-review-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gw-review-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.gw-review-group-path {
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.gw-review-item-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gw-review-item-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.gw-review-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.gw-review-item-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.gw-review-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gw-review-item-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-review-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gw-review-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.gw-review-badge.added {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.gw-review-badge.modified {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.gw-review-badge.removed {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.gw-review-badge.unchanged {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.gw-review-item-detail {
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+}
+
+.gw-review-detail-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.gw-review-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gw-review-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+
+.gw-review-field-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.gw-review-field-section {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.gw-review-field-name {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.gw-review-field-values {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.gw-review-val {
+  font-size: 11.5px;
+  padding: 5px 7px;
+  border-radius: 4px;
+  word-break: break-word;
+}
+
+.gw-review-val.before {
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.gw-review-val.after {
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.gw-review-val-tag {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  opacity: 0.75;
+  margin-bottom: 2px;
+}
+
+.gw-review-footer-controls {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.gw-review-prod-guard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+}
+
+.gw-review-prod-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #991b1b;
+}
+
+@media (max-width: 640px) {
+  .gw-review-field-values {
+    grid-template-columns: 1fr;
+  }
+  .gw-review-item-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

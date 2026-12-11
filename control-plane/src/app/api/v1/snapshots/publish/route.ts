@@ -17,6 +17,7 @@ export async function POST(request: Request) {
       publishedBy: parsed.data.publishedBy ?? auth.actor,
       actor: auth.actor,
       teamId: auth.teamId,
+      releaseNote: parsed.data.releaseNote || undefined,
     });
     return NextResponse.json(result, { status: 201 });
   } catch (err) {

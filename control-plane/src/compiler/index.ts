@@ -1008,6 +1008,7 @@ export async function publishSnapshotFromDatabase(params: {
   actor?: string;
   teamId?: string | null;
   skipRedisPublish?: boolean;
+  releaseNote?: string;
 }): Promise<{ snapshot: ConfigSnapshot; subscribersNotified: number }> {
   await ensureDatabaseSchema();
   const db = getDb();
@@ -1036,6 +1037,7 @@ export async function publishSnapshotFromDatabase(params: {
       env: params.env,
       checksum: snapshot.checksum,
       routeCount: snapshot.routes.length,
+      ...(params.releaseNote ? { releaseNote: params.releaseNote } : {}),
     },
   });
 
