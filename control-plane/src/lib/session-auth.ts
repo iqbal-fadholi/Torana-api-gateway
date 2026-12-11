@@ -7,6 +7,7 @@ const DEFAULT_SESSION_TTL_SECS = 60 * 60 * 24;
 
 export interface SessionTokenPayload {
   sub: string;
+  uid?: string | null;
   teamId?: string | null;
   iat: number;
   exp: number;
@@ -29,6 +30,7 @@ export function isDevActorSwitcherEnabled(): boolean {
 
 export function createSessionToken(params: {
   actor: string;
+  uid?: string | null;
   teamId?: string | null;
   ttlSecs?: number;
 }): { token: string; expiresAt: string; payload: SessionTokenPayload } {
@@ -36,6 +38,7 @@ export function createSessionToken(params: {
   const ttl = Math.max(60, params.ttlSecs ?? DEFAULT_SESSION_TTL_SECS);
   const payload: SessionTokenPayload = {
     sub: params.actor,
+    uid: params.uid ?? null,
     teamId: params.teamId ?? null,
     iat: now,
     exp: now + ttl,

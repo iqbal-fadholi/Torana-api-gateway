@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { HelpCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HelpCircle, KeyRound, LogOut, User, Users } from "lucide-react";
 import {
   computeOnboardingChecklist,
   type OnboardingStepStatus,
@@ -18,7 +18,7 @@ import PolicyDesigner from "./PolicyDesigner";
 import QuickGlossaryModal from "./QuickGlossaryModal";
 import TemplatesView from "./TemplatesView";
 import TryItPlayground from "./TryItPlayground";
-import UserSettingsView from "./UserSettingsView";
+import UserSettingsView, { type SettingsSubTab } from "./UserSettingsView";
 import {
   BrandLogoIcon,
   ChevronDownIcon,
@@ -40,6 +40,7 @@ import type {
   AuditLogRecord,
   DesignerTarget,
   EnvName,
+  ManagedUserRecord,
   NavSection,
   PackageRecord,
   PlanRecord,
@@ -53,6 +54,7 @@ import type {
   SubscriptionRecord,
   SystemHealthState,
   TeamRecord,
+  UserProfileRecord,
 } from "./types";
 
 function encodeTarget(target: DesignerTarget): string {
@@ -68,10 +70,42 @@ function decodeTarget(value: string): DesignerTarget {
   return { kind: "GLOBAL" };
 }
 
-export default function GatewayConsole() {
+interface GatewayConsoleProps {
+  initialActor?: string;
+  initialUser?: UserProfileRecord | null;
+  initialPrivileges?: string[];
+}
+
+function getUserInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "U";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function navigateBrowser(url: string, replace = false): void {
+  if (typeof window === "undefined") return;
+  if (replace) {
+    window.location.replace(url);
+  } else {
+    window.location.assign(url);
+  }
+}
+
+export default function GatewayConsole({
+  initialActor = "admin",
+  initialUser = null,
+  initialPrivileges = [],
+}: GatewayConsoleProps) {
   const [env, setEnv] = useState<EnvName>("DEV");
   const [nav, setNav] = useState<NavSection>("dashboard");
-  const [activeActor, setActiveActor] = useState<string>("admin");
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>("account");
+  const [activeActor, setActiveActor] = useState<string>(initialActor);
+  const [currentUser, setCurrentUser] = useState<UserProfileRecord | null>(initialUser);
+  const [currentPrivileges, setCurrentPrivileges] = useState<string[]>(initialPrivileges);
+  const [managedUsers, setManagedUsers] = useState<ManagedUserRecord[]>([]);
+  const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [systemHealth, setSystemHealth] = useState<SystemHealthState | null>(null);
   const [guidedMode, setGuidedMode] = useState<boolean>(true);
@@ -223,6 +257,21 @@ export default function GatewayConsole() {
         sysRes.json(),
       ]);
 
+      const sessData = sessJ as SessionInfoState;
+      if (!sessData.authenticated) {
+        navigateBrowser(
+          sessData.mode === "disabled"
+            ? "/login?reason=disabled"
+            : "/login?reason=expired",
+          true
+        );
+        return;
+      }
+      if (sessData.mustChangePassword) {
+        navigateBrowser("/change-password", true);
+        return;
+      }
+
       const loadedApis = (apiJ.data ?? []) as ApiRecord[];
       const loadedRoutes = (rtJ.data ?? []) as RouteRecord[];
       setApis(loadedApis);
@@ -238,7 +287,25 @@ export default function GatewayConsole() {
       setAnalytics((anJ.data ?? null) as AnalyticsSummaryState | null);
       setSnapshots((snapJ.data ?? []) as SnapshotRecord[]);
       setAuditLogs((audJ.data ?? []) as AuditLogRecord[]);
-      setSessionInfo(sessJ as SessionInfoState);
+      setSessionInfo(sessData);
+      if (sessData.user !== undefined) {
+        setCurrentUser(sessData.user ?? null);
+      }
+      const nextPrivs = Array.isArray(sessData.privileges) ? sessData.privileges : [];
+      setCurrentPrivileges(nextPrivs);
+      if (nextPrivs.includes("MANAGE_SECURITY")) {
+        try {
+          const usersRes = await fetch("/api/v1/users", { headers: actorHeaders });
+          if (usersRes.ok) {
+            const usersJson = (await usersRes.json()) as { data?: ManagedUserRecord[] };
+            setManagedUsers(usersJson.data ?? []);
+          }
+        } catch {
+          // Ignore non-fatal users fetch error
+        }
+      } else {
+        setManagedUsers([]);
+      }
       setSystemHealth((sysJ.data ?? null) as SystemHealthState | null);
 
       if (loadedApis.length > 0 && !selectedApiId) {
@@ -290,10 +357,25 @@ export default function GatewayConsole() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setGlossaryOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setProfileMenuOpen(false);
+      }
+    }
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        profileMenuRef.current &&
+        e.target instanceof Node &&
+        !profileMenuRef.current.contains(e.target)
+      ) {
+        setProfileMenuOpen(false);
       }
     }
     window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+    window.addEventListener("mousedown", handleOutsideClick);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+      window.removeEventListener("mousedown", handleOutsideClick);
+    };
   }, []);
 
   function toggleGuidedMode() {
@@ -348,6 +430,10 @@ export default function GatewayConsole() {
         },
       });
       const json = (await res.json()) as Record<string, unknown>;
+      if (res.status === 401 && !url.includes("/api/v1/auth/")) {
+        navigateBrowser("/login?reason=expired", true);
+        throw new Error("Session expired. Redirecting to sign in...");
+      }
       if (!res.ok) {
         const msg =
           typeof json.error === "string"
@@ -854,6 +940,115 @@ export default function GatewayConsole() {
             >
               Publish v{draftVersion}
             </button>
+
+            <div className="gw-profile-wrap" ref={profileMenuRef}>
+              <button
+                type="button"
+                className="gw-profile-trigger"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                aria-label="Account menu"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+              >
+                <span className="gw-profile-avatar" aria-hidden="true">
+                  {getUserInitials(currentUser?.displayName || activeActor)}
+                </span>
+                <span className="gw-profile-name">
+                  {currentUser?.displayName || activeActor}
+                </span>
+                <ChevronDownIcon size={13} />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="gw-profile-dropdown" role="menu">
+                  <div className="gw-profile-header">
+                    <div className="gw-profile-full-name">
+                      {currentUser?.displayName || activeActor}
+                    </div>
+                    <div className="gw-profile-sub">
+                      @{currentUser?.username || activeActor}
+                      {currentUser?.email ? ` · ${currentUser.email}` : ""}
+                    </div>
+                    {currentPrivileges.length > 0 && (
+                      <div className="gw-profile-privs">
+                        {currentPrivileges.slice(0, 3).map((priv) => (
+                          <span key={priv} className="gw-badge">
+                            {priv}
+                          </span>
+                        ))}
+                        {currentPrivileges.length > 3 && (
+                          <span className="gw-badge">
+                            +{currentPrivileges.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="gw-profile-menu-list">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="gw-profile-menu-item"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setSettingsSubTab("account");
+                        setNav("settings");
+                      }}
+                    >
+                      <User size={14} aria-hidden="true" />
+                      <span>My Account &amp; Password</span>
+                    </button>
+                    {currentPrivileges.includes("MANAGE_SECURITY") && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="gw-profile-menu-item"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setSettingsSubTab("users");
+                          setNav("settings");
+                        }}
+                      >
+                        <Users size={14} aria-hidden="true" />
+                        <span>Manage Users ({managedUsers.length})</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="gw-profile-menu-item"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigateBrowser("/change-password");
+                      }}
+                    >
+                      <KeyRound size={14} aria-hidden="true" />
+                      <span>Change Password</span>
+                    </button>
+                  </div>
+
+                  <div className="gw-profile-divider" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="gw-profile-menu-item danger"
+                    onClick={async () => {
+                      setProfileMenuOpen(false);
+                      try {
+                        await fetch("/api/v1/auth/logout", { method: "POST" });
+                      } finally {
+                        navigateBrowser("/login?reason=signed_out", true);
+                      }
+                    }}
+                  >
+                    <LogOut size={14} aria-hidden="true" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1280,26 +1475,72 @@ export default function GatewayConsole() {
           <UserSettingsView
             env={env}
             activeActor={activeActor}
+            currentUser={currentUser}
+            privileges={currentPrivileges}
             onChangeActor={setActiveActor}
             sessionInfo={sessionInfo}
-            onLoginSession={async ({ actorId, password }) => {
-              try {
-                const res = await apiCall("/api/v1/auth/login", {
-                  method: "POST",
-                  body: JSON.stringify({ actorId, password }),
-                });
-                const nextActor = typeof res.actor === "string" ? res.actor : actorId;
-                setActiveActor(nextActor);
-                setBanner({ kind: "success", text: `Signed in as "${nextActor}".` });
-                await loadAll();
-              } catch (err) {
-                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
-              }
-            }}
+            initialSubTab={settingsSubTab}
+            users={managedUsers}
             onLogoutSession={async () => {
               try {
-                await apiCall("/api/v1/auth/logout", { method: "POST" });
-                setBanner({ kind: "success", text: "Signed out of Control Plane session." });
+                await fetch("/api/v1/auth/logout", { method: "POST" });
+              } finally {
+                navigateBrowser("/login?reason=signed_out", true);
+              }
+            }}
+            onChangeOwnPassword={async ({ currentPassword, newPassword }) => {
+              try {
+                await apiCall("/api/v1/auth/change-password", {
+                  method: "POST",
+                  body: JSON.stringify({ currentPassword, newPassword }),
+                });
+                setBanner({ kind: "success", text: "Your password has been updated." });
+                await loadAll();
+                return true;
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+                return false;
+              }
+            }}
+            onCreateUser={async (input) => {
+              try {
+                await apiCall("/api/v1/users", {
+                  method: "POST",
+                  body: JSON.stringify(input),
+                });
+                setBanner({ kind: "success", text: `User "@${input.username}" created.` });
+                await loadAll();
+                return true;
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+                return false;
+              }
+            }}
+            onUpdateUser={async (userId, patch) => {
+              try {
+                await apiCall(`/api/v1/users/${userId}`, {
+                  method: "PATCH",
+                  body: JSON.stringify(patch),
+                });
+                setBanner({
+                  kind: "success",
+                  text: patch.resetPassword
+                    ? "User password reset."
+                    : patch.unlock
+                      ? "User lockout cleared."
+                      : "User updated.",
+                });
+                await loadAll();
+                return true;
+              } catch (err) {
+                setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+                return false;
+              }
+            }}
+            onDeleteUser={async (userId) => {
+              try {
+                await apiCall(`/api/v1/users/${userId}`, { method: "DELETE" });
+                setBanner({ kind: "success", text: "User deleted." });
                 await loadAll();
               } catch (err) {
                 setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });

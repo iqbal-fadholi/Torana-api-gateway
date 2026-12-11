@@ -4,11 +4,13 @@ Every `/api/v1/*` endpoint in the Next.js Control Plane validates request bodies
 
 ## Authentication & RBAC Headers / Sessions
 
-Control Plane requests authenticate via either **signed HMAC-SHA256 sessions** (recommended / required in production) or optional **dev-mode RBAC headers**:
+Control Plane browser sessions authenticate via **per-user PostgreSQL accounts (`users` table with salted `scrypt` password hashes)** and **signed HMAC-SHA256 `HttpOnly` sessions** (`gw_session`), with optional **dev-mode RBAC headers** for local API testing:
 
-- `POST /api/v1/auth/login` (`{ actorId, password, teamId?, ttlSecs? }`) issues an `HttpOnly` `gw_session` cookie and Bearer token (`gw_sess_v1.<payload>.<sig>`).
-- `Authorization: Bearer <token>` or `gw_session` cookie authenticates requests when `DEV_ACTOR_SWITCHER=false` (returns **HTTP 401** if missing or invalid).
-- `x-actor-id`: Caller identifier allowed only when `DEV_ACTOR_SWITCHER=true` (default in non-production environments; defaults to `"admin"` when omitted locally).
+- **First-Run Setup (`/setup` & `POST /api/v1/auth/setup`)**: When the `users` table is empty, opening `/` or `/login` redirects to `/setup` to create the initial Platform Admin account. Once at least one user exists, `/setup` locks permanently (`HTTP 403`).
+- **Sign In (`/login` & `POST /api/v1/auth/login`)**: Accepts `{ identifier, password, rememberMe?, teamId?, ttlSecs? }` (matches `username` or `email` case-insensitively; also accepts legacy `actorId`). Issues an `HttpOnly` `gw_session` cookie (24h default, 7 days when `rememberMe: true`) and Bearer token (`gw_sess_v1.<payload>.<sig>`). Enforces brute-force lockout after **5 consecutive failed attempts** (15-minute lock, `HTTP 423`, recorded in `audit_logs`).
+- **Mandatory Password Change (`/change-password` & `POST /api/v1/auth/change-password`)**: Users created or reset by an admin with `mustChangePassword: true` are redirected to `/change-password` before accessing `/`.
+- **Browser UI vs. API Protection**: Server-side guards protect `/` (redirecting unauthenticated browsers to `/setup` or `/login`), while `/api/v1/*` enforces `Authorization: Bearer <token>` or `gw_session` cookie whenever `DEV_ACTOR_SWITCHER=false` (returning **HTTP 401** if missing, invalid, or if the user account is `DISABLED`).
+- `x-actor-id`: Caller identifier allowed on `/api/v1/*` only when `DEV_ACTOR_SWITCHER=true` (default in non-production environments; defaults to `"admin"` when omitted locally).
 - `x-team-id`: Optional explicit team scope. When supplied alongside a non-`admin` actor, membership in `team_members` is verified before granting the team's privileges.
 
 ### Functional Privileges
@@ -28,7 +30,8 @@ Control Plane requests authenticate via either **signed HMAC-SHA256 sessions** (
 
 | Resource / Endpoint | Methods | Query / Body Highlights | Required Privilege (Mutate) |
 | --- | --- | --- | --- |
-| `/api/v1/auth/login`, `/logout`, `/session` | `POST`, `GET` | Signed HMAC session cookie/Bearer auth (`gw_session`), respects `DEV_ACTOR_SWITCHER` | Public (`login`/`logout`/`session`) |
+| `/api/v1/auth/status`, `/setup`, `/login`, `/logout`, `/session`, `/change-password` | `GET`, `POST` | First-run admin setup, per-user username/email login (`scrypt`, 5x lockout, Remember Me), signed `gw_session` cookie/Bearer auth, self-service password change | Public (`status`/`setup`/`login`/`logout`/`session`); Active session (`change-password`) |
+| `/api/v1/users`, `/api/v1/users/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | Per-user account CRUD (`username`, `email`, `displayName`, `teamIds[]`, `status`, `mustChangePassword`, `resetPassword`, `unlock`) | `MANAGE_SECURITY` |
 | `/api/v1/apis`, `/api/v1/apis/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `name`, `slug` (`^[a-z0-9-]+$`), `version`, `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `basePath` (`/...`), `status` (`DRAFT\|ACTIVE\|DEPRECATED`), `tags` | `MANAGE_APIS` |
 | `/api/v1/routes`, `/api/v1/routes/[id]` | `GET`, `POST`, `PATCH`, `DELETE` | `GET ?apiId=...`; `apiId`, `method`, `pathPattern` (`/...`), `mockEnabled`, `mockResponseJson` (`status_code`, `headers`, `body`, `rules[]`) | `MANAGE_APIS` |
 | `/api/v1/openapi/import` | `POST` | `spec` (JSON/YAML string or object, OpenAPI `3.x`), optional `slug`, `basePath`, `status`, `upstreamUrl`, `createRoutingPolicy` (default `true`) | `MANAGE_APIS` |

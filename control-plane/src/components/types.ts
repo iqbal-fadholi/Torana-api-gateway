@@ -92,12 +92,34 @@ export interface ApplicationRecord {
   apiKeyEntries?: ApiKeyEntryRecord[];
 }
 
+export interface UserProfileRecord {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  status: string;
+  mustChangePassword: boolean;
+  failedLoginAttempts: number;
+  lockedUntil: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManagedUserRecord extends UserProfileRecord {
+  teamIds: string[];
+  teams: Array<{ id: string; name: string; privileges: string[] }>;
+}
+
 export interface SessionInfoState {
   authenticated: boolean;
   mode: string;
   actor: string | null;
+  user?: UserProfileRecord | null;
   teamId?: string | null;
   privileges: string[];
+  mustChangePassword?: boolean;
+  setupRequired?: boolean;
   devActorSwitcherEnabled: boolean;
 }
 

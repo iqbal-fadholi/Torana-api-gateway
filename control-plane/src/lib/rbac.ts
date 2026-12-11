@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { ensureDatabaseSchema, getDb, teamMembers, teams } from "@/db";
 import { resolveRequestIdentity } from "@/lib/session-auth";
+import { findUserByUsername } from "@/lib/user-auth";
 
 export const ALL_FUNCTIONAL_PRIVILEGES = [
   "MANAGE_APIS",
@@ -113,6 +114,20 @@ export async function requirePrivilege(
   }
 
   const { actor, teamId } = identity;
+
+  if (identity.mode === "session") {
+    const dbUser = await findUserByUsername(actor);
+    if (dbUser && dbUser.status !== "ACTIVE") {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: "Unauthorized: Control Plane user account is disabled" },
+          { status: 401 }
+        ),
+      };
+    }
+  }
+
   const requiredList = Array.isArray(required) ? required : [required];
   const privileges = await resolveActorPrivileges(actor, teamId);
 

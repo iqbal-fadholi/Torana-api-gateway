@@ -375,3 +375,83 @@ export const ingestAnalyticsSchema = z.object({
   prefix: z.string().min(1).max(40).default("gw"),
   events: z.array(analyticsEventInputSchema).min(1).max(1000),
 });
+
+export const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, "Username must be at least 3 characters")
+  .max(40, "Username must be at most 40 characters")
+  .regex(
+    /^[a-zA-Z0-9._-]+$/,
+    "Username may only contain letters, numbers, dots, underscores, and hyphens"
+  );
+
+export const userStatusSchema = z.enum(["ACTIVE", "DISABLED"]);
+
+export const setupAdminSchema = z.object({
+  username: usernameSchema,
+  email: z.string().trim().email("Valid email address is required").max(160),
+  displayName: z.string().trim().min(2, "Display name is required").max(100),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password must be at most 128 characters"),
+});
+
+export const loginAuthSchema = z
+  .object({
+    identifier: z.string().trim().min(1).optional(),
+    actorId: z.string().trim().min(1).optional(),
+    password: z.string().min(1, "Password is required").max(128),
+    rememberMe: z.boolean().optional().default(false),
+    teamId: z.string().min(1).nullable().optional(),
+    ttlSecs: z.number().int().min(60).max(604800).optional(),
+  })
+  .refine(
+    (data) => Boolean((data.identifier ?? data.actorId)?.trim()),
+    { message: "Username or email is required", path: ["identifier"] }
+  );
+
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Current password is required").max(128),
+    newPassword: z
+      .string()
+      .min(8, "New password must be at least 8 characters")
+      .max(128, "New password must be at most 128 characters"),
+  })
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: "New password must be different from your current password",
+    path: ["newPassword"],
+  });
+
+export const createUserSchema = z.object({
+  username: usernameSchema,
+  email: z.string().trim().email("Valid email address is required").max(160),
+  displayName: z.string().trim().min(2, "Display name is required").max(100),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password must be at most 128 characters"),
+  teamIds: z.array(z.string().min(1)).min(1, "Assign at least one RBAC team"),
+  mustChangePassword: z.boolean().default(true),
+  status: userStatusSchema.default("ACTIVE"),
+});
+
+export const updateUserSchema = z
+  .object({
+    displayName: z.string().trim().min(2).max(100).optional(),
+    email: z.string().trim().email().max(160).optional(),
+    status: userStatusSchema.optional(),
+    teamIds: z.array(z.string().min(1)).min(1).optional(),
+    resetPassword: z
+      .string()
+      .min(8, "Password must be at least 8 characters")
+      .max(128)
+      .optional(),
+    mustChangePassword: z.boolean().optional(),
+    unlock: z.boolean().optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one field must be provided",
+  });

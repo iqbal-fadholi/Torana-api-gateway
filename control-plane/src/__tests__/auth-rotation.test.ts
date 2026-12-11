@@ -169,7 +169,9 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
     expect(forbiddenCreate.status).toBe(403);
 
     // Logout clears session cookie
-    const logoutRes = await logoutSession();
+    const logoutRes = await logoutSession(
+      new Request("http://localhost/api/v1/auth/logout", { method: "POST" })
+    );
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
 
