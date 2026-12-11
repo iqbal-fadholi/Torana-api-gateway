@@ -1,6 +1,6 @@
 # Control Plane Deep Dive (`control-plane/`)
 
-The **Control Plane** (`gateway-control-plane`) is the management, policy compilation, security governance, monetization, and observability plane built with **Next.js 15 App Router**, **React 19**, **TypeScript (`strict: true`)**, **Drizzle ORM (`pg`)**, **Zod**, **ioredis**, and **Vitest**.
+The **Control Plane** (`gateway-control-plane`) is the management, policy compilation, security governance, monetization, and observability plane built with **Next.js 15 App Router**, **React 19**, **TypeScript (`strict: true`)**, **Tailwind CSS v4**, **shadcn/ui (New York / Zinc)**, **Recharts**, **Sonner**, **cmdk**, **Drizzle ORM (`pg`)**, **Zod**, **ioredis**, and **Vitest**.
 
 > [!NOTE]
 > The Control Plane is completely decoupled from runtime client proxy traffic. It compiles relational policies and consumer subscriptions into an immutable, SHA-256-signed `ConfigSnapshot` stored in PostgreSQL and broadcasts lightweight `{ "version": N }` notifications to Rust Data Plane instances over Redis Pub/Sub.
@@ -38,24 +38,30 @@ control-plane/
     │   ├── page.tsx                # Server shell rendering <GatewayConsole />
     │   ├── internal/config/snapshot/route.ts   # Data Plane pull endpoint (?version=N, X-Internal-Token)
     │   └── api/                    # /api/health & /api/v1/* REST Route Handlers
-    ├── components/                 # Next.js Admin Console UI
-    │   ├── GatewayConsole.tsx      # Root workspace state, Guided Mode toggle, Onboarding Checklist, Quick Glossary (Cmd+K)
+    ├── components/                 # Next.js Admin Console UI (Tailwind CSS v4 + shadcn/ui New York)
+    │   ├── ui/                     # Reusable shadcn/ui primitives (Button, Card, Dialog, Sidebar, Chart, Command, Sonner, etc.)
+    │   ├── console/                # GatewayConsole shell, collapsible shadcn Sidebar, Topbar & Promote Environment dialog
+    │   ├── policy-designer/        # Modular 8-Stage Policy Designer (StageAccordionCard, StageStructuredForm, InspectorPanel)
+    │   ├── settings/               # Modular User Settings, Users, RBAC Teams, Snapshots & Audit tabs
+    │   ├── GatewayConsole.tsx      # Public entry re-export for console/GatewayConsole
     │   ├── DashboardView.tsx       # System Dashboard (Data Plane ONLINE/OFFLINE, Redis/PG latency, CPU/RAM, Traffic, Audit)
-    │   ├── ApisView.tsx            # API Registry, Route CRUD, Mock toggle, OpenAPI 3.0 Importer
-    │   ├── PolicyDesigner.tsx      # Hybrid 8-Stage Policy Editor + Presets + Quick Fix + Guide|Effective|Diff
+    │   ├── ApisView.tsx            # API Registry, Route CRUD, Mock toggle, OpenAPI 3.0 Importer & GitOps
+    │   ├── PolicyDesigner.tsx      # Public entry re-export for policy-designer/PolicyDesigner
+    │   ├── PublishReviewModal.tsx  # Pre-publish grouped diff & PROD safeguard Dialog
     │   ├── GuideDiagrams.tsx       # Inline SVG Pipeline/Waterfall/Rate-Canary diagrams & Dry-Run Simulator
-    │   ├── HelpTooltip.tsx         # Accessible ? popover tooltips for technical gateway fields
+    │   ├── HelpTooltip.tsx         # Accessible ? Popover tooltips for technical gateway fields
     │   ├── OnboardingChecklist.tsx # 4-step DB-driven dismissible Getting Started checklist
     │   ├── PlaybooksView.tsx       # 4 ready-to-use Recipe Playbooks with flow SVGs & 1-click Apply Recipe
-    │   ├── QuickGlossaryModal.tsx  # Cmd+K / Help searchable API Gateway glossary modal
+    │   ├── QuickGlossaryModal.tsx  # Cmd+K / Help searchable CommandDialog (cmdk) API Gateway glossary
     │   ├── TemplatesView.tsx       # Reusable multi-stage policy template manager & 1-click apply
     │   ├── AliasesView.tsx         # DEV/STAGING/PROD alias manager with secret encryption toggle
-    │   ├── ConsumersView.tsx       # Consumer Applications, API Key issuance, Packages, Plans, Subscriptions
-    │   ├── AnalyticsView.tsx       # Observability dashboard (KPIs, latency percentiles, top APIs, quotas, live traces)
-    │   ├── TryItPlayground.tsx     # Built-in "Try It" gateway request runner modal (X-Request-ID/X-Cache/RateLimit)
-    │   ├── UserSettingsView.tsx    # RBAC actor simulator, Team management, Snapshot inspector, Audit Trail
+    │   ├── ConsumersView.tsx       # Consumer Applications, API Key rotation, Packages, Plans, Subscriptions
+    │   ├── AnalyticsView.tsx       # Observability dashboard (shadcn Recharts time-series, KPIs, top APIs, quotas, traces)
+    │   ├── TryItPlayground.tsx     # Built-in "Try It" gateway request runner Dialog (X-Request-ID/X-Cache/RateLimit)
+    │   ├── UserSettingsView.tsx    # Public entry re-export for settings/UserSettingsView
+    │   ├── AuthShell.tsx           # Auth card shell for /login, /setup & /change-password
     │   ├── types.ts                # UI view models & STAGE_DEFINITIONS metadata
-    │   └── icons.tsx               # Lucide-backed stage & status icon primitives + navigation glyphs
+    │   └── icons.tsx               # Unified lucide-react icons + brand logo glyph
     └── __tests__/                  # Vitest integration & unit test suites
 ```
 
