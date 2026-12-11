@@ -1,0 +1,758 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Play, Sparkles, Wrench } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import {
+  POLICY_PRESETS,
+  computeJsonLineDiff,
+  detectQuickFixes,
+  extractEffectiveSliceForTarget,
+  findDuplicateRoutingPolicies,
+  type PolicyPreset,
+  type QuickFixSuggestion,
+} from "@/lib/policy-designer-helpers";
+import { getStageGuide, type StagePolicyGuide } from "@/lib/policy-guides";
+import { AlertIcon, CheckCircleIcon } from "../icons";
+import {
+  DEFAULT_UPSTREAM_URL,
+  STAGE_DEFINITIONS,
+  type ApiRecord,
+  type ApplicationRecord,
+  type DesignerTarget,
+  type EnvName,
+  type PolicyRecord,
+  type PolicyScopeType,
+  type PreviewResult,
+  type RouteRecord,
+  type SnapshotRecord,
+} from "../types";
+import { InspectorPanel } from "./InspectorPanel";
+import { StageAccordionCard } from "./StageAccordionCard";
+import {
+  SCOPE_RANK,
+  defaultScopeForTarget,
+  matchesTarget,
+  resolveScopeId,
+} from "./utils";
+
+export interface PolicyDesignerProps {
+  env: EnvName;
+  apis: ApiRecord[];
+  routes: RouteRecord[];
+  policies: PolicyRecord[];
+  apps: ApplicationRecord[];
+  target: DesignerTarget;
+  preview: PreviewResult | null;
+  latestSnapshot?: SnapshotRecord | null;
+  guidedMode?: boolean;
+  busy: boolean;
+  onSavePolicy: (params: {
+    existingId?: string;
+    scopeType: PolicyScopeType;
+    scopeId: string | null;
+    stage: number;
+    policyType: string;
+    configJson: Record<string, unknown>;
+    enabled: boolean;
+    priority: number;
+  }) => Promise<void>;
+  onTogglePolicy: (policy: PolicyRecord) => Promise<void>;
+  onDeletePolicy: (policyId: string) => Promise<void>;
+  onRefreshPreview: () => Promise<void>;
+  onOpenPlayground?: (route: RouteRecord | null) => void;
+}
+
+export default function PolicyDesigner({
+  env,
+  apis,
+  routes,
+  policies,
+  apps,
+  target,
+  preview,
+  latestSnapshot,
+  guidedMode = true,
+  busy,
+  onSavePolicy,
+  onTogglePolicy,
+  onDeletePolicy,
+  onRefreshPreview,
+  onOpenPlayground,
+}: PolicyDesignerProps) {
+  const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
+  const quickFixes = useMemo(
+    () => (preview && !preview.valid ? detectQuickFixes(preview.errors) : []),
+    [preview]
+  );
+  const firstConflictStage = quickFixes[0]?.stage ?? (conflictCount > 0 ? 5 : null);
+
+  const [expandedStage, setExpandedStage] = useState<number | null>(() => firstConflictStage);
+  const [guideFocusStage, setGuideFocusStage] = useState<number>(() => firstConflictStage ?? 3);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | "COLLAPSE" | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"guide" | "effective" | "diff">(() =>
+    guidedMode ? "guide" : "effective"
+  );
+  const [rawJsonMode, setRawJsonMode] = useState(false);
+  const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
+  const [applyingFixId, setApplyingFixId] = useState<string | null>(null);
+  const [appliedGuideNotice, setAppliedGuideNotice] = useState<string | null>(null);
+
+  const stageSummaryMap = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        allMatching: PolicyRecord[];
+        enabledWinning: PolicyRecord | null;
+        primaryRecord: PolicyRecord | null;
+      }
+    >();
+    for (const def of STAGE_DEFINITIONS) {
+      const matching = policies
+        .filter((p) => p.stage === def.stage && matchesTarget(p, target, routes))
+        .sort((a, b) => {
+          const rankDiff = SCOPE_RANK[a.scopeType] - SCOPE_RANK[b.scopeType];
+          if (rankDiff !== 0) return rankDiff;
+          return a.priority - b.priority;
+        });
+      const enabledOnly = matching.filter((p) => p.enabled);
+      const enabledWinning = enabledOnly.length > 0 ? enabledOnly[enabledOnly.length - 1] : null;
+      const primaryRecord =
+        enabledWinning ?? (matching.length > 0 ? matching[matching.length - 1] : null);
+      map.set(def.stage, { allMatching: matching, enabledWinning, primaryRecord });
+    }
+    return map;
+  }, [policies, routes, target]);
+
+  const selectedStage = expandedStage ?? guideFocusStage;
+  const activeStageDef =
+    STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
+  const activeStageGuide = useMemo(() => getStageGuide(selectedStage), [selectedStage]);
+  const activeStageInfo = stageSummaryMap.get(selectedStage);
+
+  const configuredStagesList = useMemo(() => {
+    const nums: number[] = [];
+    for (const def of STAGE_DEFINITIONS) {
+      const info = stageSummaryMap.get(def.stage);
+      if (info?.enabledWinning || def.stage === 7 || def.stage === 8) {
+        nums.push(def.stage);
+      }
+    }
+    return nums;
+  }, [stageSummaryMap]);
+
+  const activeRouteObj = useMemo(
+    () => (target.kind === "ROUTE" ? routes.find((r) => r.id === target.routeId) ?? null : null),
+    [routes, target]
+  );
+
+  const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
+  const [editScopeType, setEditScopeType] = useState<PolicyScopeType>("METHOD");
+  const [editEnabled, setEditEnabled] = useState<boolean>(true);
+  const [editPriority, setEditPriority] = useState<number>(0);
+  const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>(
+    activeStageDef.defaultConfig
+  );
+  const [rawJsonText, setRawJsonText] = useState<string>(
+    JSON.stringify(activeStageDef.defaultConfig, null, 2)
+  );
+  const [rawJsonError, setRawJsonError] = useState<string | null>(null);
+  const [baselineSnapshot, setBaselineSnapshot] = useState<{
+    scopeType: PolicyScopeType;
+    enabled: boolean;
+    priority: number;
+    json: string;
+  }>({
+    scopeType: "METHOD",
+    enabled: true,
+    priority: 0,
+    json: JSON.stringify(activeStageDef.defaultConfig, null, 2),
+  });
+
+  const liveStageConfigs = useMemo(() => {
+    const map: Record<number, Record<string, unknown> | null> = {};
+    for (const def of STAGE_DEFINITIONS) {
+      if (expandedStage === def.stage) {
+        map[def.stage] = draftConfig;
+      } else {
+        map[def.stage] = stageSummaryMap.get(def.stage)?.enabledWinning?.configJson ?? null;
+      }
+    }
+    return map;
+  }, [draftConfig, expandedStage, stageSummaryMap]);
+
+  const targetIdentityKey =
+    target.kind === "GLOBAL"
+      ? "GLOBAL"
+      : target.kind === "API"
+        ? `API:${target.apiId}`
+        : `ROUTE:${target.routeId}`;
+  const lastTargetRef = useRef<string>(targetIdentityKey);
+  const autoExpandedConflictKeyRef = useRef<string | null>(
+    firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null
+  );
+
+  useEffect(() => {
+    if (lastTargetRef.current !== targetIdentityKey) {
+      lastTargetRef.current = targetIdentityKey;
+      setExpandedStage(firstConflictStage);
+      setPendingSwitchTarget(null);
+      autoExpandedConflictKeyRef.current =
+        firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null;
+      return;
+    }
+    if (firstConflictStage !== null) {
+      const conflictKey = `${targetIdentityKey}:${firstConflictStage}`;
+      if (autoExpandedConflictKeyRef.current !== conflictKey) {
+        autoExpandedConflictKeyRef.current = conflictKey;
+        setExpandedStage((prev) => prev ?? firstConflictStage);
+      }
+    }
+  }, [firstConflictStage, targetIdentityKey]);
+
+  useEffect(() => {
+    if (expandedStage === null) {
+      setPendingSwitchTarget(null);
+      return;
+    }
+    const stageDef =
+      STAGE_DEFINITIONS.find((s) => s.stage === expandedStage) ?? STAGE_DEFINITIONS[2];
+    const info = stageSummaryMap.get(expandedStage);
+    const record = info?.primaryRecord ?? null;
+    if (record) {
+      const merged = { ...stageDef.defaultConfig, ...record.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
+      setEditPolicyId(record.id);
+      setEditScopeType(record.scopeType);
+      setEditEnabled(record.enabled);
+      setEditPriority(record.priority);
+      setDraftConfig(merged);
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: record.scopeType,
+        enabled: record.enabled,
+        priority: record.priority,
+        json: serialized,
+      });
+    } else {
+      const fallback = defaultScopeForTarget(expandedStage, target);
+      const resolvedScope =
+        fallback.scopeType === "API" && target.kind === "ROUTE"
+          ? "METHOD"
+          : fallback.scopeType;
+      const serialized = JSON.stringify(stageDef.defaultConfig, null, 2);
+      setEditPolicyId(undefined);
+      setEditScopeType(resolvedScope);
+      setEditEnabled(true);
+      setEditPriority(0);
+      setDraftConfig(stageDef.defaultConfig);
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: resolvedScope,
+        enabled: true,
+        priority: 0,
+        json: serialized,
+      });
+    }
+    setRawJsonError(null);
+    setPendingSwitchTarget(null);
+  }, [expandedStage, stageSummaryMap, target]);
+
+  const currentSerializedConfig = rawJsonMode
+    ? rawJsonText
+    : JSON.stringify(draftConfig, null, 2);
+
+  const isDirty =
+    expandedStage !== null &&
+    (editScopeType !== baselineSnapshot.scopeType ||
+      editEnabled !== baselineSnapshot.enabled ||
+      editPriority !== baselineSnapshot.priority ||
+      currentSerializedConfig !== baselineSnapshot.json);
+
+  function requestAccordionToggle(stageNum: number) {
+    setGuideFocusStage(stageNum);
+    const nextGoal: number | "COLLAPSE" =
+      expandedStage === stageNum ? "COLLAPSE" : stageNum;
+    if (expandedStage !== null && isDirty) {
+      setPendingSwitchTarget(nextGoal);
+      return;
+    }
+    setPendingSwitchTarget(null);
+    setExpandedStage(nextGoal === "COLLAPSE" ? null : nextGoal);
+  }
+
+  function confirmDiscardAndSwitch() {
+    if (pendingSwitchTarget === null) return;
+    const goal = pendingSwitchTarget;
+    setPendingSwitchTarget(null);
+    setRawJsonError(null);
+    setExpandedStage(goal === "COLLAPSE" ? null : goal);
+  }
+
+  const pendingExampleRef = useRef<{ stage: number; configJson: Record<string, unknown> } | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (pendingExampleRef.current && expandedStage === pendingExampleRef.current.stage) {
+      const { configJson } = pendingExampleRef.current;
+      pendingExampleRef.current = null;
+      const serialized = JSON.stringify(configJson, null, 2);
+      setDraftConfig(configJson);
+      setRawJsonText(serialized);
+      setRawJsonMode(false);
+      setEditEnabled(true);
+    }
+  }, [expandedStage]);
+
+  function handleApplySafeExample(guide: StagePolicyGuide) {
+    setGuideFocusStage(guide.stage);
+    const cloned = JSON.parse(JSON.stringify(guide.safeExample.configJson)) as Record<
+      string,
+      unknown
+    >;
+    if (expandedStage === guide.stage) {
+      setDraftConfig(cloned);
+      setRawJsonText(JSON.stringify(cloned, null, 2));
+      setRawJsonMode(false);
+      setEditEnabled(true);
+    } else {
+      pendingExampleRef.current = { stage: guide.stage, configJson: cloned };
+      setPendingSwitchTarget(null);
+      setExpandedStage(guide.stage);
+    }
+    setAppliedGuideNotice(
+      `Applied Stage ${guide.stage} safe example to draft — review and click Save Changes.`
+    );
+    setTimeout(() => setAppliedGuideNotice(null), 4000);
+  }
+
+  function updateDraft(patch: Record<string, unknown>) {
+    setDraftConfig((prev) => {
+      const next = { ...prev, ...patch };
+      setRawJsonText(JSON.stringify(next, null, 2));
+      return next;
+    });
+  }
+
+  function handleScopeSwitchInInspector(nextScope: PolicyScopeType) {
+    setEditScopeType(nextScope);
+    const computedScopeId = resolveScopeId(nextScope, target, routes, apis);
+    const existingForScope = (activeStageInfo?.allMatching ?? []).find(
+      (p) => p.scopeType === nextScope && (p.scopeId ?? null) === computedScopeId
+    );
+    if (existingForScope) {
+      setEditPolicyId(existingForScope.id);
+      setEditEnabled(existingForScope.enabled);
+      setEditPriority(existingForScope.priority);
+      const merged = { ...activeStageDef.defaultConfig, ...existingForScope.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
+      setDraftConfig(merged);
+      setRawJsonText(serialized);
+    } else {
+      setEditPolicyId(undefined);
+    }
+  }
+
+  function handleCancelInspector() {
+    setPendingSwitchTarget(null);
+    const record = activeStageInfo?.primaryRecord ?? null;
+    if (record) {
+      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
+      const serialized = JSON.stringify(merged, null, 2);
+      setEditPolicyId(record.id);
+      setEditScopeType(record.scopeType);
+      setEditEnabled(record.enabled);
+      setEditPriority(record.priority);
+      setDraftConfig(merged);
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: record.scopeType,
+        enabled: record.enabled,
+        priority: record.priority,
+        json: serialized,
+      });
+    } else {
+      const fallback = defaultScopeForTarget(selectedStage, target);
+      const resolvedScope =
+        fallback.scopeType === "API" && target.kind === "ROUTE"
+          ? "METHOD"
+          : fallback.scopeType;
+      const serialized = JSON.stringify(activeStageDef.defaultConfig, null, 2);
+      setEditPolicyId(undefined);
+      setEditScopeType(resolvedScope);
+      setEditEnabled(true);
+      setEditPriority(0);
+      setDraftConfig(activeStageDef.defaultConfig);
+      setRawJsonText(serialized);
+      setBaselineSnapshot({
+        scopeType: resolvedScope,
+        enabled: true,
+        priority: 0,
+        json: serialized,
+      });
+    }
+    setRawJsonError(null);
+  }
+
+  async function handleSaveInspector(e: React.FormEvent) {
+    e.preventDefault();
+    if (expandedStage === null) return;
+    let finalConfig = draftConfig;
+    if (rawJsonMode) {
+      try {
+        finalConfig = JSON.parse(rawJsonText) as Record<string, unknown>;
+        setRawJsonError(null);
+      } catch (err) {
+        setRawJsonError(err instanceof Error ? err.message : "Invalid JSON");
+        return;
+      }
+    }
+    const scopeId = resolveScopeId(editScopeType, target, routes, apis);
+    await onSavePolicy({
+      existingId: editPolicyId,
+      scopeType: editScopeType,
+      scopeId,
+      stage: expandedStage,
+      policyType: activeStageDef.policyType,
+      configJson: finalConfig,
+      enabled: editEnabled,
+      priority: editPriority,
+    });
+    setPendingSwitchTarget(null);
+    setBaselineSnapshot({
+      scopeType: editScopeType,
+      enabled: editEnabled,
+      priority: editPriority,
+      json: JSON.stringify(finalConfig, null, 2),
+    });
+  }
+
+  const effectivePreviewData = useMemo(
+    () =>
+      extractEffectiveSliceForTarget(
+        preview?.snapshot as Record<string, unknown> | undefined,
+        target
+      ),
+    [preview, target]
+  );
+
+  const publishedSliceData = useMemo(
+    () => extractEffectiveSliceForTarget(latestSnapshot?.payloadJson ?? null, target),
+    [latestSnapshot, target]
+  );
+
+  const diffSummary = useMemo(
+    () => computeJsonLineDiff(publishedSliceData, effectivePreviewData),
+    [publishedSliceData, effectivePreviewData]
+  );
+
+  async function handleApplyPreset(preset: PolicyPreset) {
+    const scopeType: PolicyScopeType =
+      target.kind === "ROUTE" ? "METHOD" : apis.length > 0 ? "API" : "METHOD";
+    const scopeId = resolveScopeId(scopeType, target, routes, apis);
+    if (!scopeId) return;
+
+    setApplyingPresetId(preset.id);
+    try {
+      for (const entry of preset.policies) {
+        if (entry.stage === 5 && target.kind === "ROUTE") {
+          const route = routes.find((r) => r.id === target.routeId);
+          if (route) {
+            for (const dup of findDuplicateRoutingPolicies(route, policies)) {
+              if (dup.scopeType !== scopeType || dup.scopeId !== scopeId) {
+                await onTogglePolicy(dup);
+              }
+            }
+          }
+        }
+        const existing = policies.find(
+          (p) =>
+            p.stage === entry.stage &&
+            p.scopeType === scopeType &&
+            (p.scopeId ?? null) === scopeId
+        );
+        await onSavePolicy({
+          existingId: existing?.id,
+          scopeType,
+          scopeId,
+          stage: entry.stage,
+          policyType: entry.policyType,
+          configJson: entry.configJson,
+          enabled: true,
+          priority: existing?.priority ?? 0,
+        });
+      }
+      await onRefreshPreview();
+    } finally {
+      setApplyingPresetId(null);
+    }
+  }
+
+  async function handleRunQuickFix(fix: QuickFixSuggestion) {
+    setApplyingFixId(fix.id);
+    try {
+      const route = routes.find((r) => r.id === fix.routeId);
+      if (fix.kind === "ENABLE_AUTH") {
+        const disabledAuth = policies.find(
+          (p) =>
+            !p.enabled &&
+            (p.stage === 3 || p.policyType === "IDENTIFY_AND_AUTHORIZE") &&
+            (p.scopeId === fix.routeId || (route && p.scopeId === route.apiId))
+        );
+        if (disabledAuth) {
+          await onTogglePolicy(disabledAuth);
+        } else {
+          const authDef = STAGE_DEFINITIONS.find((s) => s.stage === 3);
+          await onSavePolicy({
+            scopeType: "METHOD",
+            scopeId: fix.routeId,
+            stage: 3,
+            policyType: "IDENTIFY_AND_AUTHORIZE",
+            configJson: authDef?.defaultConfig ?? {
+              methods: ["API_KEY"],
+              lookup_mode: "REGISTERED_APPS",
+              api_key_header: "X-API-Key",
+              allowed_app_ids: [],
+            },
+            enabled: true,
+            priority: 0,
+          });
+        }
+        setExpandedStage(3);
+      } else if (fix.kind === "ADD_ROUTING") {
+        const disabledRouting = policies.find(
+          (p) =>
+            !p.enabled &&
+            (p.stage === 5 || p.policyType === "ROUTING") &&
+            (p.scopeId === fix.routeId || (route && p.scopeId === route.apiId))
+        );
+        if (disabledRouting) {
+          await onTogglePolicy(disabledRouting);
+        } else {
+          const routingDef = STAGE_DEFINITIONS.find((s) => s.stage === 5);
+          await onSavePolicy({
+            scopeType: "METHOD",
+            scopeId: fix.routeId,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: routingDef?.defaultConfig ?? {
+              strategy: "STRAIGHT_THROUGH",
+              connect_timeout_ms: 2000,
+              read_timeout_ms: 5000,
+              upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }],
+            },
+            enabled: true,
+            priority: 0,
+          });
+        }
+        setExpandedStage(5);
+      } else if (fix.kind === "RESOLVE_ROUTING_CONFLICT" && route) {
+        const toDisable = findDuplicateRoutingPolicies(route, policies);
+        for (const pol of toDisable) {
+          await onTogglePolicy(pol);
+        }
+        setExpandedStage(5);
+      }
+      setPendingSwitchTarget(null);
+      await onRefreshPreview();
+    } finally {
+      setApplyingFixId(null);
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
+      {/* Center 8-Stage Pipeline Canvas */}
+      <section className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
+              API Gateway Policy Designer
+            </h1>
+            <p className="text-xs text-muted-foreground">
+              Define execution stages and middleware for incoming traffic.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {onOpenPlayground && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const routeObj =
+                    target.kind === "ROUTE"
+                      ? routes.find((r) => r.id === target.routeId) ?? null
+                      : target.kind === "API"
+                        ? routes.find((r) => r.apiId === target.apiId) ?? null
+                        : routes[0] ?? null;
+                  onOpenPlayground(routeObj);
+                }}
+              >
+                <Play className="size-3.5" aria-hidden="true" />
+                <span>Try It</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void onRefreshPreview()}
+              className={cn(
+                conflictCount === 0
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
+                  : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800"
+              )}
+              title="Click to re-validate policy compilation"
+            >
+              {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
+              <span>
+                {conflictCount === 0
+                  ? "Valid - 0 Conflicts"
+                  : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
+              </span>
+            </Button>
+          </div>
+        </div>
+
+        {/* 1-Click Presets */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
+          aria-label="1-Click Policy Presets"
+        >
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Sparkles className="size-3.5 text-foreground" aria-hidden="true" />
+            <span>1-Click Presets:</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {POLICY_PRESETS.map((preset) => (
+              <Button
+                key={preset.id}
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-background"
+                title={preset.summary}
+                disabled={
+                  busy ||
+                  Boolean(applyingPresetId) ||
+                  (apis.length === 0 && routes.length === 0)
+                }
+                onClick={() => void handleApplyPreset(preset)}
+              >
+                {applyingPresetId === preset.id ? "Applying..." : preset.name}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        {/* Conflicts & Quick Fixes */}
+        {conflictCount > 0 && preview && (
+          <Alert variant="destructive">
+            <AlertIcon />
+            <AlertTitle>Policy Compiler Validation ({env}):</AlertTitle>
+            <AlertDescription className="mt-1 flex flex-col gap-2">
+              <ul className="list-disc space-y-1 pl-4">
+                {preview.errors.map((err, i) => (
+                  <li key={i}>{err}</li>
+                ))}
+              </ul>
+              {quickFixes.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {quickFixes.map((fix) => (
+                    <Button
+                      key={fix.id}
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-red-300 bg-background text-red-800 hover:bg-red-50"
+                      disabled={busy || Boolean(applyingFixId)}
+                      onClick={() => void handleRunQuickFix(fix)}
+                    >
+                      <Wrench className="size-3" aria-hidden="true" />
+                      <span>
+                        {applyingFixId === fix.id ? "Fixing..." : `Quick Fix: ${fix.label}`}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* 8-Stage Stack */}
+        <div className="flex flex-col gap-2.5">
+          {STAGE_DEFINITIONS.map((def) => {
+            const info = stageSummaryMap.get(def.stage);
+            return (
+              <StageAccordionCard
+                key={def.stage}
+                def={def}
+                activeRec={info?.enabledWinning ?? null}
+                anyRec={info?.primaryRecord ?? null}
+                isExpanded={expandedStage === def.stage}
+                isDirty={isDirty}
+                pendingSwitchTarget={pendingSwitchTarget}
+                editPolicyId={editPolicyId}
+                editScopeType={editScopeType}
+                editEnabled={editEnabled}
+                editPriority={editPriority}
+                rawJsonMode={rawJsonMode}
+                rawJsonText={rawJsonText}
+                rawJsonError={rawJsonError}
+                draftConfig={draftConfig}
+                apis={apis}
+                routes={routes}
+                apps={apps}
+                guidedMode={guidedMode}
+                busy={busy}
+                onRequestToggle={requestAccordionToggle}
+                onTogglePolicy={onTogglePolicy}
+                onCancelPendingSwitch={() => setPendingSwitchTarget(null)}
+                onConfirmDiscardAndSwitch={confirmDiscardAndSwitch}
+                onScopeSwitch={handleScopeSwitchInInspector}
+                onToggleRawJson={() => setRawJsonMode((v) => !v)}
+                onRawJsonChange={(text) => {
+                  setRawJsonText(text);
+                  setRawJsonError(null);
+                }}
+                onPriorityChange={setEditPriority}
+                onUpdateDraft={updateDraft}
+                onEditEnabledChange={setEditEnabled}
+                onDeletePolicy={onDeletePolicy}
+                onCancelInspector={handleCancelInspector}
+                onSaveInspector={handleSaveInspector}
+              />
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Right Guide, Effective JSON & Diff Inspector */}
+      <InspectorPanel
+        env={env}
+        inspectorTab={inspectorTab}
+        onTabChange={setInspectorTab}
+        selectedStage={selectedStage}
+        onSelectGuideStage={setGuideFocusStage}
+        activeStageGuide={activeStageGuide}
+        configuredStagesList={configuredStagesList}
+        matchingPoliciesForStage={activeStageInfo?.allMatching ?? []}
+        liveStageConfigs={liveStageConfigs}
+        activeRouteObj={activeRouteObj}
+        effectivePreviewData={effectivePreviewData}
+        preview={preview}
+        latestSnapshot={latestSnapshot}
+        diffSummary={diffSummary}
+        guidedMode={guidedMode}
+        busy={busy}
+        appliedGuideNotice={appliedGuideNotice}
+        onApplySafeExample={handleApplySafeExample}
+      />
+    </div>
+  );
+}
