@@ -1,5 +1,43 @@
 "use client";
 
+import { RefreshCw, X } from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
+import { MethodBadge } from "@/components/ui/method-badge";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import type { AnalyticsSummaryState, ApiRecord, ApplicationRecord } from "./types";
 
 interface AnalyticsViewProps {
@@ -12,25 +50,28 @@ interface AnalyticsViewProps {
   onRefresh: () => Promise<void>;
 }
 
-function renderTimeSeriesLinePath(
-  points: Array<{ value: number }>,
-  maxValue: number,
-  width: number,
-  height: number
-): string {
-  if (points.length === 0) return "";
-  const safeMax = Math.max(1, maxValue);
-  return points
-    .map((pt, idx) => {
-      const x =
-        points.length === 1
-          ? width / 2
-          : (idx / Math.max(1, points.length - 1)) * (width - 16) + 8;
-      const y = height - 8 - (pt.value / safeMax) * (height - 16);
-      return `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-}
+const ALL_FILTER = "__all__";
+
+const throughputChartConfig = {
+  requestCount: {
+    label: "Requests",
+    color: "var(--chart-1)",
+  },
+} satisfies ChartConfig;
+
+const errorRateChartConfig = {
+  errorRatePct: {
+    label: "Error Rate",
+    color: "var(--chart-2)",
+  },
+} satisfies ChartConfig;
+
+const latencyChartConfig = {
+  p95LatencyMs: {
+    label: "p95 Latency",
+    color: "var(--chart-3)",
+  },
+} satisfies ChartConfig;
 
 export default function AnalyticsView({
   analytics,
@@ -71,418 +112,449 @@ export default function AnalyticsView({
   const maxErrPct = Math.max(1, ...timeSeries.map((b) => b.errorRatePct));
   const maxP95 = Math.max(1, ...timeSeries.map((b) => b.p95LatencyMs));
 
-  const chartW = 260;
-  const chartH = 88;
-  const errorPath = renderTimeSeriesLinePath(
-    timeSeries.map((b) => ({ value: b.errorRatePct })),
-    maxErrPct,
-    chartW,
-    chartH
-  );
-  const p95Path = renderTimeSeriesLinePath(
-    timeSeries.map((b) => ({ value: b.p95LatencyMs })),
-    maxP95,
-    chartW,
-    chartH
-  );
-
   return (
-    <div className="gw-page">
-      <div className="gw-page-header">
-        <div>
-          <h1>Observability & Usage Analytics</h1>
-          <p>Monitor request throughput, error rates (4xx/5xx), latency percentiles, and consumer quotas.</p>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            Observability &amp; Usage Analytics
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Monitor request throughput, error rates (4xx/5xx), latency percentiles, and consumer
+            quotas.
+          </p>
         </div>
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-          <select
-            aria-label="Filter by API"
-            className="gw-select"
-            style={{ width: "auto", minWidth: "170px" }}
-            value={filters.apiId}
-            disabled={busy}
-            onChange={(e) =>
-              void onFilterChange?.({ ...filters, apiId: e.target.value })
-            }
-          >
-            <option value="">All APIs</option>
-            {Array.from(apiOptions.entries()).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
 
-          <select
-            aria-label="Filter by Consumer"
-            className="gw-select"
-            style={{ width: "auto", minWidth: "170px" }}
-            value={filters.consumerId}
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={filters.apiId || ALL_FILTER}
             disabled={busy}
-            onChange={(e) =>
-              void onFilterChange?.({ ...filters, consumerId: e.target.value })
+            onValueChange={(val) =>
+              void onFilterChange?.({
+                ...filters,
+                apiId: val === ALL_FILTER ? "" : val,
+              })
             }
           >
-            <option value="">All Consumers</option>
-            {Array.from(consumerOptions.entries()).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="Filter by API" size="sm" className="w-[180px]">
+              <SelectValue placeholder="All APIs" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>All APIs</SelectItem>
+              {Array.from(apiOptions.entries()).map(([id, label]) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={filters.consumerId || ALL_FILTER}
+            disabled={busy}
+            onValueChange={(val) =>
+              void onFilterChange?.({
+                ...filters,
+                consumerId: val === ALL_FILTER ? "" : val,
+              })
+            }
+          >
+            <SelectTrigger aria-label="Filter by Consumer" size="sm" className="w-[180px]">
+              <SelectValue placeholder="All Consumers" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>All Consumers</SelectItem>
+              {Array.from(consumerOptions.entries()).map(([id, label]) => (
+                <SelectItem key={id} value={id}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
           {(filters.apiId || filters.consumerId) && onFilterChange && (
-            <button
+            <Button
               type="button"
-              className="gw-btn"
+              variant="outline"
+              size="sm"
               disabled={busy}
               onClick={() => void onFilterChange({ apiId: "", consumerId: "" })}
             >
-              Clear Filters
-            </button>
+              <X className="size-3.5" aria-hidden="true" />
+              <span>Clear Filters</span>
+            </Button>
           )}
 
-          <button
+          <Button
             type="button"
-            className="gw-btn"
+            variant="outline"
+            size="sm"
             disabled={busy}
             onClick={() => void onRefresh()}
           >
-            Refresh Metrics
-          </button>
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            <span>Refresh Metrics</span>
+          </Button>
         </div>
       </div>
 
-      <div className="gw-grid-3" style={{ marginBottom: "16px" }}>
-        <section className="gw-card">
-          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-muted)", marginBottom: "6px" }}>
-            Total Gateway Requests
-          </div>
-          <div className="gw-kpi-value">{(analytics?.totalRequests ?? 0).toLocaleString()}</div>
-          <div className="gw-kpi-sub">Telemetry collected from Pingora Data Plane</div>
-        </section>
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <Card className="gap-2 py-4">
+          <CardHeader className="px-5">
+            <CardDescription className="font-medium">Total Gateway Requests</CardDescription>
+            <CardTitle className="text-2xl tabular-nums">
+              {(analytics?.totalRequests ?? 0).toLocaleString()}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-5 text-xs text-muted-foreground">
+            Telemetry collected from Pingora Data Plane
+          </CardContent>
+        </Card>
 
-        <section className="gw-card">
-          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-muted)", marginBottom: "6px" }}>
-            Error Rates (4xx / 5xx)
-          </div>
-          <div className="gw-kpi-value" style={{ fontSize: "22px" }}>
-            {analytics?.errorRate4xxPct ?? 0}% <span style={{ color: "var(--text-faint)" }}>/</span>{" "}
-            {analytics?.errorRate5xxPct ?? 0}%
-          </div>
-          <div className="gw-kpi-sub">
+        <Card className="gap-2 py-4">
+          <CardHeader className="px-5">
+            <CardDescription className="font-medium">Error Rates (4xx / 5xx)</CardDescription>
+            <CardTitle className="text-2xl tabular-nums">
+              {analytics?.errorRate4xxPct ?? 0}%{" "}
+              <span className="font-normal text-muted-foreground">/</span>{" "}
+              {analytics?.errorRate5xxPct ?? 0}%
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-5 text-xs text-muted-foreground">
             {analytics?.count4xx ?? 0} client 4xx · {analytics?.count5xx ?? 0} upstream 5xx
-          </div>
-        </section>
+          </CardContent>
+        </Card>
 
-        <section className="gw-card">
-          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-muted)", marginBottom: "6px" }}>
-            Latency Percentiles
-          </div>
-          <div className="gw-kpi-value" style={{ fontSize: "20px" }}>
-            p50 {analytics?.latencyPercentiles.p50Ms ?? 0}ms · p95{" "}
-            {analytics?.latencyPercentiles.p95Ms ?? 0}ms
-          </div>
-          <div className="gw-kpi-sub">
+        <Card className="gap-2 py-4">
+          <CardHeader className="px-5">
+            <CardDescription className="font-medium">Latency Percentiles</CardDescription>
+            <CardTitle className="text-xl tabular-nums">
+              p50 {analytics?.latencyPercentiles.p50Ms ?? 0}ms · p95{" "}
+              {analytics?.latencyPercentiles.p95Ms ?? 0}ms
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-5 text-xs text-muted-foreground">
             p99: {analytics?.latencyPercentiles.p99Ms ?? 0}ms · avg:{" "}
             {analytics?.latencyPercentiles.avgMs ?? 0}ms
-          </div>
-        </section>
+          </CardContent>
+        </Card>
       </div>
 
-      <div className="gw-grid-3" style={{ marginBottom: "16px" }}>
-        <section className="gw-card">
-          <h2 className="gw-card-title">Throughput Time-Series (req/bucket)</h2>
-          {timeSeries.length === 0 ? (
-            <div className="gw-empty">No time-series traffic buckets yet.</div>
-          ) : (
-            <div>
-              <svg
-                role="img"
-                aria-label="Throughput time-series chart"
-                viewBox={`0 0 ${chartW} ${chartH}`}
-                style={{ width: "100%", height: "110px", overflow: "visible" }}
-              >
-                {timeSeries.map((bucket, idx) => {
-                  const slotW = (chartW - 16) / Math.max(1, timeSeries.length);
-                  const barW = Math.max(4, slotW - 3);
-                  const barH = Math.max(3, (bucket.requestCount / maxThroughput) * (chartH - 16));
-                  const x = 8 + idx * slotW;
-                  const y = chartH - 8 - barH;
-                  return (
-                    <rect
-                      key={bucket.bucketStartMs}
-                      x={x}
-                      y={y}
-                      width={barW}
-                      height={barH}
-                      rx={2}
-                      fill="var(--blue-primary)"
-                    >
-                      <title>{`${bucket.label}: ${bucket.requestCount} reqs`}</title>
-                    </rect>
-                  );
-                })}
-              </svg>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--text-muted)" }}>
-                <span>{timeSeries[0]?.label}</span>
-                <span>Peak: {maxThroughput} reqs</span>
-                <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+      {/* Time-Series Recharts Charts */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card className="gap-3 py-4">
+          <CardHeader className="px-4">
+            <CardTitle className="text-sm">Throughput Time-Series (req/bucket)</CardTitle>
+            <CardDescription>Peak: {maxThroughput} reqs</CardDescription>
+          </CardHeader>
+          <CardContent className="px-4">
+            {timeSeries.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No time-series traffic buckets yet.
               </div>
-            </div>
-          )}
-        </section>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <ChartContainer
+                  config={throughputChartConfig}
+                  role="img"
+                  aria-label="Throughput time-series chart"
+                  className="h-[150px] w-full aspect-auto"
+                >
+                  <BarChart data={timeSeries} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
+                    <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                    <XAxis
+                      dataKey="label"
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={6}
+                      fontSize={10}
+                    />
+                    <YAxis tickLine={false} axisLine={false} fontSize={10} allowDecimals={false} />
+                    <ChartTooltip content={<ChartTooltipContent unit=" reqs" />} />
+                    <Bar
+                      dataKey="requestCount"
+                      fill="var(--color-requestCount)"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ChartContainer>
+                <div className="flex justify-between text-[11px] text-muted-foreground">
+                  <span>{timeSeries[0]?.label}</span>
+                  <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-        <section className="gw-card">
-          <h2 className="gw-card-title">Error Rate Time-Series (%)</h2>
-          {timeSeries.length === 0 ? (
-            <div className="gw-empty">No time-series error buckets yet.</div>
-          ) : (
-            <div>
-              <svg
-                role="img"
-                aria-label="Error rate time-series chart"
-                viewBox={`0 0 ${chartW} ${chartH}`}
-                style={{ width: "100%", height: "110px", overflow: "visible" }}
-              >
-                <path
-                  d={errorPath}
-                  fill="none"
-                  stroke="var(--red-text)"
-                  strokeWidth="2.2"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-                {timeSeries.map((bucket, idx) => {
-                  const x =
-                    timeSeries.length === 1
-                      ? chartW / 2
-                      : (idx / Math.max(1, timeSeries.length - 1)) * (chartW - 16) + 8;
-                  const y =
-                    chartH - 8 - (bucket.errorRatePct / Math.max(1, maxErrPct)) * (chartH - 16);
-                  return (
-                    <circle
-                      key={bucket.bucketStartMs}
-                      cx={x}
-                      cy={y}
-                      r={3}
-                      fill="var(--red-text)"
-                    >
-                      <title>{`${bucket.label}: ${bucket.errorRatePct}% (${bucket.count4xx} 4xx / ${bucket.count5xx} 5xx)`}</title>
-                    </circle>
-                  );
-                })}
-              </svg>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--text-muted)" }}>
-                <span>{timeSeries[0]?.label}</span>
-                <span>Peak: {maxErrPct}%</span>
-                <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+        <Card className="gap-3 py-4">
+          <CardHeader className="px-4">
+            <CardTitle className="text-sm">Error Rate Time-Series (%)</CardTitle>
+            <CardDescription>Peak: {maxErrPct}%</CardDescription>
+          </CardHeader>
+          <CardContent className="px-4">
+            {timeSeries.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No time-series error buckets yet.
               </div>
-            </div>
-          )}
-        </section>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <ChartContainer
+                  config={errorRateChartConfig}
+                  role="img"
+                  aria-label="Error rate time-series chart"
+                  className="h-[150px] w-full aspect-auto"
+                >
+                  <AreaChart data={timeSeries} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
+                    <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                    <XAxis
+                      dataKey="label"
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={6}
+                      fontSize={10}
+                    />
+                    <YAxis tickLine={false} axisLine={false} fontSize={10} />
+                    <ChartTooltip content={<ChartTooltipContent unit="%" />} />
+                    <Area
+                      type="monotone"
+                      dataKey="errorRatePct"
+                      stroke="var(--color-errorRatePct)"
+                      fill="var(--color-errorRatePct)"
+                      fillOpacity={0.14}
+                      strokeWidth={2}
+                    />
+                  </AreaChart>
+                </ChartContainer>
+                <div className="flex justify-between text-[11px] text-muted-foreground">
+                  <span>{timeSeries[0]?.label}</span>
+                  <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-        <section className="gw-card">
-          <h2 className="gw-card-title">p95 Latency Time-Series (ms)</h2>
-          {timeSeries.length === 0 ? (
-            <div className="gw-empty">No time-series latency buckets yet.</div>
-          ) : (
-            <div>
-              <svg
-                role="img"
-                aria-label="p95 latency time-series chart"
-                viewBox={`0 0 ${chartW} ${chartH}`}
-                style={{ width: "100%", height: "110px", overflow: "visible" }}
-              >
-                <path
-                  d={p95Path}
-                  fill="none"
-                  stroke="var(--amber-text)"
-                  strokeWidth="2.2"
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-                {timeSeries.map((bucket, idx) => {
-                  const x =
-                    timeSeries.length === 1
-                      ? chartW / 2
-                      : (idx / Math.max(1, timeSeries.length - 1)) * (chartW - 16) + 8;
-                  const y =
-                    chartH - 8 - (bucket.p95LatencyMs / Math.max(1, maxP95)) * (chartH - 16);
-                  return (
-                    <circle
-                      key={bucket.bucketStartMs}
-                      cx={x}
-                      cy={y}
-                      r={3}
-                      fill="var(--amber-text)"
-                    >
-                      <title>{`${bucket.label}: p95 ${bucket.p95LatencyMs}ms`}</title>
-                    </circle>
-                  );
-                })}
-              </svg>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "var(--text-muted)" }}>
-                <span>{timeSeries[0]?.label}</span>
-                <span>Peak p95: {maxP95}ms</span>
-                <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+        <Card className="gap-3 py-4">
+          <CardHeader className="px-4">
+            <CardTitle className="text-sm">p95 Latency Time-Series (ms)</CardTitle>
+            <CardDescription>Peak p95: {maxP95}ms</CardDescription>
+          </CardHeader>
+          <CardContent className="px-4">
+            {timeSeries.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No time-series latency buckets yet.
               </div>
-            </div>
-          )}
-        </section>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <ChartContainer
+                  config={latencyChartConfig}
+                  role="img"
+                  aria-label="p95 latency time-series chart"
+                  className="h-[150px] w-full aspect-auto"
+                >
+                  <LineChart data={timeSeries} margin={{ top: 6, right: 6, left: -20, bottom: 0 }}>
+                    <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                    <XAxis
+                      dataKey="label"
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={6}
+                      fontSize={10}
+                    />
+                    <YAxis tickLine={false} axisLine={false} fontSize={10} />
+                    <ChartTooltip content={<ChartTooltipContent unit="ms" />} />
+                    <Line
+                      type="monotone"
+                      dataKey="p95LatencyMs"
+                      stroke="var(--color-p95LatencyMs)"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </LineChart>
+                </ChartContainer>
+                <div className="flex justify-between text-[11px] text-muted-foreground">
+                  <span>{timeSeries[0]?.label}</span>
+                  <span>{timeSeries[timeSeries.length - 1]?.label}</span>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
-      <div className="gw-grid-2">
-        <section className="gw-card">
-          <h2 className="gw-card-title">Top APIs by Request Volume</h2>
-          {topApis.length === 0 ? (
-            <div className="gw-empty">No gateway traffic recorded yet.</div>
-          ) : (
-            <div className="gw-table-wrap">
-              <table className="gw-table">
-                <thead>
-                  <tr>
-                    <th>API</th>
-                    <th>Volume</th>
-                    <th>Error %</th>
-                    <th>Avg Latency</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topApis.map((item) => {
-                    const pct = Math.round((item.requestCount / maxRequests) * 100);
-                    return (
-                      <tr key={item.apiId}>
-                        <td>
-                          <strong>{item.apiName}</strong>
-                          <div className="gw-mono" style={{ color: "var(--text-muted)" }}>
-                            {item.apiId}
-                          </div>
-                        </td>
-                        <td style={{ minWidth: "150px" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "4px" }}>
-                            <span className="gw-mono">{item.requestCount}</span>
-                            <span style={{ color: "var(--text-muted)" }}>{pct}%</span>
-                          </div>
-                          <div className="gw-progress-track">
-                            <div className="gw-progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`gw-badge ${item.errorRatePct > 5 ? "err" : "ok"}`}>
-                            {item.errorRatePct}%
-                          </span>
-                        </td>
-                        <td className="gw-mono">{item.avgLatencyMs}ms</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+      {/* Top APIs & Quotas */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Top APIs by Request Volume</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {topApis.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No gateway traffic recorded yet.
+              </div>
+            ) : (
+              <div className="rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>API</TableHead>
+                      <TableHead>Volume</TableHead>
+                      <TableHead>Error %</TableHead>
+                      <TableHead>Avg Latency</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {topApis.map((item) => {
+                      const pct = Math.round((item.requestCount / maxRequests) * 100);
+                      return (
+                        <TableRow key={item.apiId}>
+                          <TableCell>
+                            <div className="font-semibold text-foreground">{item.apiName}</div>
+                            <div className="font-mono text-[11px] text-muted-foreground">
+                              {item.apiId}
+                            </div>
+                          </TableCell>
+                          <TableCell className="min-w-[140px]">
+                            <div className="mb-1 flex justify-between text-xs">
+                              <span className="font-mono">{item.requestCount}</span>
+                              <span className="text-muted-foreground">{pct}%</span>
+                            </div>
+                            <Progress value={pct} className="h-1.5" />
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={item.errorRatePct > 5 ? "destructive" : "success"}>
+                              {item.errorRatePct}%
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="font-mono">{item.avgLatencyMs}ms</TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
-        <section className="gw-card">
-          <h2 className="gw-card-title">Consumer Quota Consumption</h2>
-          {quotas.length === 0 ? (
-            <div className="gw-empty">No consumer quota usage recorded yet.</div>
-          ) : (
-            <div className="gw-table-wrap">
-              <table className="gw-table">
-                <thead>
-                  <tr>
-                    <th>Consumer</th>
-                    <th>Used / Monthly Quota</th>
-                    <th>Utilization</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {quotas.map((q) => {
-                    const util = Math.min(100, q.utilizationPct ?? 0);
-                    return (
-                      <tr key={q.applicationId}>
-                        <td>
-                          <strong>{q.applicationName}</strong>
-                        </td>
-                        <td className="gw-mono">
-                          {q.usedMonthlyQuota.toLocaleString()} /{" "}
-                          {q.planMonthlyQuota !== null ? q.planMonthlyQuota.toLocaleString() : "∞"}
-                        </td>
-                        <td style={{ minWidth: "130px" }}>
-                          {q.utilizationPct !== null ? (
-                            <div>
-                              <div style={{ fontSize: "12px", marginBottom: "4px" }}>
-                                {q.utilizationPct}%
-                              </div>
-                              <div className="gw-progress-track">
-                                <div
-                                  className="gw-progress-fill"
-                                  style={{
-                                    width: `${util}%`,
-                                    background:
-                                      util >= 90
-                                        ? "var(--red-text)"
-                                        : util >= 75
-                                          ? "var(--amber-text)"
-                                          : "var(--blue-primary)",
-                                  }}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Consumer Quota Consumption</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {quotas.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No consumer quota usage recorded yet.
+              </div>
+            ) : (
+              <div className="rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Consumer</TableHead>
+                      <TableHead>Used / Monthly Quota</TableHead>
+                      <TableHead>Utilization</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {quotas.map((q) => {
+                      const util = Math.min(100, q.utilizationPct ?? 0);
+                      return (
+                        <TableRow key={q.applicationId}>
+                          <TableCell className="font-semibold text-foreground">
+                            {q.applicationName}
+                          </TableCell>
+                          <TableCell className="font-mono">
+                            {q.usedMonthlyQuota.toLocaleString()} /{" "}
+                            {q.planMonthlyQuota !== null
+                              ? q.planMonthlyQuota.toLocaleString()
+                              : "∞"}
+                          </TableCell>
+                          <TableCell className="min-w-[130px]">
+                            {q.utilizationPct !== null ? (
+                              <div className="flex flex-col gap-1">
+                                <div className="text-xs font-medium">{q.utilizationPct}%</div>
+                                <Progress
+                                  value={util}
+                                  className="h-1.5"
+                                  indicatorClassName={
+                                    util >= 90
+                                      ? "bg-red-600"
+                                      : util >= 75
+                                        ? "bg-amber-500"
+                                        : "bg-primary"
+                                  }
                                 />
                               </div>
-                            </div>
-                          ) : (
-                            <span style={{ color: "var(--text-muted)" }}>Unlimited</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                            ) : (
+                              <span className="text-muted-foreground">Unlimited</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
-      <section className="gw-card" style={{ marginTop: "16px" }}>
-        <h2 className="gw-card-title">Live Request Trace Viewer</h2>
-        {recentTraces.length === 0 ? (
-          <div className="gw-empty">No live traces recorded yet. Send traffic via the Try It Playground.</div>
-        ) : (
-          <div className="gw-table-wrap">
-            <table className="gw-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Method &amp; Path</th>
-                  <th>Consumer</th>
-                  <th>Status</th>
-                  <th>Latency</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentTraces.slice(0, 25).map((tr, idx) => (
-                  <tr key={`${tr.timestamp_ms}-${idx}`}>
-                    <td className="gw-mono" style={{ color: "var(--text-muted)" }}>
-                      {new Date(tr.timestamp_ms).toLocaleTimeString()}
-                    </td>
-                    <td className="gw-mono">
-                      <span className={`gw-method-badge ${tr.method}`}>{tr.method}</span>{" "}
-                      {tr.path}
-                    </td>
-                    <td className="gw-mono">{tr.consumer_id}</td>
-                    <td>
-                      <span className={`gw-badge ${tr.status < 400 ? "ok" : "err"}`}>
-                        {tr.status}
-                      </span>
-                    </td>
-                    <td className="gw-mono">{tr.latency_ms}ms</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+      {/* Live Request Trace Viewer */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Live Request Trace Viewer</CardTitle>
+          <CardDescription>Recent gateway invocations streamed from Redis telemetry.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {recentTraces.length === 0 ? (
+            <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+              No live traces recorded yet. Send traffic via the Try It Playground.
+            </div>
+          ) : (
+            <div className="rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Time</TableHead>
+                    <TableHead>Method &amp; Path</TableHead>
+                    <TableHead>Consumer</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Latency</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {recentTraces.slice(0, 25).map((tr, idx) => (
+                    <TableRow key={`${tr.timestamp_ms}-${idx}`}>
+                      <TableCell className="font-mono text-muted-foreground">
+                        {new Date(tr.timestamp_ms).toLocaleTimeString()}
+                      </TableCell>
+                      <TableCell className="font-mono">
+                        <div className="inline-flex items-center gap-2">
+                          <MethodBadge method={tr.method} />
+                          <span>{tr.path}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-mono">{tr.consumer_id}</TableCell>
+                      <TableCell>
+                        <Badge variant={tr.status < 400 ? "success" : "destructive"}>
+                          {tr.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono">{tr.latency_ms}ms</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }
