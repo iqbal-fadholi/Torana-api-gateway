@@ -16,7 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import type { JsonLineDiffSummary } from "@/lib/policy-designer-helpers";
+import type { JsonDiffSummary } from "@/lib/policy-designer-helpers";
 import type { StagePolicyGuide } from "@/lib/policy-guides";
 import {
   DryRunSimulator,
@@ -48,7 +48,7 @@ interface InspectorPanelProps {
   effectivePreviewData: unknown;
   preview: PreviewResult | null;
   latestSnapshot?: SnapshotRecord | null;
-  diffSummary: JsonLineDiffSummary;
+  diffSummary: JsonDiffSummary;
   guidedMode: boolean;
   busy: boolean;
   appliedGuideNotice: string | null;
