@@ -21,6 +21,7 @@ import {
 import HelpTooltip from "./HelpTooltip";
 import { AlertIcon, CheckCircleIcon, ChevronDownIcon, StageIcon } from "./icons";
 import {
+  DEFAULT_UPSTREAM_URL,
   STAGE_DEFINITIONS,
   type ApiRecord,
   type ApplicationRecord,
@@ -688,7 +689,7 @@ export default function PolicyDesigner({
               strategy: "STRAIGHT_THROUGH",
               connect_timeout_ms: 2000,
               read_timeout_ms: 5000,
-              upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }],
+              upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }],
             },
             enabled: true,
             priority: 0,
@@ -1609,7 +1610,7 @@ function StageStructuredForm({
   if (stage === 5) {
     const upstreams = Array.isArray(config.upstreams)
       ? (config.upstreams as Array<{ url: string; weight?: number }>)
-      : [{ url: String(config.upstream_url ?? "http://127.0.0.1:9000"), weight: 1 }];
+      : [{ url: String(config.upstream_url ?? DEFAULT_UPSTREAM_URL), weight: 1 }];
 
     return (
       <>
@@ -1688,7 +1689,7 @@ function StageStructuredForm({
             <div key={idx} className="gw-kv-row" style={{ gridTemplateColumns: "1fr 64px auto" }}>
               <input
                 className="gw-input"
-                placeholder="http://127.0.0.1:9000"
+                placeholder={DEFAULT_UPSTREAM_URL}
                 value={u.url ?? ""}
                 onChange={(e) => {
                   const next = upstreams.map((item, i) =>
@@ -1726,7 +1727,7 @@ function StageStructuredForm({
             className="gw-btn sm"
             onClick={() =>
               onUpdate({
-                upstreams: [...upstreams, { url: "http://127.0.0.1:9000", weight: 1 }],
+                upstreams: [...upstreams, { url: DEFAULT_UPSTREAM_URL, weight: 1 }],
               })
             }
           >

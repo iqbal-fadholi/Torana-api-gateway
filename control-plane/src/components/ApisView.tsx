@@ -2,13 +2,13 @@
 
 import { useState } from "react";
 import HelpTooltip from "./HelpTooltip";
-import type { ApiRecord, DesignerTarget, RouteRecord } from "./types";
+import { DEFAULT_UPSTREAM_URL, type ApiRecord, type DesignerTarget, type RouteRecord } from "./types";
 
 const SAMPLE_OPENAPI = JSON.stringify(
   {
     openapi: "3.0.3",
     info: { title: "Orders Service", version: "1.0.0" },
-    servers: [{ url: "http://127.0.0.1:9000/orders" }],
+    servers: [{ url: `${DEFAULT_UPSTREAM_URL}/orders` }],
     paths: {
       "/": {
         get: { summary: "List orders" },
@@ -74,7 +74,7 @@ export default function ApisView({
   const [routeMethod, setRouteMethod] = useState("GET");
   const [routePath, setRoutePath] = useState("/v1/orders");
   const [openApiText, setOpenApiText] = useState(SAMPLE_OPENAPI);
-  const [openApiUpstream, setOpenApiUpstream] = useState("http://127.0.0.1:9000");
+  const [openApiUpstream, setOpenApiUpstream] = useState(DEFAULT_UPSTREAM_URL);
   const [resyncPrune, setResyncPrune] = useState(false);
   const [gitopsFormat, setGitopsFormat] = useState<"yaml" | "json">("yaml");
   const [gitopsBundleText, setGitopsBundleText] = useState("");
@@ -194,7 +194,7 @@ export default function ApisView({
                 className="gw-input"
                 value={openApiUpstream}
                 onChange={(e) => setOpenApiUpstream(e.target.value)}
-                placeholder="http://127.0.0.1:9000 or ${alias.BACKEND_URL}"
+                placeholder={`${DEFAULT_UPSTREAM_URL} or \${alias.BACKEND_URL}`}
               />
             </div>
             <div className="gw-field">

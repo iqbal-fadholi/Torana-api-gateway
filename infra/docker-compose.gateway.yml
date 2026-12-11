@@ -1,0 +1,67 @@
+services:
+  control-plane:
+    image: custom-api-gateway-control-plane:latest
+    container_name: gw-control-plane
+    build:
+      context: ../control-plane
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_DEFAULT_UPSTREAM_URL: http://mock-upstream:9000
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      DATABASE_URL: postgresql://gateway:gateway_dev_password@postgres:5432/gateway_cp
+      REDIS_URL: redis://redis:6379
+      DEV_ACTOR_SWITCHER: ${DEV_ACTOR_SWITCHER:-false}
+      CONTROL_PLANE_ADMIN_PASSWORD: ${CONTROL_PLANE_ADMIN_PASSWORD:-}
+      CONTROL_PLANE_SESSION_SECRET: ${CONTROL_PLANE_SESSION_SECRET:-}
+      ALIAS_ENCRYPTION_KEY: ${ALIAS_ENCRYPTION_KEY:-}
+      INTERNAL_CONFIG_TOKEN: ${INTERNAL_CONFIG_TOKEN:-}
+      CONTROL_PLANE_URL: http://control-plane:3000
+      GATEWAY_PUBLIC_URL: http://data-plane:8080
+      GATEWAY_ADMIN_URL: http://data-plane:9090
+      CONFIG_PUBSUB_CHANNEL: ${CONFIG_PUBSUB_CHANNEL:-gateway:config:updated}
+      NEXT_PUBLIC_DEFAULT_UPSTREAM_URL: http://mock-upstream:9000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - postgres
+      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  data-plane:
+    image: custom-api-gateway-data-plane:latest
+    container_name: gw-data-plane
+    build:
+      context: ../data-plane
+      dockerfile: Dockerfile
+    environment:
+      GATEWAY_LISTEN_ADDR: 0.0.0.0:8080
+      GATEWAY_ADMIN_ADDR: 0.0.0.0:9090
+      CONTROL_PLANE_URL: http://control-plane:3000
+      REDIS_URL: redis://redis:6379
+      INTERNAL_CONFIG_TOKEN: ${INTERNAL_CONFIG_TOKEN:-}
+      CONFIG_PUBSUB_CHANNEL: ${CONFIG_PUBSUB_CHANNEL:-gateway:config:updated}
+      CONFIG_POLL_INTERVAL_SECS: ${CONFIG_POLL_INTERVAL_SECS:-30}
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    depends_on:
+      - redis
+      - control-plane
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9090/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped

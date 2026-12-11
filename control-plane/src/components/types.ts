@@ -2,6 +2,10 @@ import type { ConfigSnapshot } from "@/compiler/types";
 
 export type EnvName = "DEV" | "STAGING" | "PROD";
 
+export const DEFAULT_UPSTREAM_URL = (
+  process.env.NEXT_PUBLIC_DEFAULT_UPSTREAM_URL?.trim() || "http://127.0.0.1:9000"
+).replace(/\/$/, "");
+
 export type NavSection =
   | "dashboard"
   | "apis"
@@ -342,7 +346,7 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
       connect_timeout_ms: 2000,
       read_timeout_ms: 5000,
       strip_prefix: "",
-      upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }],
+      upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }],
     },
   },
   {

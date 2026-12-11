@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import HelpTooltip from "./HelpTooltip";
-import type { AliasRecord, EnvName } from "./types";
+import { DEFAULT_UPSTREAM_URL, type AliasRecord, type EnvName } from "./types";
 
 interface AliasesViewProps {
   env: EnvName;
@@ -22,7 +22,7 @@ export default function AliasesView({
   onDeleteAlias,
 }: AliasesViewProps) {
   const [name, setName] = useState("BACKEND_BASE_URL");
-  const [value, setValue] = useState("http://127.0.0.1:9000");
+  const [value, setValue] = useState(DEFAULT_UPSTREAM_URL);
   const [isSecret, setIsSecret] = useState(false);
 
   const envAliases = aliases.filter((a) => a.env === env);

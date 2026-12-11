@@ -29,17 +29,21 @@ flowchart LR
 
 ### One-Command Lifecycle Script (`./gateway.sh`)
 
-Start all components (`infra` + production Control Plane `:3000` + release Rust Data Plane `:8080`/`:9090`) in background daemon mode:
+Start the entire stack inside containers (`postgres`, `redis`, `mock-upstream`, production `control-plane` `:3000`, and release `data-plane` `:8080`/`:9090`) via Docker/Podman Compose ([`infra/docker-compose.yml`](./infra/docker-compose.yml) + [`infra/docker-compose.gateway.yml`](./infra/docker-compose.gateway.yml)):
 
 ```bash
-./gateway.sh start          # Auto-generates .env on first run, builds prod & release, starts all
-./gateway.sh status         # Check live health & PIDs across Postgres, Redis, Mock, Control & Data Plane
-./gateway.sh logs -f        # Tail Control Plane & Data Plane logs
-./gateway.sh stop           # Stop Control Plane & Data Plane (keeps Postgres/Redis containers running)
-./gateway.sh stop --with-infra # Also stop infra containers (volumes preserved)
+./gateway.sh start               # Auto-generates .env on first run, builds missing images, starts all 5 containers
+./gateway.sh status              # Check live health & container/PID status across all components
+./gateway.sh logs -f             # Stream container logs (or target: infra | control-plane | data-plane)
+./gateway.sh build               # Rebuild Control Plane & Data Plane container images
+./gateway.sh stop                # Stop all 5 containers (named volumes preserved)
+./gateway.sh down                # Stop & remove containers and network (named volumes preserved)
 ```
 
-Optional flags: `--foreground` (interactive Ctrl+C), `--skip-build`, or component target (`infra | control-plane | data-plane`).
+Optional flags: `--build` (force image rebuild on `start`/`restart`), `--foreground` (attach logs; Ctrl+C stops), `--host` (run Control Plane & Data Plane natively on the host with PID files; supports `--skip-build` and `--with-infra`), or component target (`infra | control-plane | data-plane`).
+
+> [!TIP]
+> When running in container mode, the Control Plane UI defaults sample upstreams to `http://mock-upstream:9000`. To route to a backend service running directly on your host machine, point the upstream URL to `http://host.docker.internal:<PORT>`.
 
 ### Manual Component Setup
 

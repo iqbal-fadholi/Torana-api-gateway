@@ -8,6 +8,8 @@ services:
       POSTGRES_DB: gateway_cp
     ports:
       - "5432:5432"
+    volumes:
+      - gw_postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U gateway -d gateway_cp"]
       interval: 5s
@@ -19,6 +21,8 @@ services:
     container_name: gw-redis
     ports:
       - "6379:6379"
+    volumes:
+      - gw_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -39,3 +43,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+volumes:
+  gw_postgres_data:
+  gw_redis_data:

@@ -15,7 +15,7 @@ This guide walks through setting up local container dependencies, installing and
 
 ### 1. Start Local Infrastructure
 
-[`infra/docker-compose.yml`](../infra/docker-compose.yml) defines three services: PostgreSQL 16 (`gw-postgres`, port `5432`), Redis 7 (`gw-redis`, port `6379`), and a Node 20 echo mock upstream (`gw-mock-upstream`, port `9000`).
+[`infra/docker-compose.yml`](../infra/docker-compose.yml) defines three infrastructure services with persistent named volumes (`gw_postgres_data`, `gw_redis_data`): PostgreSQL 16 (`gw-postgres`, port `5432`), Redis 7 (`gw-redis`, port `6379`), and a Node 20 echo mock upstream (`gw-mock-upstream`, port `9000`). [`infra/docker-compose.gateway.yml`](../infra/docker-compose.gateway.yml) overlays the containerized production Control Plane (`gw-control-plane`, port `3000`) and Rust Data Plane (`gw-data-plane`, ports `8080`/`9090`) on top of the same Compose network.
 
 <details open>
 <summary><strong>Option A: Podman Compose</strong></summary>
@@ -107,20 +107,33 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 
 ### Option 1: Unified Lifecycle Script (`./gateway.sh`)
 
-Use [`gateway.sh`](../gateway.sh) at the repository root to build and run all components in production mode (`NODE_ENV=production`, `DEV_ACTOR_SWITCHER=false`, Rust `--release`):
+Use [`gateway.sh`](../gateway.sh) at the repository root to run the entire stack inside containers by default (`NODE_ENV=production`, `DEV_ACTOR_SWITCHER=false`, Rust `--release`) via [`infra/docker-compose.yml`](../infra/docker-compose.yml) + [`infra/docker-compose.gateway.yml`](../infra/docker-compose.gateway.yml):
 
 ```bash
-./gateway.sh start              # Starts infra + builds & starts Control Plane (:3000) and Data Plane (:8080/:9090)
-./gateway.sh start --foreground # Runs Control Plane & Data Plane in foreground (Ctrl+C stops both)
-./gateway.sh start --skip-build # Reuses existing Next.js .next build and Rust release binary
-./gateway.sh status             # Checks live health of Postgres, Redis, Mock Upstream, Control Plane & Data Plane
-./gateway.sh logs -f            # Streams logs from .gateway-run/
-./gateway.sh stop               # Stops Control Plane & Data Plane (keeps infra containers running)
-./gateway.sh stop --with-infra  # Also stops infra containers without deleting volumes
-./gateway.sh restart data-plane # Restart a single component (infra | control-plane | data-plane | all)
+./gateway.sh start                # Starts all 5 containers (auto-builds missing images)
+./gateway.sh start --build        # Rebuilds Control Plane & Data Plane images before starting
+./gateway.sh start --foreground   # Streams attached container logs (Ctrl+C stops)
+./gateway.sh build [target]       # Explicitly build control-plane / data-plane / all images
+./gateway.sh status               # Checks live health & container/host status of all 5 services
+./gateway.sh logs -f [target]     # Streams container logs (all | infra | control-plane | data-plane)
+./gateway.sh stop [target]        # Stops all 5 containers (or a single target); named volumes preserved
+./gateway.sh down                 # Stops & removes containers + compose network (named volumes preserved)
+./gateway.sh restart data-plane   # Restart a single component (infra | control-plane | data-plane | all)
 ```
 
-On first run, `./gateway.sh` auto-generates `.env` (`0600`) with random secrets and prints the initial `admin` login password for Control Plane **User Settings -> Sign In**.
+Need to run Control Plane and Data Plane natively on your host instead (for local debugging with PID files)? Pass `--host`:
+
+```bash
+./gateway.sh start --host              # Infra in containers + Control Plane & Data Plane on host
+./gateway.sh start --host --skip-build # Reuse existing .next build and Rust release binary
+./gateway.sh logs -f --host            # Tail .gateway-run/*.log
+./gateway.sh stop --host               # Stop host processes (add --with-infra to stop infra too)
+```
+
+On first run, `./gateway.sh` auto-generates `.env` (`0600`) with random secrets and prints the initial `admin` login password for Control Plane **User Settings -> Sign In**. Compose overrides internal service URLs (`postgres:5432`, `redis:6379`, `http://control-plane:3000`, `http://data-plane:8080`, `http://data-plane:9090`) while keeping `.env` compatible with `--host` mode and local tests.
+
+> [!NOTE]
+> Inside container mode, use `http://mock-upstream:9000` to route to the built-in mock upstream (pre-filled as the UI default via `NEXT_PUBLIC_DEFAULT_UPSTREAM_URL`), or `http://host.docker.internal:<PORT>` to reach services running on your host machine.
 
 ### Option 2: Manual Two-Terminal Launch
 
