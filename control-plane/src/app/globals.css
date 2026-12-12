@@ -87,3 +87,25 @@
   }
 }
 
+.gw-pipeline-dot-grid {
+  background-image: radial-gradient(rgba(24, 24, 27, 0.1) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+@keyframes gw-flow-dash {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.gw-flow-line-active {
+  stroke-dasharray: 5 3;
+  animation: gw-flow-dash 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gw-flow-line-active {
+    animation: none;
+  }
+}
+

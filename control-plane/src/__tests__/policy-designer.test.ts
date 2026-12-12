@@ -6,6 +6,7 @@ import PolicyDesigner from "@/components/PolicyDesigner";
 import {
   cleanStage3ConfigForSave,
   computeStageOverrideStatus,
+  formatStageMetricSummary,
   hydrateStageDraftConfig,
   normalizeStage3Config,
   summarizeOverridesForTarget,
@@ -297,7 +298,17 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(html).toContain("Method Override");
     expect(html).toContain("Global");
 
-    // Right inspector tabs Effective JSON | Diff + inline accordion for conflict Stage 3
+    // Horizontal pipeline endpoints (Input -> 8 stages -> Output), active vs bypass flow & metric chips
+    expect(html).toContain("INPUT");
+    expect(html).toContain("OUTPUT");
+    expect(html).toContain('data-flow-state="active"');
+    expect(html).toContain('data-flow-state="bypass"');
+    expect(html).toContain('data-stage-metric="1"');
+    expect(html).toContain('data-stage-metric="6"');
+    expect(html).toContain("1 MB");
+    expect(html).toContain("60/60s");
+
+    // Inspector tabs Effective JSON | Diff + selected stage settings panel for conflict Stage 3
     expect(html).not.toContain(">Settings<");
     expect(html).toContain(">Effective JSON<");
     expect(html).toContain(">Diff<");
@@ -305,7 +316,7 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(html).toContain("Identify &amp; Authorize Settings");
     expect(html).toContain('id="stage-panel-3"');
 
-    // Valid configuration starts with all 8 stages collapsed
+    // Valid configuration renders selected Stage 3 settings panel below the 8-box rail alongside Inspector
     const validHtml = renderToStaticMarkup(
       React.createElement(PolicyDesigner, {
         env: "DEV",
@@ -335,8 +346,32 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
         onRefreshPreview: async () => {},
       })
     );
-    expect(validHtml).not.toContain('aria-expanded="true"');
-    expect(validHtml).not.toContain("gw-stage-accordion-body");
+    expect(validHtml).toContain('id="stage-panel-3"');
+    expect(validHtml).toContain("Identify &amp; Authorize Settings");
+    expect(validHtml).toContain('data-stage-status="active"');
+    expect(validHtml).toContain('data-stage-status="bypass"');
+    expect(validHtml).toContain("Direct · 5s");
+
+    // Metric formatter produces concise per-stage summaries for active & bypassed states
+    expect(formatStageMetricSummary(1, { max_body_bytes: 2097152, global_rps_limit: 2500 }, true)).toBe(
+      "2 MB · 2500 rps"
+    );
+    expect(formatStageMetricSummary(2, { require_https: true, on_plain_http: "REJECT_403" }, true)).toBe(
+      "HTTPS · 403"
+    );
+    expect(formatStageMetricSummary(2, null, false)).toBe("Bypassed");
+    expect(formatStageMetricSummary(3, { methods: ["JWT", "API_KEY"] }, true)).toBe(
+      "JWT + API Key"
+    );
+    expect(formatStageMetricSummary(5, { strategy: "LOAD_BALANCER", upstreams: [{}, {}], read_timeout_ms: 3000 }, true)).toBe(
+      "LB (2) · 3s"
+    );
+    expect(formatStageMetricSummary(6, { rate_limits: [{ limit: 120, window_secs: 60 }], cache: { enabled: true, ttl_secs: 45 } }, true)).toBe(
+      "120/60s · Cache 45s"
+    );
+    expect(formatStageMetricSummary(8, { format: "RFC7807", hide_upstream_details: true }, true)).toBe(
+      "RFC 7807 · Safe"
+    );
 
     // 3 presets & Quick Fix button
     expect(html).toContain("Public External REST");

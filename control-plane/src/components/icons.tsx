@@ -64,24 +64,24 @@ export function NavSettingsIcon() {
   return <Settings size={16} strokeWidth={1.75} aria-hidden="true" />;
 }
 
-export function StageIcon({ stage }: { stage: number }) {
+export function StageIcon({ stage, size = 17 }: { stage: number; size?: number }) {
   switch (stage) {
     case 1:
-      return <ShieldAlert size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <ShieldAlert size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 2:
-      return <Lock size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <Lock size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 3:
-      return <KeyRound size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <KeyRound size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 4:
-      return <SlidersHorizontal size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <SlidersHorizontal size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 5:
-      return <GitFork size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <GitFork size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 6:
-      return <Activity size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <Activity size={size} strokeWidth={1.85} aria-hidden="true" />;
     case 7:
-      return <ArrowLeftRight size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <ArrowLeftRight size={size} strokeWidth={1.85} aria-hidden="true" />;
     default:
-      return <AlertCircle size={17} strokeWidth={1.85} aria-hidden="true" />;
+      return <AlertCircle size={size} strokeWidth={1.85} aria-hidden="true" />;
   }
 }
 

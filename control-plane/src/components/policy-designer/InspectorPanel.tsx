@@ -81,13 +81,13 @@ export function InspectorPanel({
   const [copiedJson, setCopiedJson] = useState(false);
 
   return (
-    <aside className="flex w-full min-w-0 shrink-0 flex-col border-t bg-zinc-50/50 xl:w-[420px] xl:border-t-0 xl:border-l">
+    <aside className="flex h-full w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-zinc-50/50 shadow-xs">
       <Tabs
         value={inspectorTab}
         onValueChange={(v) => onTabChange(v as "guide" | "effective" | "diff")}
-        className="flex h-full min-w-0 flex-col gap-0"
+        className="flex h-full min-h-0 min-w-0 flex-col gap-0"
       >
-        <div className="border-b bg-background px-3 py-2.5">
+        <div className="shrink-0 border-b bg-card px-3 py-2.5">
           <TabsList
             aria-label="Effective Policy Inspector"
             className="grid w-full grid-cols-3"
@@ -112,7 +112,7 @@ export function InspectorPanel({
           </TabsList>
         </div>
 
-        <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
           <TabsContent value="guide" className="mt-0 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{activeStageGuide.title}</h2>
@@ -292,7 +292,7 @@ export function InspectorPanel({
                 Global &gt; Method &gt; Resource &gt; API
               </code>
             </p>
-            <div className="max-h-[calc(100vh-240px)] w-full overflow-auto rounded-lg border bg-zinc-950">
+            <div className="w-full overflow-x-auto rounded-lg border bg-zinc-950">
               <pre className="p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
                 {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
               </pre>
@@ -320,7 +320,7 @@ export function InspectorPanel({
               <div
                 role="region"
                 aria-label="Effective policy line diff"
-                className="max-h-[calc(100vh-240px)] w-full overflow-auto rounded-lg border bg-zinc-950"
+                className="w-full overflow-x-auto rounded-lg border bg-zinc-950"
               >
                 <div className="min-w-max p-3 font-mono text-[11px] leading-5 text-zinc-100">
                   {diffSummary.lines.map((entry, idx) => (

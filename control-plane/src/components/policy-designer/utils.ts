@@ -699,3 +699,215 @@ export function summarizeOverridesForTarget(params: {
     customChildrenOnlyStages,
   };
 }
+
+export function describePolicyOrigin(
+  target: DesignerTarget,
+  activeRec: PolicyRecord | null,
+  anyRec: PolicyRecord | null,
+  stage: number,
+  apis: ApiRecord[],
+  routes: RouteRecord[]
+): string {
+  const rec = activeRec ?? anyRec;
+  if (!rec) {
+    if (stage === 7 || stage === 8) {
+      return "Gateway default active (Global)";
+    }
+    return "Not configured — click to add";
+  }
+
+  const statePrefix = rec.enabled ? "" : "Disabled · ";
+
+  if (rec.scopeType === "GLOBAL") {
+    if (target.kind === "GLOBAL") return `${statePrefix}Defined globally (all APIs & routes)`;
+    return `${statePrefix}Inherited from Global (highest precedence)`;
+  }
+
+  if (rec.scopeType === "API") {
+    const api = apis.find((a) => a.id === rec.scopeId);
+    const apiName = api?.name ?? "API";
+    if (target.kind === "API") {
+      const count = routes.filter((r) => r.apiId === target.apiId).length;
+      return `${statePrefix}Defined on this API (${count} ${count === 1 ? "route" : "routes"})`;
+    }
+    return `${statePrefix}Inherited from API · ${apiName}`;
+  }
+
+  if (rec.scopeType === "RESOURCE") {
+    return `${statePrefix}Defined on path resource`;
+  }
+
+  return `${statePrefix}Defined on this Method`;
+}
+
+export function describeSaveScopePreview(
+  scopeType: PolicyScopeType,
+  target: DesignerTarget,
+  apis: ApiRecord[],
+  routes: RouteRecord[]
+): string {
+  if (scopeType === "GLOBAL") {
+    return `All ${apis.length} APIs & ${routes.length} routes`;
+  }
+  if (scopeType === "API") {
+    const apiId =
+      target.kind === "API"
+        ? target.apiId
+        : target.kind === "ROUTE"
+          ? routes.find((r) => r.id === target.routeId)?.apiId
+          : apis[0]?.id;
+    const api = apis.find((a) => a.id === apiId);
+    const count = api ? routes.filter((r) => r.apiId === api.id).length : 0;
+    return api
+      ? `Entire API: ${api.name} (${count} ${count === 1 ? "route" : "routes"})`
+      : "Entire API";
+  }
+  const route =
+    target.kind === "ROUTE"
+      ? routes.find((r) => r.id === target.routeId)
+      : target.kind === "API"
+        ? routes.find((r) => r.apiId === target.apiId)
+        : routes[0];
+  if (scopeType === "RESOURCE") {
+    return route ? `All HTTP methods on ${route.pathPattern}` : "All methods on path";
+  }
+  return route ? `Only ${route.method} ${route.pathPattern}` : "Single route method";
+}
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${bytes} B`;
+}
+
+function formatTimeoutShort(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000}s`;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${ms}ms`;
+}
+
+/**
+ * Generates a compact, human-readable metric summary chip for a pipeline node box.
+ */
+export function formatStageMetricSummary(
+  stage: number,
+  config: Record<string, unknown> | null | undefined,
+  isOn: boolean
+): string {
+  if (!isOn) {
+    return stage === 5 ? "No upstream" : "Bypassed";
+  }
+  const c = config ?? {};
+
+  switch (stage) {
+    case 1: {
+      const maxBytes = typeof c.max_body_bytes === "number" ? c.max_body_bytes : 1048576;
+      const rps = typeof c.global_rps_limit === "number" ? c.global_rps_limit : null;
+      const denied = Array.isArray(c.ip_denylist) ? c.ip_denylist.length : 0;
+      const parts = [formatByteSize(maxBytes)];
+      if (rps && rps > 0) parts.push(`${rps} rps`);
+      else if (denied > 0) parts.push(`${denied} denied IP`);
+      return parts.join(" · ");
+    }
+    case 2: {
+      const reqHttps = Boolean(c.require_https);
+      if (!reqHttps) return "HTTP allowed";
+      const action = String(c.on_plain_http ?? "REJECT_403");
+      return action.includes("REDIRECT") ? "HTTPS · 308" : "HTTPS · 403";
+    }
+    case 3: {
+      const methods = normalizeAuthMethods(c.methods);
+      const labels = methods.map((m) => {
+        switch (m) {
+          case "API_KEY":
+            return "API Key";
+          case "OAUTH2":
+            return "OAuth2";
+          case "BASIC":
+            return "Basic";
+          case "IP":
+            return "IP";
+          default:
+            return "JWT";
+        }
+      });
+      return labels.join(" + ");
+    }
+    case 4: {
+      const setCount =
+        c.set_headers && typeof c.set_headers === "object" && !Array.isArray(c.set_headers)
+          ? Object.keys(c.set_headers as Record<string, unknown>).length
+          : 0;
+      const stripCount = Array.isArray(c.strip_headers) ? c.strip_headers.length : 0;
+      const validate = Boolean(c.validate_openapi);
+      const parts: string[] = [];
+      if (validate) parts.push("OpenAPI");
+      if (setCount > 0) parts.push(`+${setCount} hdr`);
+      if (stripCount > 0) parts.push(`-${stripCount} hdr`);
+      return parts.length > 0 ? parts.join(" · ") : "Pass-through";
+    }
+    case 5: {
+      const strategy = String(c.strategy ?? "STRAIGHT_THROUGH").toUpperCase();
+      const upstreams = Array.isArray(c.upstreams) ? c.upstreams.length : 1;
+      const readMs = typeof c.read_timeout_ms === "number" ? c.read_timeout_ms : 5000;
+      const stratLabel =
+        strategy === "LOAD_BALANCER"
+          ? `LB (${Math.max(1, upstreams)})`
+          : strategy === "CONDITIONAL"
+            ? "Conditional"
+            : "Direct";
+      return `${stratLabel} · ${formatTimeoutShort(readMs)}`;
+    }
+    case 6: {
+      const rateLimits = Array.isArray(c.rate_limits)
+        ? (c.rate_limits as Array<Record<string, unknown>>)
+        : [];
+      const firstRl = rateLimits[0];
+      const cache =
+        c.cache && typeof c.cache === "object" ? (c.cache as Record<string, unknown>) : null;
+      const parts: string[] = [];
+      if (firstRl && typeof firstRl.limit === "number") {
+        const win = typeof firstRl.window_secs === "number" ? firstRl.window_secs : 60;
+        parts.push(`${firstRl.limit}/${win}s`);
+      }
+      if (cache?.enabled) {
+        const ttl = typeof cache.ttl_secs === "number" ? cache.ttl_secs : 30;
+        parts.push(`Cache ${ttl}s`);
+      }
+      if (parts.length === 0) {
+        const log =
+          c.log_invocation && typeof c.log_invocation === "object"
+            ? (c.log_invocation as Record<string, unknown>)
+            : null;
+        return log?.enabled === false ? "Configured" : "Access Log";
+      }
+      return parts.join(" · ");
+    }
+    case 7: {
+      const cors =
+        c.cors && typeof c.cors === "object" ? (c.cors as Record<string, unknown>) : null;
+      const stripCount = Array.isArray(c.strip_headers) ? c.strip_headers.length : 2;
+      const maskFields =
+        Array.isArray(c.mask_fields) && c.mask_fields.length > 0 ? c.mask_fields.length : 0;
+      const parts: string[] = [];
+      if (cors) parts.push("CORS");
+      if (maskFields > 0) parts.push(`Mask ${maskFields}`);
+      else if (stripCount > 0) parts.push(`Strip ${stripCount}`);
+      return parts.length > 0 ? parts.join(" · ") : "CORS · Sanitize";
+    }
+    case 8: {
+      const fmt = String(c.format ?? "RFC7807");
+      const safe = c.hide_upstream_details !== false;
+      return `${fmt === "RFC7807" ? "RFC 7807" : fmt}${safe ? " · Safe" : ""}`;
+    }
+    default:
+      return "Active";
+  }
+}

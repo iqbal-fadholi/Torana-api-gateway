@@ -31,7 +31,8 @@ import {
   type SnapshotRecord,
 } from "../types";
 import { InspectorPanel } from "./InspectorPanel";
-import { StageAccordionCard } from "./StageAccordionCard";
+import { PipelineFlowBoard } from "./PipelineFlowBoard";
+import { StageSettingsPanel } from "./StageSettingsPanel";
 import { TargetContextCard } from "./TargetContextCard";
 import {
   SCOPE_RANK,
@@ -100,21 +101,25 @@ export default function PolicyDesigner({
     [preview]
   );
   const firstConflictStage = quickFixes[0]?.stage ?? (conflictCount > 0 ? 5 : null);
+  const conflictStageSet = useMemo(() => {
+    const set = new Set<number>();
+    for (const fix of quickFixes) {
+      set.add(fix.stage);
+    }
+    return set;
+  }, [quickFixes]);
 
-  const [expandedStage, setExpandedStage] = useState<number | null>(
-    () => focusStage?.stage ?? firstConflictStage
-  );
-  const [guideFocusStage, setGuideFocusStage] = useState<number>(
+  const [selectedStage, setSelectedStage] = useState<number>(
     () => focusStage?.stage ?? firstConflictStage ?? 3
   );
-  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | "COLLAPSE" | null>(null);
+  const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | null>(null);
 
   useEffect(() => {
     if (!focusStage) return;
-    setExpandedStage(focusStage.stage);
-    setGuideFocusStage(focusStage.stage);
+    setSelectedStage(focusStage.stage);
     setPendingSwitchTarget(null);
   }, [focusStage]);
+
   const [inspectorTab, setInspectorTab] = useState<"guide" | "effective" | "diff">(() =>
     guidedMode ? "guide" : "effective"
   );
@@ -166,7 +171,6 @@ export default function PolicyDesigner({
     return map;
   }, [apis, policies, routes, target]);
 
-  const selectedStage = expandedStage ?? guideFocusStage;
   const activeStageDef =
     STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
   const activeStageGuide = useMemo(() => getStageGuide(selectedStage), [selectedStage]);
@@ -238,14 +242,14 @@ export default function PolicyDesigner({
   const liveStageConfigs = useMemo(() => {
     const map: Record<number, Record<string, unknown> | null> = {};
     for (const def of STAGE_DEFINITIONS) {
-      if (expandedStage === def.stage) {
+      if (selectedStage === def.stage) {
         map[def.stage] = draftConfig;
       } else {
         map[def.stage] = stageSummaryMap.get(def.stage)?.enabledWinning?.configJson ?? null;
       }
     }
     return map;
-  }, [draftConfig, expandedStage, stageSummaryMap]);
+  }, [draftConfig, selectedStage, stageSummaryMap]);
 
   const targetIdentityKey =
     target.kind === "GLOBAL"
@@ -254,40 +258,38 @@ export default function PolicyDesigner({
         ? `API:${target.apiId}`
         : `ROUTE:${target.routeId}`;
   const lastTargetRef = useRef<string>(targetIdentityKey);
-  const autoExpandedConflictKeyRef = useRef<string | null>(
+  const autoSelectedConflictKeyRef = useRef<string | null>(
     firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null
   );
 
   useEffect(() => {
     if (lastTargetRef.current !== targetIdentityKey) {
       lastTargetRef.current = targetIdentityKey;
-      setExpandedStage(firstConflictStage);
+      if (firstConflictStage !== null) {
+        setSelectedStage(firstConflictStage);
+      }
       setPendingSwitchTarget(null);
-      autoExpandedConflictKeyRef.current =
+      autoSelectedConflictKeyRef.current =
         firstConflictStage !== null ? `${targetIdentityKey}:${firstConflictStage}` : null;
       return;
     }
     if (firstConflictStage !== null) {
       const conflictKey = `${targetIdentityKey}:${firstConflictStage}`;
-      if (autoExpandedConflictKeyRef.current !== conflictKey) {
-        autoExpandedConflictKeyRef.current = conflictKey;
-        setExpandedStage((prev) => prev ?? firstConflictStage);
+      if (autoSelectedConflictKeyRef.current !== conflictKey) {
+        autoSelectedConflictKeyRef.current = conflictKey;
+        setSelectedStage(firstConflictStage);
       }
     }
   }, [firstConflictStage, targetIdentityKey]);
 
   useEffect(() => {
-    if (expandedStage === null) {
-      setPendingSwitchTarget(null);
-      return;
-    }
     const stageDef =
-      STAGE_DEFINITIONS.find((s) => s.stage === expandedStage) ?? STAGE_DEFINITIONS[2];
-    const info = stageSummaryMap.get(expandedStage);
+      STAGE_DEFINITIONS.find((s) => s.stage === selectedStage) ?? STAGE_DEFINITIONS[2];
+    const info = stageSummaryMap.get(selectedStage);
     const record = info?.primaryRecord ?? null;
     if (record) {
       const merged = hydrateStageDraftConfig(
-        expandedStage,
+        selectedStage,
         stageDef.defaultConfig,
         record.configJson
       );
@@ -305,12 +307,12 @@ export default function PolicyDesigner({
         json: serialized,
       });
     } else {
-      const fallback = defaultScopeForTarget(expandedStage, target);
+      const fallback = defaultScopeForTarget(selectedStage, target);
       const resolvedScope =
         fallback.scopeType === "API" && target.kind === "ROUTE"
           ? "METHOD"
           : fallback.scopeType;
-      const hydratedDefault = hydrateStageDraftConfig(expandedStage, stageDef.defaultConfig);
+      const hydratedDefault = hydrateStageDraftConfig(selectedStage, stageDef.defaultConfig);
       const serialized = JSON.stringify(hydratedDefault, null, 2);
       setEditPolicyId(undefined);
       setEditScopeType(resolvedScope);
@@ -327,29 +329,26 @@ export default function PolicyDesigner({
     }
     setRawJsonError(null);
     setPendingSwitchTarget(null);
-  }, [expandedStage, stageSummaryMap, target]);
+  }, [selectedStage, stageSummaryMap, target]);
 
   const currentSerializedConfig = rawJsonMode
     ? rawJsonText
     : JSON.stringify(draftConfig, null, 2);
 
   const isDirty =
-    expandedStage !== null &&
-    (editScopeType !== baselineSnapshot.scopeType ||
-      editEnabled !== baselineSnapshot.enabled ||
-      editPriority !== baselineSnapshot.priority ||
-      currentSerializedConfig !== baselineSnapshot.json);
+    editScopeType !== baselineSnapshot.scopeType ||
+    editEnabled !== baselineSnapshot.enabled ||
+    editPriority !== baselineSnapshot.priority ||
+    currentSerializedConfig !== baselineSnapshot.json;
 
-  function requestAccordionToggle(stageNum: number) {
-    setGuideFocusStage(stageNum);
-    const nextGoal: number | "COLLAPSE" =
-      expandedStage === stageNum ? "COLLAPSE" : stageNum;
-    if (expandedStage !== null && isDirty) {
-      setPendingSwitchTarget(nextGoal);
+  function requestStageSelect(stageNum: number) {
+    if (stageNum === selectedStage) return;
+    if (isDirty) {
+      setPendingSwitchTarget(stageNum);
       return;
     }
     setPendingSwitchTarget(null);
-    setExpandedStage(nextGoal === "COLLAPSE" ? null : nextGoal);
+    setSelectedStage(stageNum);
   }
 
   function confirmDiscardAndSwitch() {
@@ -357,7 +356,7 @@ export default function PolicyDesigner({
     const goal = pendingSwitchTarget;
     setPendingSwitchTarget(null);
     setRawJsonError(null);
-    setExpandedStage(goal === "COLLAPSE" ? null : goal);
+    setSelectedStage(goal);
   }
 
   const pendingExampleRef = useRef<{ stage: number; configJson: Record<string, unknown> } | null>(
@@ -365,7 +364,7 @@ export default function PolicyDesigner({
   );
 
   useEffect(() => {
-    if (pendingExampleRef.current && expandedStage === pendingExampleRef.current.stage) {
+    if (pendingExampleRef.current && selectedStage === pendingExampleRef.current.stage) {
       const { configJson } = pendingExampleRef.current;
       pendingExampleRef.current = null;
       const serialized = JSON.stringify(configJson, null, 2);
@@ -374,15 +373,14 @@ export default function PolicyDesigner({
       setRawJsonMode(false);
       setEditEnabled(true);
     }
-  }, [expandedStage]);
+  }, [selectedStage]);
 
   function handleApplySafeExample(guide: StagePolicyGuide) {
-    setGuideFocusStage(guide.stage);
     const cloned = JSON.parse(JSON.stringify(guide.safeExample.configJson)) as Record<
       string,
       unknown
     >;
-    if (expandedStage === guide.stage) {
+    if (selectedStage === guide.stage) {
       setDraftConfig(cloned);
       setRawJsonText(JSON.stringify(cloned, null, 2));
       setRawJsonMode(false);
@@ -390,7 +388,7 @@ export default function PolicyDesigner({
     } else {
       pendingExampleRef.current = { stage: guide.stage, configJson: cloned };
       setPendingSwitchTarget(null);
-      setExpandedStage(guide.stage);
+      setSelectedStage(guide.stage);
     }
     setAppliedGuideNotice(
       `Applied Stage ${guide.stage} safe example to draft — review and click Save Changes.`
@@ -510,7 +508,6 @@ export default function PolicyDesigner({
 
   async function handleSaveInspector(e: React.FormEvent) {
     e.preventDefault();
-    if (expandedStage === null) return;
     let finalConfig = draftConfig;
     if (rawJsonMode) {
       try {
@@ -520,7 +517,7 @@ export default function PolicyDesigner({
         setRawJsonError(err instanceof Error ? err.message : "Invalid JSON");
         return;
       }
-    } else if (expandedStage === 3) {
+    } else if (selectedStage === 3) {
       finalConfig = cleanStage3ConfigForSave(draftConfig);
       setDraftConfig(finalConfig);
       setRawJsonText(JSON.stringify(finalConfig, null, 2));
@@ -530,7 +527,7 @@ export default function PolicyDesigner({
       existingId: editPolicyId,
       scopeType: editScopeType,
       scopeId,
-      stage: expandedStage,
+      stage: selectedStage,
       policyType: activeStageDef.policyType,
       configJson: finalConfig,
       enabled: editEnabled,
@@ -636,7 +633,7 @@ export default function PolicyDesigner({
             priority: 0,
           });
         }
-        setExpandedStage(3);
+        setSelectedStage(3);
       } else if (fix.kind === "ADD_ROUTING") {
         const disabledRouting = policies.find(
           (p) =>
@@ -663,13 +660,13 @@ export default function PolicyDesigner({
             priority: 0,
           });
         }
-        setExpandedStage(5);
+        setSelectedStage(5);
       } else if (fix.kind === "RESOLVE_ROUTING_CONFLICT" && route) {
         const toDisable = findDuplicateRoutingPolicies(route, policies);
         for (const pol of toDisable) {
           await onTogglePolicy(pol);
         }
-        setExpandedStage(5);
+        setSelectedStage(5);
       }
       setPendingSwitchTarget(null);
       await onRefreshPreview();
@@ -678,219 +675,239 @@ export default function PolicyDesigner({
     }
   }
 
+  const pipelineNodes = useMemo(
+    () =>
+      STAGE_DEFINITIONS.map((def) => {
+        const info = stageSummaryMap.get(def.stage);
+        return {
+          def,
+          activeRec: info?.enabledWinning ?? null,
+          anyRec: info?.primaryRecord ?? null,
+          liveConfig: liveStageConfigs[def.stage] ?? null,
+          overrideStatus: stageOverrideMap.get(def.stage),
+          hasConflict: conflictStageSet.has(def.stage),
+        };
+      }),
+    [conflictStageSet, liveStageConfigs, stageOverrideMap, stageSummaryMap]
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
-      {/* Center 8-Stage Pipeline Canvas */}
-      <section className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              API Gateway Policy Designer
-            </h1>
-            <p className="text-xs text-muted-foreground">
-              Define execution stages and middleware for incoming traffic.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {onOpenPlayground && (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+      {/* Top Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
+            API Gateway Policy Designer
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            Trace incoming traffic from Input to Output across 8 stages and configure each step
+            below.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {onOpenPlayground && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const routeObj =
+                  target.kind === "ROUTE"
+                    ? routes.find((r) => r.id === target.routeId) ?? null
+                    : target.kind === "API"
+                      ? routes.find((r) => r.apiId === target.apiId) ?? null
+                      : routes[0] ?? null;
+                onOpenPlayground(routeObj);
+              }}
+            >
+              <Play className="size-3.5" aria-hidden="true" />
+              <span>Try It</span>
+            </Button>
+          )}
+          <Tooltip>
+            <TooltipTrigger asChild>
               <Button
                 type="button"
-                variant="outline"
                 size="sm"
-                onClick={() => {
-                  const routeObj =
-                    target.kind === "ROUTE"
-                      ? routes.find((r) => r.id === target.routeId) ?? null
-                      : target.kind === "API"
-                        ? routes.find((r) => r.apiId === target.apiId) ?? null
-                        : routes[0] ?? null;
-                  onOpenPlayground(routeObj);
-                }}
+                variant="outline"
+                onClick={() => void onRefreshPreview()}
+                className={cn(
+                  conflictCount === 0
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800"
+                )}
               >
-                <Play className="size-3.5" aria-hidden="true" />
-                <span>Try It</span>
+                {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
+                <span>
+                  {conflictCount === 0
+                    ? "Valid - 0 Conflicts"
+                    : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
+                </span>
               </Button>
-            )}
-            <Tooltip>
+            </TooltipTrigger>
+            <TooltipContent>Click to re-validate policy compilation</TooltipContent>
+          </Tooltip>
+        </div>
+      </div>
+
+      {/* Active Target Context & Scope Switcher */}
+      <TargetContextCard
+        env={env}
+        apis={apis}
+        routes={routes}
+        policies={policies}
+        target={target}
+        onChangeTarget={onChangeTarget}
+        onOpenConsumers={onOpenConsumers}
+      />
+
+      {/* 1-Click Presets */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
+        aria-label="1-Click Policy Presets"
+      >
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Sparkles className="size-3.5 text-foreground" aria-hidden="true" />
+          <span>1-Click Presets:</span>
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {POLICY_PRESETS.map((preset) => (
+            <Tooltip key={preset.id}>
               <TooltipTrigger asChild>
                 <Button
                   type="button"
-                  size="sm"
+                  size="xs"
                   variant="outline"
-                  onClick={() => void onRefreshPreview()}
-                  className={cn(
-                    conflictCount === 0
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
-                      : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800"
-                  )}
+                  className="bg-background"
+                  disabled={
+                    busy ||
+                    Boolean(applyingPresetId) ||
+                    (apis.length === 0 && routes.length === 0)
+                  }
+                  onClick={() => void handleApplyPreset(preset)}
                 >
-                  {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
-                  <span>
-                    {conflictCount === 0
-                      ? "Valid - 0 Conflicts"
-                      : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
-                  </span>
+                  {applyingPresetId === preset.id ? "Applying..." : preset.name}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Click to re-validate policy compilation</TooltipContent>
+              <TooltipContent>{preset.summary}</TooltipContent>
             </Tooltip>
-          </div>
+          ))}
         </div>
+      </div>
 
-        {/* Active Target Context & Scope Switcher */}
-        <TargetContextCard
-          env={env}
-          apis={apis}
-          routes={routes}
-          policies={policies}
-          target={target}
-          onChangeTarget={onChangeTarget}
-          onOpenConsumers={onOpenConsumers}
-        />
-
-        {/* 1-Click Presets */}
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
-          aria-label="1-Click Policy Presets"
-        >
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Sparkles className="size-3.5 text-foreground" aria-hidden="true" />
-            <span>1-Click Presets:</span>
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {POLICY_PRESETS.map((preset) => (
-              <Tooltip key={preset.id}>
-                <TooltipTrigger asChild>
+      {/* Conflicts & Quick Fixes */}
+      {conflictCount > 0 && preview && (
+        <Alert variant="destructive">
+          <AlertIcon />
+          <AlertTitle>Policy Compiler Validation ({env}):</AlertTitle>
+          <AlertDescription className="mt-1 flex flex-col gap-2">
+            <ul className="list-disc space-y-1 pl-4">
+              {preview.errors.map((err, i) => (
+                <li key={i}>{err}</li>
+              ))}
+            </ul>
+            {quickFixes.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {quickFixes.map((fix) => (
                   <Button
+                    key={fix.id}
                     type="button"
                     size="xs"
                     variant="outline"
-                    className="bg-background"
-                    disabled={
-                      busy ||
-                      Boolean(applyingPresetId) ||
-                      (apis.length === 0 && routes.length === 0)
-                    }
-                    onClick={() => void handleApplyPreset(preset)}
+                    className="border-red-300 bg-background text-red-800 hover:bg-red-50"
+                    disabled={busy || Boolean(applyingFixId)}
+                    onClick={() => void handleRunQuickFix(fix)}
                   >
-                    {applyingPresetId === preset.id ? "Applying..." : preset.name}
+                    <Wrench className="size-3" aria-hidden="true" />
+                    <span>
+                      {applyingFixId === fix.id ? "Fixing..." : `Quick Fix: ${fix.label}`}
+                    </span>
                   </Button>
-                </TooltipTrigger>
-                <TooltipContent>{preset.summary}</TooltipContent>
-              </Tooltip>
-            ))}
+                ))}
+              </div>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Horizontal 8-Stage Node-Graph Flow Board (Input Left -> Output Right) */}
+      <PipelineFlowBoard
+        stages={pipelineNodes}
+        selectedStage={selectedStage}
+        isDirty={isDirty}
+        onSelectStage={requestStageSelect}
+      />
+
+      {/* Below Flow Board: Always-Visible Split Workbench (Form Left + Height-Matched Guide/Inspector Right) */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
+        <div className="min-w-0 xl:col-span-7 2xl:col-span-8">
+          <StageSettingsPanel
+            def={activeStageDef}
+            target={target}
+            activeRec={activeStageInfo?.enabledWinning ?? null}
+            anyRec={activeStageInfo?.primaryRecord ?? null}
+            overrideStatus={stageOverrideMap.get(activeStageDef.stage)}
+            onJumpToTarget={onChangeTarget}
+            isDirty={isDirty}
+            pendingSwitchTarget={pendingSwitchTarget}
+            editPolicyId={editPolicyId}
+            editScopeType={editScopeType}
+            editEnabled={editEnabled}
+            editPriority={editPriority}
+            rawJsonMode={rawJsonMode}
+            rawJsonText={rawJsonText}
+            rawJsonError={rawJsonError}
+            draftConfig={draftConfig}
+            apis={apis}
+            routes={routes}
+            apps={apps}
+            guidedMode={guidedMode}
+            busy={busy}
+            onSelectStage={requestStageSelect}
+            onCancelPendingSwitch={() => setPendingSwitchTarget(null)}
+            onConfirmDiscardAndSwitch={confirmDiscardAndSwitch}
+            onScopeSwitch={handleScopeSwitchInInspector}
+            onToggleRawJson={handleToggleRawJson}
+            onRawJsonChange={(text) => {
+              setRawJsonText(text);
+              setRawJsonError(null);
+            }}
+            onPriorityChange={setEditPriority}
+            onUpdateDraft={updateDraft}
+            onReplaceDraft={replaceDraft}
+            onEditEnabledChange={setEditEnabled}
+            onDeletePolicy={onDeletePolicy}
+            onCancelInspector={handleCancelInspector}
+            onSaveInspector={handleSaveInspector}
+          />
+        </div>
+
+        <div className="min-w-0 xl:relative xl:col-span-5 2xl:col-span-4">
+          <div className="h-full xl:absolute xl:inset-0">
+            <InspectorPanel
+              env={env}
+              targetSummary={targetSummaryLabel}
+              inspectorTab={inspectorTab}
+              onTabChange={setInspectorTab}
+              selectedStage={selectedStage}
+              onSelectGuideStage={requestStageSelect}
+              activeStageGuide={activeStageGuide}
+              configuredStagesList={configuredStagesList}
+              matchingPoliciesForStage={activeStageInfo?.allMatching ?? []}
+              liveStageConfigs={liveStageConfigs}
+              activeRouteObj={activeRouteObj}
+              effectivePreviewData={effectivePreviewData}
+              preview={preview}
+              latestSnapshot={latestSnapshot}
+              diffSummary={diffSummary}
+              guidedMode={guidedMode}
+              busy={busy}
+              appliedGuideNotice={appliedGuideNotice}
+              onApplySafeExample={handleApplySafeExample}
+            />
           </div>
         </div>
-
-        {/* Conflicts & Quick Fixes */}
-        {conflictCount > 0 && preview && (
-          <Alert variant="destructive">
-            <AlertIcon />
-            <AlertTitle>Policy Compiler Validation ({env}):</AlertTitle>
-            <AlertDescription className="mt-1 flex flex-col gap-2">
-              <ul className="list-disc space-y-1 pl-4">
-                {preview.errors.map((err, i) => (
-                  <li key={i}>{err}</li>
-                ))}
-              </ul>
-              {quickFixes.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {quickFixes.map((fix) => (
-                    <Button
-                      key={fix.id}
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="border-red-300 bg-background text-red-800 hover:bg-red-50"
-                      disabled={busy || Boolean(applyingFixId)}
-                      onClick={() => void handleRunQuickFix(fix)}
-                    >
-                      <Wrench className="size-3" aria-hidden="true" />
-                      <span>
-                        {applyingFixId === fix.id ? "Fixing..." : `Quick Fix: ${fix.label}`}
-                      </span>
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* 8-Stage Stack */}
-        <div className="flex flex-col gap-2.5">
-          {STAGE_DEFINITIONS.map((def) => {
-            const info = stageSummaryMap.get(def.stage);
-            return (
-              <StageAccordionCard
-                key={def.stage}
-                def={def}
-                target={target}
-                activeRec={info?.enabledWinning ?? null}
-                anyRec={info?.primaryRecord ?? null}
-                overrideStatus={stageOverrideMap.get(def.stage)}
-                onJumpToTarget={onChangeTarget}
-                isExpanded={expandedStage === def.stage}
-                isDirty={isDirty}
-                pendingSwitchTarget={pendingSwitchTarget}
-                editPolicyId={editPolicyId}
-                editScopeType={editScopeType}
-                editEnabled={editEnabled}
-                editPriority={editPriority}
-                rawJsonMode={rawJsonMode}
-                rawJsonText={rawJsonText}
-                rawJsonError={rawJsonError}
-                draftConfig={draftConfig}
-                apis={apis}
-                routes={routes}
-                apps={apps}
-                guidedMode={guidedMode}
-                busy={busy}
-                onRequestToggle={requestAccordionToggle}
-                onTogglePolicy={onTogglePolicy}
-                onCancelPendingSwitch={() => setPendingSwitchTarget(null)}
-                onConfirmDiscardAndSwitch={confirmDiscardAndSwitch}
-                onScopeSwitch={handleScopeSwitchInInspector}
-                onToggleRawJson={handleToggleRawJson}
-                onRawJsonChange={(text) => {
-                  setRawJsonText(text);
-                  setRawJsonError(null);
-                }}
-                onPriorityChange={setEditPriority}
-                onUpdateDraft={updateDraft}
-                onReplaceDraft={replaceDraft}
-                onEditEnabledChange={setEditEnabled}
-                onDeletePolicy={onDeletePolicy}
-                onCancelInspector={handleCancelInspector}
-                onSaveInspector={handleSaveInspector}
-              />
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Right Guide, Effective JSON & Diff Inspector */}
-      <InspectorPanel
-        env={env}
-        targetSummary={targetSummaryLabel}
-        inspectorTab={inspectorTab}
-        onTabChange={setInspectorTab}
-        selectedStage={selectedStage}
-        onSelectGuideStage={setGuideFocusStage}
-        activeStageGuide={activeStageGuide}
-        configuredStagesList={configuredStagesList}
-        matchingPoliciesForStage={activeStageInfo?.allMatching ?? []}
-        liveStageConfigs={liveStageConfigs}
-        activeRouteObj={activeRouteObj}
-        effectivePreviewData={effectivePreviewData}
-        preview={preview}
-        latestSnapshot={latestSnapshot}
-        diffSummary={diffSummary}
-        guidedMode={guidedMode}
-        busy={busy}
-        appliedGuideNotice={appliedGuideNotice}
-        onApplySafeExample={handleApplySafeExample}
-      />
+      </div>
     </div>
   );
 }
