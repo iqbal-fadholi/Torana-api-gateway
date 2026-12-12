@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { compileSnapshotFromInputs, PolicyCompileError } from "@/compiler";
 import PolicyDesigner from "@/components/PolicyDesigner";
+import {
+  computeStageOverrideStatus,
+  summarizeOverridesForTarget,
+} from "@/components/policy-designer/utils";
 import type {
   ApiRecord,
   PolicyRecord,
@@ -336,5 +340,253 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(html).toContain("Internal Microservice");
     expect(html).toContain("Partner B2B High-Security");
     expect(html).toContain(`Quick Fix: Enable Stage 3 Auth on ${sampleRoute.id}`);
+  });
+
+  it("computes and renders 3-level override statuses across Global, API, and Route/Method targets", () => {
+    const secondRoute: RouteRecord = {
+      id: "rt_orders_create",
+      apiId: sampleApi.id,
+      method: "POST",
+      pathPattern: "/v1/orders",
+      mockEnabled: false,
+      mockResponseJson: null,
+    };
+
+    const layeredPolicies: PolicyRecord[] = [
+      // Stage 2: Global + API + Route (all 3 levels configured)
+      {
+        id: "pol_s2_global",
+        scopeType: "GLOBAL",
+        scopeId: null,
+        stage: 2,
+        policyType: "TRANSPORT",
+        configJson: { require_https: true },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_s2_api",
+        scopeType: "API",
+        scopeId: sampleApi.id,
+        stage: 2,
+        policyType: "TRANSPORT",
+        configJson: { require_https: false },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_s2_route",
+        scopeType: "METHOD",
+        scopeId: sampleRoute.id,
+        stage: 2,
+        policyType: "TRANSPORT",
+        configJson: { require_https: true },
+        enabled: true,
+        priority: 0,
+      },
+      // Stage 3: API + Route (Route overrides API)
+      {
+        id: "pol_s3_api",
+        scopeType: "API",
+        scopeId: sampleApi.id,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: { methods: ["API_KEY"] },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_s3_route",
+        scopeType: "METHOD",
+        scopeId: sampleRoute.id,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: { methods: ["JWT"] },
+        enabled: true,
+        priority: 0,
+      },
+      // Stage 6: Only Route configured (higher levels unconfigured) + disabled child on second route
+      {
+        id: "pol_s6_route",
+        scopeType: "METHOD",
+        scopeId: sampleRoute.id,
+        stage: 6,
+        policyType: "TRAFFIC_OPTIMIZATION",
+        configJson: { rate_limits: [{ key_by: "IP", limit: 60, window_secs: 60 }] },
+        enabled: true,
+        priority: 0,
+      },
+      {
+        id: "pol_s6_disabled",
+        scopeType: "METHOD",
+        scopeId: secondRoute.id,
+        stage: 6,
+        policyType: "TRAFFIC_OPTIMIZATION",
+        configJson: { rate_limits: [{ key_by: "IP", limit: 10, window_secs: 60 }] },
+        enabled: false,
+        priority: 0,
+      },
+    ];
+
+    const routes = [sampleRoute, secondRoute];
+
+    // 1. GLOBAL level checks
+    const globalS2 = computeStageOverrideStatus({
+      stage: 2,
+      target: { kind: "GLOBAL" },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(globalS2.hasActiveSettingOverriddenByChildren).toBe(true);
+    expect(globalS2.overriddenByChildrenLabel).toBe("Overridden (1 API, 1 route)");
+    expect(globalS2.childOverrides).toHaveLength(2);
+
+    const globalS6 = computeStageOverrideStatus({
+      stage: 6,
+      target: { kind: "GLOBAL" },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(globalS6.hasActiveSettingOverriddenByChildren).toBe(false);
+    expect(globalS6.overriddenByChildrenLabel).toBe("Custom (1 route)");
+
+    // 2. API level checks
+    const apiS2 = computeStageOverrideStatus({
+      stage: 2,
+      target: { kind: "API", apiId: sampleApi.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(apiS2.overridesHigher).toBe(true);
+    expect(apiS2.overridesHigherLabel).toBe("Overrides Global");
+    expect(apiS2.globalTakesPrecedence).toBe(true);
+    expect(apiS2.overriddenByChildrenLabel).toBe("Overridden by 1 route");
+
+    const apiS3 = computeStageOverrideStatus({
+      stage: 3,
+      target: { kind: "API", apiId: sampleApi.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(apiS3.overridesHigher).toBe(false);
+    expect(apiS3.hasActiveSettingOverriddenByChildren).toBe(true);
+    expect(apiS3.overriddenByChildrenLabel).toBe("Overridden by 1 route");
+
+    // 3. ROUTE level checks (overriding route vs inherited sibling route)
+    const routeS2 = computeStageOverrideStatus({
+      stage: 2,
+      target: { kind: "ROUTE", routeId: sampleRoute.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(routeS2.overridesHigherLabel).toBe("Overrides API & Global");
+    expect(routeS2.globalTakesPrecedence).toBe(true);
+
+    const routeS3 = computeStageOverrideStatus({
+      stage: 3,
+      target: { kind: "ROUTE", routeId: sampleRoute.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(routeS3.overridesHigher).toBe(true);
+    expect(routeS3.overridesHigherLabel).toBe("Overrides API");
+    expect(routeS3.globalTakesPrecedence).toBe(false);
+
+    const inheritedSiblingS3 = computeStageOverrideStatus({
+      stage: 3,
+      target: { kind: "ROUTE", routeId: secondRoute.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(inheritedSiblingS3.overridesHigher).toBe(false);
+    expect(inheritedSiblingS3.overridesHigherLabel).toBeNull();
+
+    // Summary counts
+    const apiSummary = summarizeOverridesForTarget({
+      target: { kind: "API", apiId: sampleApi.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(apiSummary.overridesHigherStages).toBe(1);
+    expect(apiSummary.overriddenByChildrenStages).toBe(2);
+    expect(apiSummary.customChildrenOnlyStages).toBe(1);
+
+    // SSR rendering across Global, API, and Route views
+    const globalHtml = renderToStaticMarkup(
+      React.createElement(PolicyDesigner, {
+        env: "DEV",
+        apis: [sampleApi],
+        routes,
+        policies: layeredPolicies,
+        apps: [],
+        target: { kind: "GLOBAL" },
+        focusStage: { stage: 2, token: 1 },
+        preview: { valid: true, errors: [] },
+        busy: false,
+        onSavePolicy: async () => {},
+        onTogglePolicy: async () => {},
+        onDeletePolicy: async () => {},
+        onRefreshPreview: async () => {},
+        onChangeTarget: () => {},
+      })
+    );
+    expect(globalHtml).toContain("Overridden (1 API, 1 route)");
+    expect(globalHtml).toContain("1 stage overridden below");
+    expect(globalHtml).toContain("Overridden in inner level(s):");
+    expect(globalHtml).toContain("API · Orders API");
+
+    const apiHtml = renderToStaticMarkup(
+      React.createElement(PolicyDesigner, {
+        env: "DEV",
+        apis: [sampleApi],
+        routes,
+        policies: layeredPolicies,
+        apps: [],
+        target: { kind: "API", apiId: sampleApi.id },
+        focusStage: { stage: 3, token: 2 },
+        preview: { valid: true, errors: [] },
+        busy: false,
+        onSavePolicy: async () => {},
+        onTogglePolicy: async () => {},
+        onDeletePolicy: async () => {},
+        onRefreshPreview: async () => {},
+        onChangeTarget: () => {},
+      })
+    );
+    expect(apiHtml).toContain("Overrides Global");
+    expect(apiHtml).toContain("Overridden by 1 route");
+    expect(apiHtml).toContain("2 stages overridden below");
+    expect(apiHtml).toContain("GET /v1/orders");
+
+    const routeHtml = renderToStaticMarkup(
+      React.createElement(PolicyDesigner, {
+        env: "DEV",
+        apis: [sampleApi],
+        routes,
+        policies: layeredPolicies,
+        apps: [],
+        target: { kind: "ROUTE", routeId: sampleRoute.id },
+        focusStage: { stage: 3, token: 3 },
+        preview: { valid: true, errors: [] },
+        busy: false,
+        onSavePolicy: async () => {},
+        onTogglePolicy: async () => {},
+        onDeletePolicy: async () => {},
+        onRefreshPreview: async () => {},
+        onChangeTarget: () => {},
+      })
+    );
+    expect(routeHtml).toContain("Overrides API &amp; Global");
+    expect(routeHtml).toContain("Overrides API");
+    expect(routeHtml).toContain("2 stages override higher level");
+    expect(routeHtml).toContain("View API · Orders API");
   });
 });

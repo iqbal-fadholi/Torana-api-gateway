@@ -2,9 +2,11 @@
 
 import { useMemo, useState } from "react";
 import {
+  ArrowUpRight,
   Check,
   ChevronRight,
   ChevronsUpDown,
+  GitBranch,
   Globe,
   Info,
   Layers,
@@ -24,12 +26,14 @@ import {
 import { MethodBadge } from "@/components/ui/method-badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import type { ApiRecord, DesignerTarget, EnvName, RouteRecord } from "../types";
+import type { ApiRecord, DesignerTarget, EnvName, PolicyRecord, RouteRecord } from "../types";
+import { summarizeOverridesForTarget } from "./utils";
 
 interface TargetContextCardProps {
   env: EnvName;
   apis: ApiRecord[];
   routes: RouteRecord[];
+  policies?: PolicyRecord[];
   target: DesignerTarget;
   onChangeTarget?: (target: DesignerTarget) => void;
   onOpenConsumers?: () => void;
@@ -52,6 +56,7 @@ export function TargetContextCard({
   env,
   apis,
   routes,
+  policies = [],
   target,
   onChangeTarget,
   onOpenConsumers,
@@ -154,6 +159,10 @@ export function TargetContextCard({
 
   const quickRoutesPreview = routesForSelectedApi.slice(0, 4);
   const remainingRoutesCount = Math.max(0, routesForSelectedApi.length - quickRoutesPreview.length);
+  const overrideSummary = useMemo(
+    () => summarizeOverridesForTarget({ target, policies, apis, routes }),
+    [apis, policies, routes, target]
+  );
 
   return (
     <div
@@ -173,6 +182,32 @@ export function TargetContextCard({
           <Badge variant="secondary" className="font-mono text-[10px]">
             {env}
           </Badge>
+          {overrideSummary.overridesHigherStages > 0 && (
+            <Badge
+              variant="outline"
+              className="gap-1 border-amber-200 bg-amber-50 text-[10px] font-medium text-amber-800"
+            >
+              <ArrowUpRight className="size-2.5" aria-hidden="true" />
+              <span>
+                {overrideSummary.overridesHigherStages}{" "}
+                {overrideSummary.overridesHigherStages === 1 ? "stage overrides" : "stages override"}{" "}
+                higher level
+              </span>
+            </Badge>
+          )}
+          {overrideSummary.overriddenByChildrenStages > 0 && (
+            <Badge
+              variant="outline"
+              className="gap-1 border-amber-200 bg-amber-50 text-[10px] font-medium text-amber-800"
+            >
+              <GitBranch className="size-2.5" aria-hidden="true" />
+              <span>
+                {overrideSummary.overriddenByChildrenStages}{" "}
+                {overrideSummary.overriddenByChildrenStages === 1 ? "stage" : "stages"} overridden
+                below
+              </span>
+            </Badge>
+          )}
         </div>
 
         {onChangeTarget && (

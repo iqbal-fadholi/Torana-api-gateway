@@ -35,9 +35,11 @@ import { StageAccordionCard } from "./StageAccordionCard";
 import { TargetContextCard } from "./TargetContextCard";
 import {
   SCOPE_RANK,
+  computeStageOverrideStatus,
   defaultScopeForTarget,
   matchesTarget,
   resolveScopeId,
+  type StageOverrideStatus,
 } from "./utils";
 
 export interface PolicyDesignerProps {
@@ -144,6 +146,23 @@ export default function PolicyDesigner({
     }
     return map;
   }, [policies, routes, target]);
+
+  const stageOverrideMap = useMemo(() => {
+    const map = new Map<number, StageOverrideStatus>();
+    for (const def of STAGE_DEFINITIONS) {
+      map.set(
+        def.stage,
+        computeStageOverrideStatus({
+          stage: def.stage,
+          target,
+          policies,
+          apis,
+          routes,
+        })
+      );
+    }
+    return map;
+  }, [apis, policies, routes, target]);
 
   const selectedStage = expandedStage ?? guideFocusStage;
   const activeStageDef =
@@ -660,6 +679,7 @@ export default function PolicyDesigner({
           env={env}
           apis={apis}
           routes={routes}
+          policies={policies}
           target={target}
           onChangeTarget={onChangeTarget}
           onOpenConsumers={onOpenConsumers}
@@ -745,6 +765,8 @@ export default function PolicyDesigner({
                 target={target}
                 activeRec={info?.enabledWinning ?? null}
                 anyRec={info?.primaryRecord ?? null}
+                overrideStatus={stageOverrideMap.get(def.stage)}
+                onJumpToTarget={onChangeTarget}
                 isExpanded={expandedStage === def.stage}
                 isDirty={isDirty}
                 pendingSwitchTarget={pendingSwitchTarget}

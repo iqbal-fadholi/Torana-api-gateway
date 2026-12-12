@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, GitBranch, Trash2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,12 @@ import type {
   StageDefinition,
 } from "../types";
 import { StageStructuredForm } from "./StageStructuredForm";
-import { STAGE_ICON_TONES, scopeBadgeVariant, scopeLabel } from "./utils";
+import {
+  STAGE_ICON_TONES,
+  scopeBadgeVariant,
+  scopeLabel,
+  type StageOverrideStatus,
+} from "./utils";
 
 function describePolicyOrigin(
   target: DesignerTarget,
@@ -114,6 +119,8 @@ interface StageAccordionCardProps {
   target: DesignerTarget;
   activeRec: PolicyRecord | null;
   anyRec: PolicyRecord | null;
+  overrideStatus?: StageOverrideStatus;
+  onJumpToTarget?: (target: DesignerTarget) => void;
   isExpanded: boolean;
   isDirty: boolean;
   pendingSwitchTarget: number | "COLLAPSE" | null;
@@ -150,6 +157,8 @@ export function StageAccordionCard({
   target,
   activeRec,
   anyRec,
+  overrideStatus,
+  onJumpToTarget,
   isExpanded,
   isDirty,
   pendingSwitchTarget,
@@ -222,10 +231,71 @@ export function StageAccordionCard({
             <StageIcon stage={def.stage} />
           </span>
           <div className="flex min-w-0 flex-col">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-semibold text-foreground">
                 {def.stage}. {def.name}
               </span>
+              {overrideStatus?.overridesHigherLabel && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="outline"
+                      onClick={(e) => e.stopPropagation()}
+                      className={cn(
+                        "gap-1 text-[10px] font-medium",
+                        overrideStatus.globalTakesPrecedence
+                          ? "border-violet-200 bg-violet-50 text-violet-800"
+                          : "border-amber-200 bg-amber-50 text-amber-800"
+                      )}
+                    >
+                      <ArrowUpRight className="size-2.5" aria-hidden="true" />
+                      <span>{overrideStatus.overridesHigherLabel}</span>
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs">
+                    {overrideStatus.globalTakesPrecedence
+                      ? "This level defines a custom override while a Global policy is also active. Note: per compiler precedence (Global > Method > Resource > API), Global wins while enabled."
+                      : "This level overrides the higher-level policy configured on the parent API."}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              {overrideStatus?.overriddenByChildrenLabel && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="outline"
+                      onClick={(e) => e.stopPropagation()}
+                      className={cn(
+                        "gap-1 text-[10px] font-medium",
+                        overrideStatus.hasActiveSettingOverriddenByChildren
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-sky-200 bg-sky-50 text-sky-700"
+                      )}
+                    >
+                      <GitBranch className="size-2.5" aria-hidden="true" />
+                      <span>{overrideStatus.overriddenByChildrenLabel}</span>
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs">
+                    <div className="flex flex-col gap-1">
+                      <span className="font-medium">
+                        {overrideStatus.hasActiveSettingOverriddenByChildren
+                          ? "Inner level override(s) detected:"
+                          : "Inner level custom setting(s):"}
+                      </span>
+                      <span>
+                        {overrideStatus.childOverrides
+                          .slice(0, 4)
+                          .map((c) => c.label)
+                          .join(", ")}
+                        {overrideStatus.childOverrides.length > 4
+                          ? ` +${overrideStatus.childOverrides.length - 4} more`
+                          : ""}
+                      </span>
+                    </div>
+                  </TooltipContent>
+                </Tooltip>
+              )}
               {isExpanded && isDirty && (
                 <Badge variant="warning" className="text-[10px]">
                   Unsaved
@@ -379,6 +449,69 @@ export function StageAccordionCard({
                 {def.stage === 1 && " (Stage 1 Threat Protection is always Global)"}
               </div>
             </div>
+
+            {overrideStatus &&
+              (overrideStatus.overridesHigher || overrideStatus.childOverrides.length > 0) && (
+                <div className="flex flex-col gap-2 rounded-lg border border-amber-200/80 bg-amber-50/50 px-3 py-2.5 text-xs">
+                  {overrideStatus.overridesHigher && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-900">
+                        <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>{overrideStatus.overridesHigherLabel}:</span>
+                      </span>
+                      <span className="text-amber-800">
+                        {overrideStatus.globalTakesPrecedence
+                          ? "Higher-level policy exists (Global takes precedence while enabled under Global > Method > Resource > API)."
+                          : "This setting replaces the parent API policy for this route."}
+                      </span>
+                      {onJumpToTarget &&
+                        overrideStatus.higherLevelPolicies.map((parent) => (
+                          <button
+                            key={parent.policyId}
+                            type="button"
+                            onClick={() => onJumpToTarget(parent.target)}
+                            className="inline-flex items-center rounded-md border border-amber-300/80 bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-amber-100/70"
+                          >
+                            View {parent.label}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  {overrideStatus.childOverrides.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-900">
+                        <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {overrideStatus.hasActiveSettingOverriddenByChildren
+                            ? "Overridden in inner level(s):"
+                            : "Custom inner level(s):"}
+                        </span>
+                      </span>
+                      {overrideStatus.childOverrides.map((child) =>
+                        onJumpToTarget ? (
+                          <button
+                            key={child.policyId}
+                            type="button"
+                            onClick={() => onJumpToTarget(child.target)}
+                            className="inline-flex items-center rounded-md border border-amber-300/80 bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-amber-100/70"
+                          >
+                            {child.label}
+                          </button>
+                        ) : (
+                          <Badge
+                            key={child.policyId}
+                            variant="outline"
+                            className="bg-background font-mono text-[11px]"
+                          >
+                            {child.label}
+                          </Badge>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {rawJsonMode ? (
               <div className="flex flex-col gap-3">

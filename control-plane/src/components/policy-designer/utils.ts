@@ -170,3 +170,300 @@ export function presetToMethods(preset: AuthPreset): string[] {
       return ["API_KEY"];
   }
 }
+
+export interface OverrideReference {
+  policyId: string;
+  scopeType: PolicyScopeType;
+  label: string;
+  target: DesignerTarget;
+}
+
+export interface StageOverrideStatus {
+  /** True when the current level defines an enabled policy that overrides a higher level's setting */
+  overridesHigher: boolean;
+  /** Badge label shown when current level overrides higher level(s), e.g. "Overrides API", "Overrides Global" */
+  overridesHigherLabel: string | null;
+  /** True when an enabled Global policy is also active alongside a lower-level policy (Global > Method > Resource > API) */
+  globalTakesPrecedence: boolean;
+  /** Higher-level enabled policies present on this stage */
+  higherLevelPolicies: OverrideReference[];
+  /** Inner / child-level enabled policies configured inside the current target */
+  childOverrides: OverrideReference[];
+  /** True when current level (or its inherited parent) has an active setting AND inner levels define overrides */
+  hasActiveSettingOverriddenByChildren: boolean;
+  /** Badge label shown when inner levels define overrides or custom rules, e.g. "Overridden by 2 routes", "Overridden (1 API, 2 routes)", "Custom (1 route)" */
+  overriddenByChildrenLabel: string | null;
+}
+
+function isGlobalPolicy(p: PolicyRecord): boolean {
+  return p.scopeType === "GLOBAL" && (p.scopeId === null || p.scopeId === "");
+}
+
+function matchesRouteScope(policy: PolicyRecord, route: RouteRecord): boolean {
+  if (policy.scopeType === "METHOD") {
+    return (
+      policy.scopeId === route.id ||
+      policy.scopeId === `${route.method.toUpperCase()}:${route.pathPattern}`
+    );
+  }
+  if (policy.scopeType === "RESOURCE") {
+    return (
+      policy.scopeId === `${route.apiId}:${route.pathPattern}` ||
+      policy.scopeId === route.pathPattern
+    );
+  }
+  return false;
+}
+
+function formatChildBreakdown(apiCount: number, routeCount: number): string {
+  const parts: string[] = [];
+  if (apiCount > 0) {
+    parts.push(`${apiCount} ${apiCount === 1 ? "API" : "APIs"}`);
+  }
+  if (routeCount > 0) {
+    parts.push(`${routeCount} ${routeCount === 1 ? "route" : "routes"}`);
+  }
+  return parts.join(", ");
+}
+
+/**
+ * Computes the bidirectional 3-level (Global -> API -> Route/Method) override status for a single stage:
+ * - Upward: whether the current level defines an override on top of a higher level's setting
+ * - Downward: whether inner level(s) inside the current target define overrides for this stage
+ */
+export function computeStageOverrideStatus(params: {
+  stage: number;
+  target: DesignerTarget;
+  policies: PolicyRecord[];
+  apis: ApiRecord[];
+  routes: RouteRecord[];
+}): StageOverrideStatus {
+  const { stage, target, policies, apis, routes } = params;
+  const enabledStagePolicies = policies.filter((p) => p.stage === stage && p.enabled);
+  const globalPolicies = enabledStagePolicies.filter(isGlobalPolicy);
+  const hasExplicitGlobal = globalPolicies.length > 0;
+  const hasGlobalSetting = hasExplicitGlobal || stage === 7 || stage === 8;
+
+  const higherLevelPolicies: OverrideReference[] = [];
+  const childOverrides: OverrideReference[] = [];
+
+  if (target.kind === "GLOBAL") {
+    let apiCount = 0;
+    let routeCount = 0;
+
+    for (const p of enabledStagePolicies) {
+      if (p.scopeType === "GLOBAL") continue;
+
+      if (p.scopeType === "API" && p.scopeId) {
+        const api = apis.find((a) => a.id === p.scopeId);
+        apiCount += 1;
+        childOverrides.push({
+          policyId: p.id,
+          scopeType: "API",
+          label: api ? `API · ${api.name}` : `API · ${p.scopeId}`,
+          target: { kind: "API", apiId: api?.id ?? p.scopeId },
+        });
+      } else if (p.scopeType === "METHOD" || p.scopeType === "RESOURCE") {
+        const matchedRoute = routes.find((r) => matchesRouteScope(p, r));
+        routeCount += 1;
+        if (matchedRoute) {
+          childOverrides.push({
+            policyId: p.id,
+            scopeType: p.scopeType,
+            label:
+              p.scopeType === "RESOURCE"
+                ? `Resource · ${matchedRoute.pathPattern}`
+                : `${matchedRoute.method} ${matchedRoute.pathPattern}`,
+            target: { kind: "ROUTE", routeId: matchedRoute.id },
+          });
+        } else {
+          childOverrides.push({
+            policyId: p.id,
+            scopeType: p.scopeType,
+            label: `${p.scopeType} · ${p.scopeId ?? "route"}`,
+            target: routes[0] ? { kind: "ROUTE", routeId: routes[0].id } : { kind: "GLOBAL" },
+          });
+        }
+      }
+    }
+
+    const breakdown = formatChildBreakdown(apiCount, routeCount);
+    const hasActiveSettingOverriddenByChildren = hasGlobalSetting && childOverrides.length > 0;
+    const overriddenByChildrenLabel =
+      childOverrides.length === 0
+        ? null
+        : hasGlobalSetting
+          ? `Overridden (${breakdown})`
+          : `Custom (${breakdown})`;
+
+    return {
+      overridesHigher: false,
+      overridesHigherLabel: null,
+      globalTakesPrecedence: false,
+      higherLevelPolicies,
+      childOverrides,
+      hasActiveSettingOverriddenByChildren,
+      overriddenByChildrenLabel,
+    };
+  }
+
+  if (target.kind === "API") {
+    const apiPolicies = enabledStagePolicies.filter(
+      (p) => p.scopeType === "API" && p.scopeId === target.apiId
+    );
+    const hasApiSetting = apiPolicies.length > 0;
+    const apiRoutes = routes.filter((r) => r.apiId === target.apiId);
+
+    for (const gp of globalPolicies) {
+      higherLevelPolicies.push({
+        policyId: gp.id,
+        scopeType: "GLOBAL",
+        label: "Global",
+        target: { kind: "GLOBAL" },
+      });
+    }
+
+    const seenPolicyIds = new Set<string>();
+    for (const p of enabledStagePolicies) {
+      if (p.scopeType !== "METHOD" && p.scopeType !== "RESOURCE") continue;
+      if (seenPolicyIds.has(p.id)) continue;
+      const matchedRoute = apiRoutes.find((r) => matchesRouteScope(p, r));
+      if (!matchedRoute) continue;
+      seenPolicyIds.add(p.id);
+      childOverrides.push({
+        policyId: p.id,
+        scopeType: p.scopeType,
+        label:
+          p.scopeType === "RESOURCE"
+            ? `Resource · ${matchedRoute.pathPattern}`
+            : `${matchedRoute.method} ${matchedRoute.pathPattern}`,
+        target: { kind: "ROUTE", routeId: matchedRoute.id },
+      });
+    }
+
+    const overridesHigher = hasApiSetting && hasExplicitGlobal;
+    const overridesHigherLabel = overridesHigher ? "Overrides Global" : null;
+    const hasHigherOrSelfSetting = hasApiSetting || hasGlobalSetting;
+    const hasActiveSettingOverriddenByChildren =
+      hasHigherOrSelfSetting && childOverrides.length > 0;
+    const routeBreakdown = formatChildBreakdown(0, childOverrides.length);
+    const overriddenByChildrenLabel =
+      childOverrides.length === 0
+        ? null
+        : hasHigherOrSelfSetting
+          ? `Overridden by ${routeBreakdown}`
+          : `Custom (${routeBreakdown})`;
+
+    return {
+      overridesHigher,
+      overridesHigherLabel,
+      globalTakesPrecedence: overridesHigher && hasExplicitGlobal,
+      higherLevelPolicies,
+      childOverrides,
+      hasActiveSettingOverriddenByChildren,
+      overriddenByChildrenLabel,
+    };
+  }
+
+  // target.kind === "ROUTE"
+  const route = routes.find((r) => r.id === target.routeId);
+  if (!route) {
+    return {
+      overridesHigher: false,
+      overridesHigherLabel: null,
+      globalTakesPrecedence: false,
+      higherLevelPolicies,
+      childOverrides,
+      hasActiveSettingOverriddenByChildren: false,
+      overriddenByChildrenLabel: null,
+    };
+  }
+
+  const parentApi = apis.find((a) => a.id === route.apiId);
+  const apiPolicies = enabledStagePolicies.filter(
+    (p) => p.scopeType === "API" && p.scopeId === route.apiId
+  );
+  const routeLevelPolicies = enabledStagePolicies.filter((p) => matchesRouteScope(p, route));
+
+  const hasApiSetting = apiPolicies.length > 0;
+  const hasRouteSetting = routeLevelPolicies.length > 0;
+
+  if (hasRouteSetting) {
+    for (const ap of apiPolicies) {
+      higherLevelPolicies.push({
+        policyId: ap.id,
+        scopeType: "API",
+        label: parentApi ? `API · ${parentApi.name}` : "API",
+        target: { kind: "API", apiId: route.apiId },
+      });
+    }
+    for (const gp of globalPolicies) {
+      higherLevelPolicies.push({
+        policyId: gp.id,
+        scopeType: "GLOBAL",
+        label: "Global",
+        target: { kind: "GLOBAL" },
+      });
+    }
+  }
+
+  const overridesApi = hasRouteSetting && hasApiSetting;
+  const overridesGlobal = hasRouteSetting && hasExplicitGlobal;
+  const overridesHigher = overridesApi || overridesGlobal;
+  const overridesHigherLabel =
+    overridesApi && overridesGlobal
+      ? "Overrides API & Global"
+      : overridesApi
+        ? "Overrides API"
+        : overridesGlobal
+          ? "Overrides Global"
+          : null;
+
+  return {
+    overridesHigher,
+    overridesHigherLabel,
+    globalTakesPrecedence: overridesGlobal,
+    higherLevelPolicies,
+    childOverrides,
+    hasActiveSettingOverriddenByChildren: false,
+    overriddenByChildrenLabel: null,
+  };
+}
+
+export interface TargetOverrideSummary {
+  overriddenByChildrenStages: number;
+  overridesHigherStages: number;
+  customChildrenOnlyStages: number;
+}
+
+export function summarizeOverridesForTarget(params: {
+  target: DesignerTarget;
+  policies: PolicyRecord[];
+  apis: ApiRecord[];
+  routes: RouteRecord[];
+}): TargetOverrideSummary {
+  let overriddenByChildrenStages = 0;
+  let overridesHigherStages = 0;
+  let customChildrenOnlyStages = 0;
+
+  for (const def of STAGE_DEFINITIONS) {
+    const status = computeStageOverrideStatus({
+      stage: def.stage,
+      ...params,
+    });
+    if (status.hasActiveSettingOverriddenByChildren) {
+      overriddenByChildrenStages += 1;
+    } else if (status.childOverrides.length > 0) {
+      customChildrenOnlyStages += 1;
+    }
+    if (status.overridesHigher) {
+      overridesHigherStages += 1;
+    }
+  }
+
+  return {
+    overriddenByChildrenStages,
+    overridesHigherStages,
+    customChildrenOnlyStages,
+  };
+}
