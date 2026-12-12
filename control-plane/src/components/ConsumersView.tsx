@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RotateCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,8 @@ interface ConsumersViewProps {
   packages: PackageRecord[];
   plans: PlanRecord[];
   subscriptions: SubscriptionRecord[];
+  initialSubTab?: "apps" | "monetization" | "subscriptions";
+  subTabToken?: number;
   guidedMode?: boolean;
   busy: boolean;
   onCreateApp: (input: { name: string; apiKey?: string }) => Promise<void>;
@@ -62,6 +64,8 @@ export default function ConsumersView({
   packages,
   plans,
   subscriptions,
+  initialSubTab = "apps",
+  subTabToken = 0,
   guidedMode = true,
   busy,
   onCreateApp,
@@ -71,7 +75,11 @@ export default function ConsumersView({
   onCreatePlan,
   onCreateSubscription,
 }: ConsumersViewProps) {
-  const [subTab, setSubTab] = useState<"apps" | "monetization" | "subscriptions">("apps");
+  const [subTab, setSubTab] = useState<"apps" | "monetization" | "subscriptions">(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab, subTabToken]);
   const [appName, setAppName] = useState("");
   const [appApiKey, setAppApiKey] = useState("");
   const [graceHours, setGraceHours] = useState<number>(24);

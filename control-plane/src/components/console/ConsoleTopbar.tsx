@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, HelpCircle, KeyRound, LogOut, User, Users } from "lucide-react";
+import { ChevronDown, HelpCircle, KeyRound, LogOut, Search, User, Users } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -23,7 +23,6 @@ import { Kbd } from "@/components/ui/kbd";
 import { MethodBadge } from "@/components/ui/method-badge";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type {
@@ -62,7 +61,6 @@ interface ConsoleTopbarProps {
   routes: RouteRecord[];
   designerTarget: DesignerTarget;
   activeRoute: RouteRecord | null;
-  guidedMode: boolean;
   draftVersion: number;
   changedCount: number;
   preview: PreviewResult | null;
@@ -72,8 +70,8 @@ interface ConsoleTopbarProps {
   currentPrivileges: string[];
   managedUsersCount: number;
   onChangeTarget: (target: DesignerTarget) => void;
+  onOpenSearch: () => void;
   onOpenGlossary: () => void;
-  onToggleGuidedMode: () => void;
   onReload: () => void;
   onOpenPromote: () => void;
   onOpenPublishReview: () => void;
@@ -90,7 +88,6 @@ export function ConsoleTopbar({
   routes,
   designerTarget,
   activeRoute,
-  guidedMode,
   draftVersion,
   changedCount,
   preview,
@@ -100,8 +97,8 @@ export function ConsoleTopbar({
   currentPrivileges,
   managedUsersCount,
   onChangeTarget,
+  onOpenSearch,
   onOpenGlossary,
-  onToggleGuidedMode,
   onReload,
   onOpenPromote,
   onOpenPublishReview,
@@ -123,7 +120,7 @@ export function ConsoleTopbar({
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs">
       {/* Left: Sidebar Trigger & Breadcrumb */}
-      <div className="flex min-w-0 items-center gap-2 text-sm">
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
         <SidebarTrigger />
         <Separator orientation="vertical" className="h-4" />
 
@@ -218,8 +215,31 @@ export function ConsoleTopbar({
         )}
       </div>
 
+      {/* Center: Global Search Anything Trigger */}
+      <div className="flex shrink-0 items-center justify-center">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onOpenSearch}
+              aria-label="Search anything (Cmd+K)"
+              className="h-8 w-8 justify-center gap-2 rounded-full bg-muted/40 px-0 text-xs font-normal text-muted-foreground shadow-none transition-colors hover:bg-muted/80 hover:text-foreground sm:w-52 sm:justify-between sm:px-3 lg:w-64 xl:w-72"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden truncate sm:inline">Search anything...</span>
+              </span>
+              <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Search APIs, routes, policies, consumers, aliases, and pages (Cmd+K)</TooltipContent>
+        </Tooltip>
+      </div>
+
       {/* Right: Actions & Account */}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center justify-end gap-2 xl:flex-1">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -227,37 +247,14 @@ export function ConsoleTopbar({
               variant="outline"
               size="xs"
               onClick={onOpenGlossary}
-              aria-label="Open Quick Glossary (Cmd+K)"
+              aria-label="Open Quick Glossary"
               className="hidden sm:inline-flex"
             >
               <HelpCircle className="size-3.5" aria-hidden="true" />
               <span>Help</span>
-              <Kbd>⌘K</Kbd>
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Search API Gateway glossary (Cmd+K)</TooltipContent>
-        </Tooltip>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <div
-              className={cn(
-                "hidden items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-medium lg:inline-flex",
-                guidedMode
-                  ? "border-zinc-300 bg-zinc-100 text-foreground"
-                  : "border-border bg-background text-muted-foreground"
-              )}
-            >
-              <Switch
-                checked={guidedMode}
-                onCheckedChange={onToggleGuidedMode}
-                aria-label={`Guided Mode: ${guidedMode ? "ON" : "OFF"}`}
-                className="scale-90"
-              />
-              <span className="whitespace-nowrap">Guided Mode: {guidedMode ? "ON" : "OFF"}</span>
-            </div>
-          </TooltipTrigger>
-          <TooltipContent>Toggle friendly explanations, tips, and field tooltips</TooltipContent>
+          <TooltipContent>Open API Gateway Quick Glossary</TooltipContent>
         </Tooltip>
 
         <Badge

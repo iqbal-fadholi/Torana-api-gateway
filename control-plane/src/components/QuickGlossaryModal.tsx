@@ -32,7 +32,7 @@ export default function QuickGlossaryModal({ open, onClose }: QuickGlossaryModal
         }
       }}
       title="API Gateway Quick Glossary"
-      description="Instant plain-language definitions for gateway concepts (press Cmd+K / Ctrl+K anytime)."
+      description="Instant plain-language definitions for API Gateway concepts."
       className="sm:max-w-2xl"
     >
       <div className="flex items-center gap-2.5 border-b px-4 py-3 pr-10">
@@ -44,7 +44,7 @@ export default function QuickGlossaryModal({ open, onClose }: QuickGlossaryModal
             API Gateway Quick Glossary
           </h2>
           <p className="text-xs text-muted-foreground">
-            Instant plain-language definitions for gateway concepts (press Cmd+K / Ctrl+K anytime).
+            Instant plain-language definitions for API Gateway concepts.
           </p>
         </div>
       </div>

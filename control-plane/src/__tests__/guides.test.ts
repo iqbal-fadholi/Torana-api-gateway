@@ -143,11 +143,9 @@ describe("M11-01 Guided Mode, Contextual Guide Tab (8 Stages) & Field-Level Help
     }
   });
 
-  it("renders Guided Mode ON toggle in header bar and Guide tab + Apply Safe Example in PolicyDesigner", () => {
+  it("omits Guided Mode toggle from header bar and renders Guide tab + Apply Safe Example in PolicyDesigner", () => {
     const consoleHtml = renderToStaticMarkup(React.createElement(GatewayConsole));
-    expect(consoleHtml).toContain("Guided Mode: ON");
-    expect(consoleHtml).toContain('role="switch"');
-    expect(consoleHtml).toContain('aria-checked="true"');
+    expect(consoleHtml).not.toContain("Guided Mode:");
 
     const policies: PolicyRecord[] = [
       {

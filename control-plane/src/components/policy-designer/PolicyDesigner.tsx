@@ -47,6 +47,7 @@ export interface PolicyDesignerProps {
   policies: PolicyRecord[];
   apps: ApplicationRecord[];
   target: DesignerTarget;
+  focusStage?: { stage: number; token: number } | null;
   preview: PreviewResult | null;
   latestSnapshot?: SnapshotRecord | null;
   guidedMode?: boolean;
@@ -76,6 +77,7 @@ export default function PolicyDesigner({
   policies,
   apps,
   target,
+  focusStage,
   preview,
   latestSnapshot,
   guidedMode = true,
@@ -95,9 +97,20 @@ export default function PolicyDesigner({
   );
   const firstConflictStage = quickFixes[0]?.stage ?? (conflictCount > 0 ? 5 : null);
 
-  const [expandedStage, setExpandedStage] = useState<number | null>(() => firstConflictStage);
-  const [guideFocusStage, setGuideFocusStage] = useState<number>(() => firstConflictStage ?? 3);
+  const [expandedStage, setExpandedStage] = useState<number | null>(
+    () => focusStage?.stage ?? firstConflictStage
+  );
+  const [guideFocusStage, setGuideFocusStage] = useState<number>(
+    () => focusStage?.stage ?? firstConflictStage ?? 3
+  );
   const [pendingSwitchTarget, setPendingSwitchTarget] = useState<number | "COLLAPSE" | null>(null);
+
+  useEffect(() => {
+    if (!focusStage) return;
+    setExpandedStage(focusStage.stage);
+    setGuideFocusStage(focusStage.stage);
+    setPendingSwitchTarget(null);
+  }, [focusStage]);
   const [inspectorTab, setInspectorTab] = useState<"guide" | "effective" | "diff">(() =>
     guidedMode ? "guide" : "effective"
   );

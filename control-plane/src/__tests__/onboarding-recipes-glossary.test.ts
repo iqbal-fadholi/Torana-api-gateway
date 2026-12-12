@@ -201,7 +201,8 @@ describe("M11-03 First-Run Onboarding Checklist, Use-Case Recipe Playbooks & Sea
 
     const consoleHtml = renderToStaticMarkup(React.createElement(GatewayConsole));
     expect(consoleHtml).toContain("First-Run Onboarding Checklist");
-    expect(consoleHtml).toContain("Open Quick Glossary (Cmd+K)");
+    expect(consoleHtml).toContain("Open Quick Glossary");
+    expect(consoleHtml).toContain("Search anything (Cmd+K)");
     expect(consoleHtml).toContain("Playbooks");
   });
 });

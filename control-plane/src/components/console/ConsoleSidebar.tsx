@@ -140,7 +140,7 @@ export function ConsoleSidebar({
           <SidebarMenuItem>
             <SidebarMenuButton
               type="button"
-              tooltip="Glossary (Cmd+K)"
+              tooltip="Quick Glossary"
               aria-label="Help and Quick Glossary"
               onClick={() => {
                 if (isMobile) setOpenMobile(false);
@@ -148,7 +148,7 @@ export function ConsoleSidebar({
               }}
             >
               <HelpCircle className="size-4" aria-hidden="true" />
-              {!collapsed && <span className="truncate">Glossary (Cmd+K)</span>}
+              {!collapsed && <span className="truncate">Quick Glossary</span>}
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>

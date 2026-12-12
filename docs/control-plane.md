@@ -24,6 +24,7 @@ control-plane/
     │   ├── api-helpers.ts          # Zod body parser, prefixed UUIDs, audit_logs writer, PG error mapper
     │   ├── crypto.ts               # gw_live_* API key generator, SHA-256 hash, AES-256-GCM alias encryption
     │   ├── gitops.ts               # Declarative JSON/YAML export/import bundle (secret-safe) & OpenAPI Re-Sync
+    │   ├── global-search.ts        # Client-side Search Anything index, ranking, highlighting & recent history
     │   ├── onboarding-and-recipes.ts # 4-step Onboarding Checklist evaluator, 4 Recipe Playbooks & Quick Glossary
     │   ├── openapi.ts              # OpenAPI 3.0 parser (JSON/YAML, servers, basePath, paths/methods -> routes + upstream)
     │   ├── pipeline-simulator.ts   # Scope Precedence Waterfall, Rate/Canary visualizer & 5-scenario Dry-Run Simulator
@@ -52,7 +53,8 @@ control-plane/
     │   ├── HelpTooltip.tsx         # Accessible ? Popover tooltips for technical gateway fields
     │   ├── OnboardingChecklist.tsx # 4-step DB-driven dismissible Getting Started checklist
     │   ├── PlaybooksView.tsx       # 4 ready-to-use Recipe Playbooks with flow SVGs & 1-click Apply Recipe
-    │   ├── QuickGlossaryModal.tsx  # Cmd+K / Help searchable CommandDialog (cmdk) API Gateway glossary
+    │   ├── GlobalSearchModal.tsx   # Cmd+K Search Anything CommandDialog (category chips, highlights, recent, deep-links)
+    │   ├── QuickGlossaryModal.tsx  # Help / sidebar searchable CommandDialog (cmdk) API Gateway glossary
     │   ├── TemplatesView.tsx       # Reusable multi-stage policy template manager & 1-click apply
     │   ├── AliasesView.tsx         # DEV/STAGING/PROD alias manager with secret encryption toggle
     │   ├── ConsumersView.tsx       # Consumer Applications, API Key rotation, Packages, Plans, Subscriptions
@@ -211,7 +213,7 @@ Compilation aborts with `PolicyCompileError` (returning `HTTP 422` on `/api/v1/c
 
 ## Admin Console UI (`src/components/`)
 
-The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), **Guided Mode (`ON`/`OFF`)** toggle, **First-Run Onboarding Checklist**, **Searchable Quick Glossary (`Cmd+K`)**, **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 9 modular views:
+The Next.js Admin Console (`GatewayConsole.tsx`) provides a single-page operational workspace with persistent **Environment Selector** (`DEV`, `STAGING`, `PROD`), centered **Search Anything (`Cmd+K`)** command palette across core assets and pages, **First-Run Onboarding Checklist**, **Searchable Quick Glossary** (via **Help**), **Active Actor Badge**, one-click **Publish Snapshot** trigger, **Promote Environment Wizard** (`DEV -> STAGING -> PROD` with `${alias.*}` pre-flight check), and 9 modular views:
 
 | View Component | Capabilities |
 | --- | --- |

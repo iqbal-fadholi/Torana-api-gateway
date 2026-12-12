@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { ConfigSnapshot } from "@/compiler/types";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import type { SearchNavigationAction } from "@/lib/global-search";
 import {
   computeOnboardingChecklist,
   type OnboardingStepStatus,
@@ -15,6 +16,7 @@ import AnalyticsView from "../AnalyticsView";
 import ApisView from "../ApisView";
 import ConsumersView from "../ConsumersView";
 import DashboardView from "../DashboardView";
+import GlobalSearchModal from "../GlobalSearchModal";
 import OnboardingChecklist from "../OnboardingChecklist";
 import PlaybooksView from "../PlaybooksView";
 import PolicyDesigner from "../PolicyDesigner";
@@ -86,7 +88,15 @@ export default function GatewayConsole({
   const [guidedMode, setGuidedMode] = useState<boolean>(true);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
   const [playgroundTested, setPlaygroundTested] = useState<boolean>(false);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [glossaryOpen, setGlossaryOpen] = useState<boolean>(false);
+  const [policyFocusStage, setPolicyFocusStage] = useState<{ stage: number; token: number } | null>(
+    null
+  );
+  const [consumersSubTab, setConsumersSubTab] = useState<{
+    tab: "apps" | "monetization" | "subscriptions";
+    token: number;
+  }>({ tab: "apps", token: 0 });
   const [busy, setBusy] = useState(false);
 
   const [promoteOpen, setPromoteOpen] = useState(false);
@@ -321,24 +331,13 @@ export default function GatewayConsole({
     function handleGlobalKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setGlossaryOpen((v) => !v);
+        setGlossaryOpen(false);
+        setSearchOpen((v) => !v);
       }
     }
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
-
-  function toggleGuidedMode() {
-    setGuidedMode((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem("gw_guided_mode", next ? "true" : "false");
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  }
 
   useEffect(() => {
     void loadAll();
@@ -647,6 +646,45 @@ export default function GatewayConsole({
     }
   }
 
+  function handleSelectSearchAction(action: SearchNavigationAction) {
+    switch (action.kind) {
+      case "page":
+        setNav(action.nav);
+        break;
+      case "api":
+        setSelectedApiId(action.apiId);
+        setNav("apis");
+        break;
+      case "route":
+        setDesignerTarget({ kind: "ROUTE", routeId: action.routeId });
+        setPolicyFocusStage(null);
+        setNav("policies");
+        break;
+      case "policy":
+        setDesignerTarget(action.target);
+        setPolicyFocusStage({ stage: action.stage, token: Date.now() });
+        setNav("policies");
+        break;
+      case "consumer":
+        setConsumersSubTab({ tab: action.subTab, token: Date.now() });
+        setNav("consumers");
+        break;
+      case "alias":
+        if (action.env !== env) {
+          setEnv(action.env);
+          void refreshPreview(action.env, activeActor);
+        }
+        setNav("aliases");
+        break;
+      case "template":
+        setNav("templates");
+        break;
+      case "playbook":
+        setNav("playbooks");
+        break;
+    }
+  }
+
   return (
     <SidebarProvider>
       <ConsoleSidebar
@@ -657,7 +695,10 @@ export default function GatewayConsole({
           void refreshPreview(nextEnv, activeActor);
         }}
         onChangeNav={setNav}
-        onOpenGlossary={() => setGlossaryOpen(true)}
+        onOpenGlossary={() => {
+          setSearchOpen(false);
+          setGlossaryOpen(true);
+        }}
       />
 
       <SidebarInset>
@@ -668,7 +709,6 @@ export default function GatewayConsole({
           routes={routes}
           designerTarget={designerTarget}
           activeRoute={activeRoute}
-          guidedMode={guidedMode}
           draftVersion={draftVersion}
           changedCount={publishReview.counts.totalChanged}
           preview={preview}
@@ -678,8 +718,14 @@ export default function GatewayConsole({
           currentPrivileges={currentPrivileges}
           managedUsersCount={managedUsers.length}
           onChangeTarget={setDesignerTarget}
-          onOpenGlossary={() => setGlossaryOpen(true)}
-          onToggleGuidedMode={toggleGuidedMode}
+          onOpenSearch={() => {
+            setGlossaryOpen(false);
+            setSearchOpen(true);
+          }}
+          onOpenGlossary={() => {
+            setSearchOpen(false);
+            setGlossaryOpen(true);
+          }}
           onReload={() => void loadAll()}
           onOpenPromote={() => {
             const src = env === "PROD" ? "STAGING" : env;
@@ -743,6 +789,7 @@ export default function GatewayConsole({
               policies={policies}
               apps={apps}
               target={designerTarget}
+              focusStage={policyFocusStage}
               preview={preview}
               latestSnapshot={latestSnapshot}
               guidedMode={guidedMode}
@@ -1022,6 +1069,8 @@ export default function GatewayConsole({
               packages={packages}
               plans={plans}
               subscriptions={subscriptions}
+              initialSubTab={consumersSubTab.tab}
+              subTabToken={consumersSubTab.token}
               guidedMode={guidedMode}
               busy={busy}
               onCreateApp={async ({ name, apiKey }) => {
@@ -1321,6 +1370,22 @@ export default function GatewayConsole({
             setPublishReviewOpen(false);
             setNav("aliases");
           }}
+        />
+
+        <GlobalSearchModal
+          open={searchOpen}
+          data={{
+            apis,
+            routes,
+            policies,
+            apps,
+            packages,
+            plans,
+            aliases,
+            templates,
+          }}
+          onClose={() => setSearchOpen(false)}
+          onSelectAction={handleSelectSearchAction}
         />
 
         <QuickGlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
