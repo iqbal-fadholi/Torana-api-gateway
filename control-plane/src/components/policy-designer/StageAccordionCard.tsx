@@ -25,6 +25,7 @@ import { ChevronDownIcon, StageIcon } from "../icons";
 import type {
   ApiRecord,
   ApplicationRecord,
+  DesignerTarget,
   PolicyRecord,
   PolicyScopeType,
   RouteRecord,
@@ -33,8 +34,84 @@ import type {
 import { StageStructuredForm } from "./StageStructuredForm";
 import { STAGE_ICON_TONES, scopeBadgeVariant, scopeLabel } from "./utils";
 
+function describePolicyOrigin(
+  target: DesignerTarget,
+  activeRec: PolicyRecord | null,
+  anyRec: PolicyRecord | null,
+  stage: number,
+  apis: ApiRecord[],
+  routes: RouteRecord[]
+): string {
+  const rec = activeRec ?? anyRec;
+  if (!rec) {
+    if (stage === 7 || stage === 8) {
+      return "Gateway default active (Global)";
+    }
+    return "Not configured — click to add";
+  }
+
+  const statePrefix = rec.enabled ? "" : "Disabled · ";
+
+  if (rec.scopeType === "GLOBAL") {
+    if (target.kind === "GLOBAL") return `${statePrefix}Defined globally (all APIs & routes)`;
+    return `${statePrefix}Inherited from Global (highest precedence)`;
+  }
+
+  if (rec.scopeType === "API") {
+    const api = apis.find((a) => a.id === rec.scopeId);
+    const apiName = api?.name ?? "API";
+    if (target.kind === "API") {
+      const count = routes.filter((r) => r.apiId === target.apiId).length;
+      return `${statePrefix}Defined on this API (${count} ${count === 1 ? "route" : "routes"})`;
+    }
+    return `${statePrefix}Inherited from API · ${apiName}`;
+  }
+
+  if (rec.scopeType === "RESOURCE") {
+    return `${statePrefix}Defined on path resource`;
+  }
+
+  // METHOD
+  return `${statePrefix}Defined on this Method`;
+}
+
+function describeSaveScopePreview(
+  scopeType: PolicyScopeType,
+  target: DesignerTarget,
+  apis: ApiRecord[],
+  routes: RouteRecord[]
+): string {
+  if (scopeType === "GLOBAL") {
+    return `All ${apis.length} APIs & ${routes.length} routes`;
+  }
+  if (scopeType === "API") {
+    const apiId =
+      target.kind === "API"
+        ? target.apiId
+        : target.kind === "ROUTE"
+          ? routes.find((r) => r.id === target.routeId)?.apiId
+          : apis[0]?.id;
+    const api = apis.find((a) => a.id === apiId);
+    const count = api ? routes.filter((r) => r.apiId === api.id).length : 0;
+    return api
+      ? `Entire API: ${api.name} (${count} ${count === 1 ? "route" : "routes"})`
+      : "Entire API";
+  }
+  const route =
+    target.kind === "ROUTE"
+      ? routes.find((r) => r.id === target.routeId)
+      : target.kind === "API"
+        ? routes.find((r) => r.apiId === target.apiId)
+        : routes[0];
+  if (scopeType === "RESOURCE") {
+    return route ? `All HTTP methods on ${route.pathPattern}` : "All methods on path";
+  }
+  return route ? `Only ${route.method} ${route.pathPattern}` : "Single route method";
+}
+
 interface StageAccordionCardProps {
   def: StageDefinition;
+  target: DesignerTarget;
   activeRec: PolicyRecord | null;
   anyRec: PolicyRecord | null;
   isExpanded: boolean;
@@ -70,6 +147,7 @@ interface StageAccordionCardProps {
 
 export function StageAccordionCard({
   def,
+  target,
   activeRec,
   anyRec,
   isExpanded,
@@ -104,6 +182,8 @@ export function StageAccordionCard({
 }: StageAccordionCardProps) {
   const isOn = Boolean(activeRec) || def.stage === 7 || def.stage === 8;
   const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
+  const originSummary = describePolicyOrigin(target, activeRec, anyRec, def.stage, apis, routes);
+  const saveTargetPreview = describeSaveScopePreview(editScopeType, target, apis, routes);
 
   return (
     <Collapsible
@@ -141,14 +221,19 @@ export function StageAccordionCard({
           >
             <StageIcon stage={def.stage} />
           </span>
-          <span className="truncate text-sm font-semibold text-foreground">
-            {def.stage}. {def.name}
-          </span>
-          {isExpanded && isDirty && (
-            <Badge variant="warning" className="text-[10px]">
-              Unsaved
-            </Badge>
-          )}
+          <div className="flex min-w-0 flex-col">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-sm font-semibold text-foreground">
+                {def.stage}. {def.name}
+              </span>
+              {isExpanded && isDirty && (
+                <Badge variant="warning" className="text-[10px]">
+                  Unsaved
+                </Badge>
+              )}
+            </div>
+            <span className="truncate text-[11px] text-muted-foreground">{originSummary}</span>
+          </div>
         </div>
 
         <div
@@ -251,36 +336,48 @@ export function StageAccordionCard({
             </div>
 
             {/* Scope & Raw JSON Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                  <span>Scope:</span>
-                  <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} />
-                </span>
-                <Select
-                  value={editScopeType}
-                  onValueChange={(v) => onScopeSwitch(v as PolicyScopeType)}
-                >
-                  <SelectTrigger aria-label="Policy Scope" size="sm" className="h-7 w-[140px] bg-background text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="GLOBAL">GLOBAL</SelectItem>
-                    <SelectItem value="API" disabled={apis.length === 0}>
-                      API
-                    </SelectItem>
-                    <SelectItem value="RESOURCE" disabled={routes.length === 0}>
-                      RESOURCE
-                    </SelectItem>
-                    <SelectItem value="METHOD" disabled={routes.length === 0}>
-                      METHOD
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
+            <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <span>Save to Scope:</span>
+                    <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} />
+                  </span>
+                  <Select
+                    value={def.stage === 1 ? "GLOBAL" : editScopeType}
+                    disabled={def.stage === 1}
+                    onValueChange={(v) => onScopeSwitch(v as PolicyScopeType)}
+                  >
+                    <SelectTrigger
+                      aria-label="Policy Scope"
+                      size="sm"
+                      className="h-7 w-[225px] bg-background text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="GLOBAL">GLOBAL — All APIs &amp; routes</SelectItem>
+                      <SelectItem value="API" disabled={apis.length === 0}>
+                        API — Entire API
+                      </SelectItem>
+                      <SelectItem value="RESOURCE" disabled={routes.length === 0}>
+                        RESOURCE — All methods on path
+                      </SelectItem>
+                      <SelectItem value="METHOD" disabled={routes.length === 0}>
+                        METHOD — Single method + path
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button type="button" size="xs" variant="outline" onClick={onToggleRawJson}>
+                  {rawJsonMode ? "Form View" : "Raw JSON"}
+                </Button>
               </div>
-              <Button type="button" size="xs" variant="outline" onClick={onToggleRawJson}>
-                {rawJsonMode ? "Form View" : "Raw JSON"}
-              </Button>
+              <div className="text-[11px] text-muted-foreground">
+                Will apply to:{" "}
+                <span className="font-medium text-foreground">{saveTargetPreview}</span>
+                {def.stage === 1 && " (Stage 1 Threat Protection is always Global)"}
+              </div>
             </div>
 
             {rawJsonMode ? (

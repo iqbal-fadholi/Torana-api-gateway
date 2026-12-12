@@ -32,6 +32,7 @@ import {
 } from "../types";
 import { InspectorPanel } from "./InspectorPanel";
 import { StageAccordionCard } from "./StageAccordionCard";
+import { TargetContextCard } from "./TargetContextCard";
 import {
   SCOPE_RANK,
   defaultScopeForTarget,
@@ -63,6 +64,8 @@ export interface PolicyDesignerProps {
   onTogglePolicy: (policy: PolicyRecord) => Promise<void>;
   onDeletePolicy: (policyId: string) => Promise<void>;
   onRefreshPreview: () => Promise<void>;
+  onChangeTarget?: (target: DesignerTarget) => void;
+  onOpenConsumers?: () => void;
   onOpenPlayground?: (route: RouteRecord | null) => void;
 }
 
@@ -81,6 +84,8 @@ export default function PolicyDesigner({
   onTogglePolicy,
   onDeletePolicy,
   onRefreshPreview,
+  onChangeTarget,
+  onOpenConsumers,
   onOpenPlayground,
 }: PolicyDesignerProps) {
   const conflictCount = preview ? (preview.valid ? 0 : preview.errors.length) : 0;
@@ -148,6 +153,20 @@ export default function PolicyDesigner({
     () => (target.kind === "ROUTE" ? routes.find((r) => r.id === target.routeId) ?? null : null),
     [routes, target]
   );
+
+  const targetSummaryLabel = useMemo(() => {
+    if (target.kind === "GLOBAL") {
+      return `Global (all ${apis.length} APIs · ${routes.length} routes)`;
+    }
+    if (target.kind === "API") {
+      const api = apis.find((a) => a.id === target.apiId);
+      return api ? `API · ${api.name} (${api.basePath})` : "API";
+    }
+    if (activeRouteObj) {
+      return `${activeRouteObj.method} ${activeRouteObj.pathPattern}`;
+    }
+    return "Route";
+  }, [activeRouteObj, apis, routes.length, target]);
 
   const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
   const [editScopeType, setEditScopeType] = useState<PolicyScopeType>("METHOD");
@@ -623,6 +642,16 @@ export default function PolicyDesigner({
           </div>
         </div>
 
+        {/* Active Target Context & Scope Switcher */}
+        <TargetContextCard
+          env={env}
+          apis={apis}
+          routes={routes}
+          target={target}
+          onChangeTarget={onChangeTarget}
+          onOpenConsumers={onOpenConsumers}
+        />
+
         {/* 1-Click Presets */}
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2"
@@ -700,6 +729,7 @@ export default function PolicyDesigner({
               <StageAccordionCard
                 key={def.stage}
                 def={def}
+                target={target}
                 activeRec={info?.enabledWinning ?? null}
                 anyRec={info?.primaryRecord ?? null}
                 isExpanded={expandedStage === def.stage}
@@ -743,6 +773,7 @@ export default function PolicyDesigner({
       {/* Right Guide, Effective JSON & Diff Inspector */}
       <InspectorPanel
         env={env}
+        targetSummary={targetSummaryLabel}
         inspectorTab={inspectorTab}
         onTabChange={setInspectorTab}
         selectedStage={selectedStage}

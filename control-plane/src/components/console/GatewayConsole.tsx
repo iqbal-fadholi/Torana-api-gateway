@@ -751,6 +751,8 @@ export default function GatewayConsole({
               onTogglePolicy={handleTogglePolicy}
               onDeletePolicy={handleDeletePolicy}
               onRefreshPreview={() => refreshPreview(env, activeActor)}
+              onChangeTarget={setDesignerTarget}
+              onOpenConsumers={() => setNav("consumers")}
               onOpenPlayground={(rt) => {
                 setPlaygroundRoute(rt);
                 setPlaygroundOpen(true);

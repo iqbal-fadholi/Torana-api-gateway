@@ -14,7 +14,6 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -38,6 +37,7 @@ import {
 
 interface InspectorPanelProps {
   env: EnvName;
+  targetSummary?: string;
   inspectorTab: "guide" | "effective" | "diff";
   onTabChange: (tab: "guide" | "effective" | "diff") => void;
   selectedStage: number;
@@ -59,6 +59,7 @@ interface InspectorPanelProps {
 
 export function InspectorPanel({
   env,
+  targetSummary,
   inspectorTab,
   onTabChange,
   selectedStage,
@@ -80,30 +81,30 @@ export function InspectorPanel({
   const [copiedJson, setCopiedJson] = useState(false);
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-t bg-zinc-50/50 xl:w-[420px] xl:border-t-0 xl:border-l">
+    <aside className="flex w-full min-w-0 shrink-0 flex-col border-t bg-zinc-50/50 xl:w-[420px] xl:border-t-0 xl:border-l">
       <Tabs
         value={inspectorTab}
         onValueChange={(v) => onTabChange(v as "guide" | "effective" | "diff")}
-        className="flex h-full flex-col gap-0"
+        className="flex h-full min-w-0 flex-col gap-0"
       >
         <div className="border-b bg-background px-3 py-2.5">
           <TabsList
             aria-label="Effective Policy Inspector"
             className="grid w-full grid-cols-3"
           >
-            <TabsTrigger value="guide">
-              <BookOpen className="size-3.5" aria-hidden="true" />
-              <span>Guide</span>
+            <TabsTrigger value="guide" className="min-w-0">
+              <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Guide</span>
             </TabsTrigger>
-            <TabsTrigger value="effective">
-              <Code2 className="size-3.5" aria-hidden="true" />
-              <span>Effective JSON</span>
+            <TabsTrigger value="effective" className="min-w-0">
+              <Code2 className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Effective JSON</span>
             </TabsTrigger>
-            <TabsTrigger value="diff">
-              <GitCompare className="size-3.5" aria-hidden="true" />
-              <span>Diff</span>
+            <TabsTrigger value="diff" className="min-w-0">
+              <GitCompare className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Diff</span>
               {diffSummary.hasChanges && (
-                <Badge variant="secondary" className="ml-0.5 px-1 py-0 text-[10px] font-mono">
+                <Badge variant="secondary" className="ml-0.5 shrink-0 px-1 py-0 text-[10px] font-mono">
                   +{diffSummary.added}/-{diffSummary.removed}
                 </Badge>
               )}
@@ -111,7 +112,7 @@ export function InspectorPanel({
           </TabsList>
         </div>
 
-        <ScrollArea className="flex-1 p-4">
+        <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4">
           <TabsContent value="guide" className="mt-0 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{activeStageGuide.title}</h2>
@@ -260,13 +261,14 @@ export function InspectorPanel({
             <DryRunSimulator route={activeRouteObj} stageConfigs={liveStageConfigs} />
           </TabsContent>
 
-          <TabsContent value="effective" className="mt-0 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
+          <TabsContent value="effective" className="mt-0 flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Compiled Effective Policy</h2>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
+                className="shrink-0"
                 onClick={() => {
                   const text = JSON.stringify(effectivePreviewData ?? preview ?? {}, null, 2);
                   void navigator.clipboard?.writeText(text);
@@ -278,27 +280,33 @@ export function InspectorPanel({
                 <span>{copiedJson ? "Copied" : "Copy JSON"}</span>
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Environment: <strong className="text-foreground">{env}</strong> · Precedence:{" "}
+            {targetSummary && (
+              <div className="truncate rounded-md border bg-background px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                Inspecting:{" "}
+                <strong className="font-mono font-semibold text-foreground">{targetSummary}</strong>
+              </div>
+            )}
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Env: <strong className="text-foreground">{env}</strong> · Precedence:{" "}
               <code className="font-mono text-[11px] text-foreground">
                 Global &gt; Method &gt; Resource &gt; API
               </code>
             </p>
-            <ScrollArea className="max-h-[calc(100vh-220px)] rounded-lg border bg-zinc-950">
+            <div className="max-h-[calc(100vh-240px)] w-full overflow-auto rounded-lg border bg-zinc-950">
               <pre className="p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
                 {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
               </pre>
-            </ScrollArea>
+            </div>
           </TabsContent>
 
-          <TabsContent value="diff" className="mt-0 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
+          <TabsContent value="diff" className="mt-0 flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">Draft vs Published Diff</h2>
-              <Badge variant="outline" className="text-[11px]">
+              <Badge variant="outline" className="shrink-0 text-[11px]">
                 {latestSnapshot ? `Published v${latestSnapshot.version}` : "No snapshot yet"}
               </Badge>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               Comparing{" "}
               {latestSnapshot ? `published v${latestSnapshot.version}` : "empty baseline"} against{" "}
               <strong className="text-foreground">{env}</strong> draft preview ({diffSummary.added}{" "}
@@ -309,12 +317,12 @@ export function InspectorPanel({
                 No differences between published snapshot and draft preview.
               </div>
             ) : (
-              <ScrollArea
+              <div
                 role="region"
                 aria-label="Effective policy line diff"
-                className="max-h-[calc(100vh-220px)] rounded-lg border bg-zinc-950"
+                className="max-h-[calc(100vh-240px)] w-full overflow-auto rounded-lg border bg-zinc-950"
               >
-                <div className="p-3 font-mono text-[11px] leading-5 text-zinc-100">
+                <div className="min-w-max p-3 font-mono text-[11px] leading-5 text-zinc-100">
                   {diffSummary.lines.map((entry, idx) => (
                     <div
                       key={idx}
@@ -331,10 +339,10 @@ export function InspectorPanel({
                     </div>
                   ))}
                 </div>
-              </ScrollArea>
+              </div>
             )}
           </TabsContent>
-        </ScrollArea>
+        </div>
       </Tabs>
     </aside>
   );

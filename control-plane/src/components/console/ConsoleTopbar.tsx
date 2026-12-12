@@ -21,13 +21,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { MethodBadge } from "@/components/ui/method-badge";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
@@ -42,19 +35,6 @@ import type {
   RouteRecord,
   UserProfileRecord,
 } from "../types";
-
-function encodeTarget(target: DesignerTarget): string {
-  if (target.kind === "GLOBAL") return "GLOBAL";
-  if (target.kind === "API") return `API:${target.apiId}`;
-  return `ROUTE:${target.routeId}`;
-}
-
-function decodeTarget(value: string): DesignerTarget {
-  if (value === "GLOBAL") return { kind: "GLOBAL" };
-  if (value.startsWith("API:")) return { kind: "API", apiId: value.slice(4) };
-  if (value.startsWith("ROUTE:")) return { kind: "ROUTE", routeId: value.slice(6) };
-  return { kind: "GLOBAL" };
-}
 
 function getUserInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -131,6 +111,14 @@ export function ConsoleTopbar({
   onSignOut,
 }: ConsoleTopbarProps) {
   const displayName = currentUser?.displayName || activeActor;
+  const activeApiForBreadcrumb =
+    designerTarget.kind === "API"
+      ? apis.find((a) => a.id === designerTarget.apiId) ?? null
+      : activeRoute
+        ? apis.find((a) => a.id === activeRoute.apiId) ?? null
+        : null;
+  void routes;
+  void onChangeTarget;
 
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs">
@@ -147,40 +135,49 @@ export function ConsoleTopbar({
               </BreadcrumbItem>
               <BreadcrumbSeparator className="hidden sm:inline-flex" />
               <BreadcrumbItem>
-                <Select
-                  value={encodeTarget(designerTarget)}
-                  onValueChange={(v) => onChangeTarget(decodeTarget(v))}
-                >
-                  <SelectTrigger
-                    aria-label="Target Route or Scope"
-                    size="sm"
-                    className="h-8 max-w-[260px] border-transparent bg-transparent px-2 font-semibold text-foreground shadow-none hover:border-border hover:bg-muted/50"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="GLOBAL">Global Gateway Defaults</SelectItem>
-                    {apis.map((api) => (
-                      <SelectItem key={`api-${api.id}`} value={`API:${api.id}`}>
-                        API · {api.name} ({api.basePath})
-                      </SelectItem>
-                    ))}
-                    {routes.map((route) => (
-                      <SelectItem key={`rt-${route.id}`} value={`ROUTE:${route.id}`}>
-                        {route.method} {route.pathPattern}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BreadcrumbItem>
-              <BreadcrumbItem>
                 {activeRoute ? (
                   <MethodBadge method={activeRoute.method} />
                 ) : designerTarget.kind === "API" ? (
-                  <Badge variant="secondary">API</Badge>
+                  <Badge
+                    variant="outline"
+                    className="border-sky-200 bg-sky-50 font-mono text-[11px] font-semibold text-sky-700"
+                  >
+                    API
+                  </Badge>
                 ) : (
-                  <Badge variant="secondary">GLOBAL</Badge>
+                  <Badge
+                    variant="outline"
+                    className="border-violet-200 bg-violet-50 font-mono text-[11px] font-semibold text-violet-700"
+                  >
+                    GLOBAL
+                  </Badge>
                 )}
+              </BreadcrumbItem>
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbPage
+                  className={cn(
+                    "max-w-[260px] truncate sm:max-w-[340px]",
+                    activeRoute && "font-mono text-xs"
+                  )}
+                  title={
+                    activeRoute
+                      ? `${activeRoute.method} ${activeRoute.pathPattern}`
+                      : activeApiForBreadcrumb
+                        ? activeApiForBreadcrumb.name
+                        : "Global Gateway Defaults"
+                  }
+                >
+                  {activeRoute
+                    ? activeRoute.pathPattern
+                    : activeApiForBreadcrumb
+                      ? activeApiForBreadcrumb.name
+                      : "Global Gateway Defaults"}
+                </BreadcrumbPage>
+              </BreadcrumbItem>
+              <BreadcrumbItem className="hidden md:inline-flex">
+                <Badge variant="secondary" className="text-[11px]">
+                  {env}
+                </Badge>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
