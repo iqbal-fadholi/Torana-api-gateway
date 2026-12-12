@@ -274,9 +274,9 @@ export default function GatewayConsole({
       }
       setSystemHealth((sysJ.data ?? null) as SystemHealthState | null);
 
-      if (loadedApis.length > 0 && !selectedApiId) {
-        setSelectedApiId(loadedApis[0].id);
-      }
+      setSelectedApiId((prev) =>
+        prev && loadedApis.some((a) => a.id === prev) ? prev : ""
+      );
 
       setDesignerTarget((prev) => {
         if (prev.kind === "ROUTE" && loadedRoutes.some((r) => r.id === prev.routeId)) {
@@ -299,7 +299,7 @@ export default function GatewayConsole({
         `Failed to load control plane data: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-  }, [activeActor, analyticsFilters, env, refreshPreview, selectedApiId]);
+  }, [activeActor, analyticsFilters, env, refreshPreview]);
 
   useEffect(() => {
     try {
@@ -775,13 +775,27 @@ export default function GatewayConsole({
                 setPlaygroundRoute(rt);
                 setPlaygroundOpen(true);
               }}
-              onCreateApi={async ({ name, slug, basePath }) => {
+              onCreateApi={async ({ name, slug, basePath, protocol, version, status }) => {
                 try {
                   await apiCall("/api/v1/apis", {
                     method: "POST",
-                    body: JSON.stringify({ name, slug, basePath, status: "ACTIVE" }),
+                    body: JSON.stringify({ name, slug, basePath, protocol, version, status }),
                   });
                   toast.success(`API "${name}" created.`);
+                  await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onUpdateApiStatus={async ({ apiId, status }) => {
+                try {
+                  await apiCall(`/api/v1/apis/${apiId}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ status }),
+                  });
+                  toast.success(`API status updated to ${status}.`);
                   await loadAll();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
@@ -790,6 +804,9 @@ export default function GatewayConsole({
               onDeleteApi={async (apiId) => {
                 try {
                   await apiCall(`/api/v1/apis/${apiId}`, { method: "DELETE" });
+                  if (selectedApiId === apiId) {
+                    setSelectedApiId("");
+                  }
                   toast.success("API deleted.");
                   await loadAll();
                 } catch (err) {
