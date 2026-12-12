@@ -345,56 +345,87 @@ export function compileSnapshotFromInputs(params: {
     let identifyAndAuthorize: RouteSpec["effective_policy"]["identify_and_authorize"];
     if (authPolicies.length > 0) {
       const winner = authPolicies[authPolicies.length - 1].configJson;
-      identifyAndAuthorize = {
-        methods: Array.isArray(winner.methods)
+      const methods: NonNullable<
+        RouteSpec["effective_policy"]["identify_and_authorize"]
+      >["methods"] =
+        Array.isArray(winner.methods) && winner.methods.length > 0
           ? (winner.methods as NonNullable<
               RouteSpec["effective_policy"]["identify_and_authorize"]
             >["methods"])
-          : ["API_KEY"],
-        lookup_mode:
-          (winner.lookup_mode as NonNullable<
-            RouteSpec["effective_policy"]["identify_and_authorize"]
-          >["lookup_mode"]) ?? "REGISTERED_APPS",
-        api_key_header:
-          typeof winner.api_key_header === "string"
-            ? winner.api_key_header
-            : undefined,
-        jwks_uri:
-          typeof winner.jwks_uri === "string" ? winner.jwks_uri : undefined,
-        jwt_issuer:
-          typeof winner.jwt_issuer === "string" ? winner.jwt_issuer : undefined,
-        jwt_audience:
-          typeof winner.jwt_audience === "string" ? winner.jwt_audience : undefined,
-        allowed_app_ids: Array.isArray(winner.allowed_app_ids)
-          ? winner.allowed_app_ids.filter((id): id is string => typeof id === "string")
-          : [],
-        ...(winner.basic_users !== null && typeof winner.basic_users === "object"
-          ? {
-              basic_users: Object.fromEntries(
-                Object.entries(winner.basic_users as Record<string, unknown>).filter(
-                  (entry): entry is [string, string] => typeof entry[1] === "string"
-                )
-              ),
-            }
-          : {}),
-        ...(Array.isArray(winner.allowed_ips)
-          ? {
-              allowed_ips: winner.allowed_ips.filter(
-                (ip): ip is string => typeof ip === "string" && ip.trim().length > 0
-              ),
-            }
-          : {}),
-        ...(Array.isArray(winner.required_scopes)
-          ? {
-              required_scopes: winner.required_scopes.filter(
-                (s): s is string => typeof s === "string" && s.trim().length > 0
-              ),
-            }
-          : {}),
-        ...(winner.required_claims !== null &&
+          : ["API_KEY"];
+
+      const hasApiKey = methods.includes("API_KEY");
+      const hasTokenAuth = methods.includes("JWT") || methods.includes("OAUTH2");
+      const hasBasic = methods.includes("BASIC");
+      const hasIp = methods.includes("IP");
+      const isIpOnly = hasIp && !hasApiKey && !hasTokenAuth && !hasBasic;
+
+      const nonEmptyString = (val: unknown): string | undefined =>
+        typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined;
+
+      const apiKeyHeader = hasApiKey ? nonEmptyString(winner.api_key_header) : undefined;
+      const jwksUri = hasTokenAuth ? nonEmptyString(winner.jwks_uri) : undefined;
+      const jwtIssuer = hasTokenAuth ? nonEmptyString(winner.jwt_issuer) : undefined;
+      const jwtAudience = hasTokenAuth ? nonEmptyString(winner.jwt_audience) : undefined;
+
+      const basicUsersEntries =
+        hasBasic &&
+        winner.basic_users !== null &&
+        typeof winner.basic_users === "object" &&
+        !Array.isArray(winner.basic_users)
+          ? Object.entries(winner.basic_users as Record<string, unknown>).filter(
+              (entry): entry is [string, string] =>
+                entry[0].trim().length > 0 &&
+                typeof entry[1] === "string" &&
+                entry[1].trim().length > 0
+            )
+          : [];
+
+      const allowedIps = Array.isArray(winner.allowed_ips)
+        ? winner.allowed_ips
+            .filter((ip): ip is string => typeof ip === "string" && ip.trim().length > 0)
+            .map((ip) => ip.trim())
+        : [];
+
+      const requiredScopes =
+        hasTokenAuth && Array.isArray(winner.required_scopes)
+          ? winner.required_scopes
+              .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              .map((s) => s.trim())
+          : [];
+
+      const requiredClaimsEntries =
+        hasTokenAuth &&
+        winner.required_claims !== null &&
         typeof winner.required_claims === "object" &&
         !Array.isArray(winner.required_claims)
-          ? { required_claims: winner.required_claims as Record<string, unknown> }
+          ? Object.entries(winner.required_claims as Record<string, unknown>).filter(
+              ([k]) => k.trim().length > 0
+            )
+          : [];
+
+      identifyAndAuthorize = {
+        methods,
+        lookup_mode: isIpOnly
+          ? "DEFAULT_APP"
+          : ((winner.lookup_mode as NonNullable<
+              RouteSpec["effective_policy"]["identify_and_authorize"]
+            >["lookup_mode"]) ?? "REGISTERED_APPS"),
+        ...(apiKeyHeader ? { api_key_header: apiKeyHeader } : {}),
+        ...(jwksUri ? { jwks_uri: jwksUri } : {}),
+        ...(jwtIssuer ? { jwt_issuer: jwtIssuer } : {}),
+        ...(jwtAudience ? { jwt_audience: jwtAudience } : {}),
+        allowed_app_ids:
+          !isIpOnly && Array.isArray(winner.allowed_app_ids)
+            ? winner.allowed_app_ids.filter((id): id is string => typeof id === "string")
+            : [],
+        ...(basicUsersEntries.length > 0
+          ? { basic_users: Object.fromEntries(basicUsersEntries) }
+          : {}),
+        ...(allowedIps.length > 0 ? { allowed_ips: allowedIps } : {}),
+        ...(requiredScopes.length > 0 ? { required_scopes: requiredScopes } : {}),
+        ...(requiredClaimsEntries.length > 0
+          ? { required_claims: Object.fromEntries(requiredClaimsEntries) }
           : {}),
       };
     }

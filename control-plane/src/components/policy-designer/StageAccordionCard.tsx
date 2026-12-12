@@ -146,6 +146,7 @@ interface StageAccordionCardProps {
   onRawJsonChange: (text: string) => void;
   onPriorityChange: (priority: number) => void;
   onUpdateDraft: (patch: Record<string, unknown>) => void;
+  onReplaceDraft: (nextConfig: Record<string, unknown>) => void;
   onEditEnabledChange: (enabled: boolean) => void;
   onDeletePolicy: (policyId: string) => Promise<void>;
   onCancelInspector: () => void;
@@ -184,6 +185,7 @@ export function StageAccordionCard({
   onRawJsonChange,
   onPriorityChange,
   onUpdateDraft,
+  onReplaceDraft,
   onEditEnabledChange,
   onDeletePolicy,
   onCancelInspector,
@@ -543,6 +545,7 @@ export function StageAccordionCard({
                 apps={apps}
                 guidedMode={guidedMode}
                 onUpdate={onUpdateDraft}
+                onReplace={onReplaceDraft}
               />
             )}
 

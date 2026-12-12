@@ -1,6 +1,7 @@
 "use client";
 
-import { Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { KeyRound, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,7 +15,11 @@ import {
 import { Switch } from "@/components/ui/switch";
 import HelpTooltip from "../HelpTooltip";
 import { DEFAULT_UPSTREAM_URL, type ApplicationRecord } from "../types";
-import { methodsToPreset, presetToMethods, type AuthPreset } from "./utils";
+import {
+  getAuthMethodCapabilities,
+  normalizeStage3Config,
+  type AuthPreset,
+} from "./utils";
 
 interface StageStructuredFormProps {
   stage: number;
@@ -22,6 +27,567 @@ interface StageStructuredFormProps {
   apps: ApplicationRecord[];
   guidedMode: boolean;
   onUpdate: (patch: Record<string, unknown>) => void;
+  onReplace?: (nextConfig: Record<string, unknown>) => void;
+}
+
+function parseCommaList(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function CommaListInput({
+  values,
+  placeholder,
+  ariaLabel,
+  onChangeValues,
+}: {
+  values: string[];
+  placeholder?: string;
+  ariaLabel?: string;
+  onChangeValues: (next: string[]) => void;
+}) {
+  const joined = values.join(", ");
+  const [text, setText] = useState(joined);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(joined);
+    }
+  }, [focused, joined]);
+
+  return (
+    <Input
+      aria-label={ariaLabel}
+      className="font-mono text-xs"
+      placeholder={placeholder}
+      value={focused ? text : joined}
+      onFocus={() => {
+        setText(joined);
+        setFocused(true);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        setText(parseCommaList(text).join(", "));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        onChangeValues(parseCommaList(raw));
+      }}
+    />
+  );
+}
+
+async function sha256HexBrowser(raw: string): Promise<string | null> {
+  if (typeof globalThis.crypto?.subtle?.digest !== "function") return null;
+  const bytes = new TextEncoder().encode(raw);
+  const hashBuffer = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `sha256:${hex}`;
+}
+
+function Stage3IdentifyAuthorizeForm({
+  config,
+  apps,
+  guidedMode,
+  onUpdate,
+  onReplace,
+}: {
+  config: Record<string, unknown>;
+  apps: ApplicationRecord[];
+  guidedMode: boolean;
+  onUpdate: (patch: Record<string, unknown>) => void;
+  onReplace?: (nextConfig: Record<string, unknown>) => void;
+}) {
+  const caps = getAuthMethodCapabilities(config.methods);
+  const lookupMode = String(config.lookup_mode ?? "REGISTERED_APPS");
+  const allowedAppIds = Array.isArray(config.allowed_app_ids)
+    ? config.allowed_app_ids.map(String).filter(Boolean)
+    : [];
+  const requiredScopes = Array.isArray(config.required_scopes)
+    ? config.required_scopes.map(String).filter(Boolean)
+    : [];
+  const requiredClaimsObj =
+    config.required_claims &&
+    typeof config.required_claims === "object" &&
+    !Array.isArray(config.required_claims)
+      ? (config.required_claims as Record<string, unknown>)
+      : {};
+  const claimEntries = Object.entries(requiredClaimsObj);
+
+  const basicUsersObj =
+    config.basic_users &&
+    typeof config.basic_users === "object" &&
+    !Array.isArray(config.basic_users)
+      ? (config.basic_users as Record<string, string>)
+      : {};
+  const basicUserEntries = Object.entries(basicUsersObj);
+
+  const allowedIps = Array.isArray(config.allowed_ips)
+    ? config.allowed_ips.map(String).filter(Boolean)
+    : [];
+
+  const [ipRestrictionEnabled, setIpRestrictionEnabled] = useState(allowedIps.length > 0);
+  const prevPresetRef = useRef(caps.preset);
+  useEffect(() => {
+    if (prevPresetRef.current !== caps.preset) {
+      prevPresetRef.current = caps.preset;
+      setIpRestrictionEnabled(allowedIps.length > 0);
+    } else if (allowedIps.length > 0) {
+      setIpRestrictionEnabled(true);
+    }
+  }, [caps.preset, allowedIps.length]);
+
+  const isOauthOnly = caps.hasOauth2 && !caps.hasJwt;
+  const showOptionalIpSection = !caps.hasIp && (ipRestrictionEnabled || allowedIps.length > 0);
+
+  function handlePresetChange(nextPreset: AuthPreset) {
+    const nextConfig = normalizeStage3Config(config, nextPreset);
+    const nextIps = Array.isArray(nextConfig.allowed_ips) ? nextConfig.allowed_ips : [];
+    setIpRestrictionEnabled(nextIps.length > 0);
+    if (onReplace) {
+      onReplace(nextConfig);
+    } else {
+      onUpdate(nextConfig);
+    }
+  }
+
+  function handleLookupModeChange(nextLookupMode: string) {
+    if (nextLookupMode === "REGISTERED_APPS") {
+      onUpdate({
+        lookup_mode: nextLookupMode,
+        allowed_app_ids: allowedAppIds,
+      });
+    } else {
+      onUpdate({
+        lookup_mode: nextLookupMode,
+        allowed_app_ids: undefined,
+      });
+    }
+  }
+
+  function toggleAllowedAppId(appId: string) {
+    const next = allowedAppIds.includes(appId)
+      ? allowedAppIds.filter((id) => id !== appId)
+      : [...allowedAppIds, appId];
+    onUpdate({ allowed_app_ids: next });
+  }
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      {/* Row 1: Authorization Type (+ Lookup Mode when applicable) */}
+      <div
+        className={
+          caps.usesLookupMode ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "grid grid-cols-1 gap-3"
+        }
+      >
+        <div className="grid gap-1.5">
+          <Label>
+            <span>Authorization Type</span>
+            <HelpTooltip fieldKey="auth_methods" guidedMode={guidedMode} />
+          </Label>
+          <Select value={caps.preset} onValueChange={(v) => handlePresetChange(v as AuthPreset)}>
+            <SelectTrigger aria-label="Authorization Type">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="JWT_API_KEY">JWT + API Key</SelectItem>
+              <SelectItem value="API_KEY">API Key</SelectItem>
+              <SelectItem value="JWT">JWT (JWKS)</SelectItem>
+              <SelectItem value="OAUTH2">OAuth2 / OIDC</SelectItem>
+              <SelectItem value="BASIC">HTTP Basic</SelectItem>
+              <SelectItem value="IP">IP Allowlist (CIDR)</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        {caps.usesLookupMode && (
+          <div className="grid gap-1.5">
+            <Label>
+              <span>Lookup Mode</span>
+              <HelpTooltip fieldKey="lookup_mode" guidedMode={guidedMode} />
+            </Label>
+            <Select value={lookupMode} onValueChange={handleLookupModeChange}>
+              <SelectTrigger aria-label="Lookup Mode">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="REGISTERED_APPS">REGISTERED_APPS</SelectItem>
+                <SelectItem value="GLOBAL_APPS">GLOBAL_APPS</SelectItem>
+                <SelectItem value="DEFAULT_APP">DEFAULT_APP</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+
+      {/* API Key Parameters */}
+      {caps.hasApiKey && (
+        <div className="grid gap-1.5">
+          <Label>
+            <span>API Key Header</span>
+            <HelpTooltip fieldKey="api_key_header" guidedMode={guidedMode} />
+          </Label>
+          <Input
+            aria-label="API Key Header"
+            className="font-mono text-xs"
+            placeholder="X-API-Key"
+            value={String(config.api_key_header ?? "X-API-Key")}
+            onChange={(e) => onUpdate({ api_key_header: e.target.value })}
+          />
+        </div>
+      )}
+
+      {/* JWT / OAuth2 (OIDC) Token Parameters */}
+      {caps.hasTokenAuth && (
+        <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3">
+          <div className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+            {isOauthOnly ? "OAuth2 / OIDC Token Validation" : "JWT Token Validation"}
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label>
+              <span>{isOauthOnly ? "OIDC / OAuth2 JWKS URL" : "JWT JWKS URL"}</span>
+              <HelpTooltip fieldKey="jwks_uri" guidedMode={guidedMode} />
+            </Label>
+            <Input
+              aria-label={isOauthOnly ? "OIDC / OAuth2 JWKS URL" : "JWT JWKS URL"}
+              className="font-mono text-xs"
+              placeholder="https://auth.example.com/.well-known/jwks.json"
+              value={String(config.jwks_uri ?? "")}
+              onChange={(e) => onUpdate({ jwks_uri: e.target.value })}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label>
+                <span>{isOauthOnly ? "OIDC Issuer (iss)" : "JWT Issuer (iss)"}</span>
+                <HelpTooltip fieldKey="jwt_issuer" guidedMode={guidedMode} />
+              </Label>
+              <Input
+                aria-label={isOauthOnly ? "OIDC Issuer" : "JWT Issuer"}
+                className="font-mono text-xs"
+                placeholder="https://auth.example.com/ (optional)"
+                value={String(config.jwt_issuer ?? "")}
+                onChange={(e) =>
+                  onUpdate({
+                    jwt_issuer: e.target.value.length > 0 ? e.target.value : undefined,
+                  })
+                }
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label>
+                <span>{isOauthOnly ? "Token Audience (aud)" : "JWT Audience (aud)"}</span>
+                <HelpTooltip fieldKey="jwt_audience" guidedMode={guidedMode} />
+              </Label>
+              <Input
+                aria-label={isOauthOnly ? "Token Audience" : "JWT Audience"}
+                className="font-mono text-xs"
+                placeholder="api://orders (optional)"
+                value={String(config.jwt_audience ?? "")}
+                onChange={(e) =>
+                  onUpdate({
+                    jwt_audience: e.target.value.length > 0 ? e.target.value : undefined,
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label>
+              <span>
+                {isOauthOnly
+                  ? "Required OAuth2 Scopes (optional, comma-separated)"
+                  : "Required Scopes (optional, comma-separated)"}
+              </span>
+              <HelpTooltip fieldKey="required_scopes" guidedMode={guidedMode} />
+            </Label>
+            <CommaListInput
+              ariaLabel="Required Scopes"
+              values={requiredScopes}
+              placeholder={isOauthOnly ? "openid, orders:read" : "orders:read, orders:write"}
+              onChangeValues={(next) =>
+                onUpdate({ required_scopes: next.length > 0 ? next : undefined })
+              }
+            />
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <Label>
+              <span>Required Claims (optional)</span>
+              <HelpTooltip fieldKey="required_claims" guidedMode={guidedMode} />
+            </Label>
+            {claimEntries.map(([claimKey, claimVal], idx) => (
+              <div key={idx} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                <Input
+                  aria-label={`Claim key ${idx + 1}`}
+                  className="font-mono text-xs"
+                  placeholder="org.tier"
+                  value={claimKey}
+                  onChange={(e) => {
+                    const nextEntries = [...claimEntries];
+                    nextEntries[idx] = [e.target.value, claimVal];
+                    onUpdate({ required_claims: Object.fromEntries(nextEntries) });
+                  }}
+                />
+                <Input
+                  aria-label={`Claim value ${idx + 1}`}
+                  className="font-mono text-xs"
+                  placeholder="enterprise"
+                  value={
+                    typeof claimVal === "string" ? claimVal : JSON.stringify(claimVal ?? "")
+                  }
+                  onChange={(e) => {
+                    const nextEntries = [...claimEntries];
+                    nextEntries[idx] = [claimKey, e.target.value];
+                    onUpdate({ required_claims: Object.fromEntries(nextEntries) });
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label={`Remove claim ${claimKey || idx + 1}`}
+                  onClick={() => {
+                    const nextEntries = claimEntries.filter((_, i) => i !== idx);
+                    onUpdate({
+                      required_claims:
+                        nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined,
+                    });
+                  }}
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="w-fit"
+              onClick={() =>
+                onUpdate({
+                  required_claims: {
+                    ...requiredClaimsObj,
+                    [`claim_${claimEntries.length + 1}`]: "",
+                  },
+                })
+              }
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              <span>Add Required Claim</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* HTTP Basic Auth Credentials */}
+      {caps.hasBasic && (
+        <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <Label>
+              <span>Basic Auth Credentials</span>
+              <HelpTooltip fieldKey="basic_users" guidedMode={guidedMode} />
+            </Label>
+          </div>
+          {basicUserEntries.length === 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              No Basic Auth users configured yet. Add a username with a{" "}
+              <code className="font-mono">sha256:...</code> password hash or{" "}
+              <code className="font-mono">{"${alias.NAME}"}</code>.
+            </p>
+          )}
+          {basicUserEntries.map(([username, secretVal], idx) => {
+            const isAlreadyHashedOrAlias =
+              secretVal.startsWith("sha256:") ||
+              secretVal.startsWith("SHA256:") ||
+              secretVal.startsWith("${alias.");
+            return (
+              <div key={idx} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto] gap-2">
+                <Input
+                  aria-label={`Basic username ${idx + 1}`}
+                  className="font-mono text-xs"
+                  placeholder="svc_billing"
+                  value={username}
+                  onChange={(e) => {
+                    const nextEntries = [...basicUserEntries];
+                    nextEntries[idx] = [e.target.value, secretVal];
+                    onUpdate({ basic_users: Object.fromEntries(nextEntries) });
+                  }}
+                />
+                <Input
+                  aria-label={`Basic password hash ${idx + 1}`}
+                  className="font-mono text-xs"
+                  placeholder="sha256:<hex> or ${alias.BASIC_HASH}"
+                  value={String(secretVal ?? "")}
+                  onChange={(e) => {
+                    const nextEntries = [...basicUserEntries];
+                    nextEntries[idx] = [username, e.target.value];
+                    onUpdate({ basic_users: Object.fromEntries(nextEntries) });
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-9 px-2"
+                  disabled={!secretVal.trim() || isAlreadyHashedOrAlias}
+                  title="Compute SHA-256 digest of plaintext password locally"
+                  onClick={() => {
+                    void sha256HexBrowser(secretVal).then((digest) => {
+                      if (!digest) return;
+                      const nextEntries = [...basicUserEntries];
+                      nextEntries[idx] = [username, digest];
+                      onUpdate({ basic_users: Object.fromEntries(nextEntries) });
+                    });
+                  }}
+                >
+                  <KeyRound className="size-3" aria-hidden="true" />
+                  <span>SHA-256</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="outline"
+                  className="size-9"
+                  aria-label={`Remove basic user ${username || idx + 1}`}
+                  onClick={() => {
+                    const nextEntries = basicUserEntries.filter((_, i) => i !== idx);
+                    onUpdate({ basic_users: Object.fromEntries(nextEntries) });
+                  }}
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            );
+          })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="w-fit"
+              onClick={() =>
+                onUpdate({
+                  basic_users: {
+                    ...basicUsersObj,
+                    [`service_${basicUserEntries.length + 1}`]: "",
+                  },
+                })
+              }
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              <span>Add Basic User</span>
+            </Button>
+            <span className="text-[11px] text-muted-foreground">
+              Type a plaintext password and click <strong>SHA-256</strong> to hash locally, or use{" "}
+              <code className="font-mono">{"${alias.NAME}"}</code>.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Primary IP Allowlist (CIDR) when IP auth method is active */}
+      {caps.hasIp && (
+        <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/20 p-3">
+          <Label>
+            <span>Allowed Client IPs / CIDRs</span>
+            <HelpTooltip fieldKey="allowed_ips" guidedMode={guidedMode} />
+          </Label>
+          <CommaListInput
+            ariaLabel="Allowed Client IPs / CIDRs"
+            values={allowedIps}
+            placeholder="10.0.0.0/8, 192.168.1.50, 2001:db8::/32"
+            onChangeValues={(next) => onUpdate({ allowed_ips: next })}
+          />
+          <p className="text-[11px] text-muted-foreground">
+            Only matching IPv4/IPv6 addresses or CIDR blocks are authorized (others get HTTP 403).
+            Enable <strong>Trust X-Forwarded-For</strong> in Stage 1 if behind a proxy/CDN.
+          </p>
+        </div>
+      )}
+
+      {/* Allowed App IDs (only when Lookup Mode is REGISTERED_APPS) */}
+      {caps.usesLookupMode && lookupMode === "REGISTERED_APPS" && (
+        <div className="grid gap-1.5">
+          <Label>
+            <span>Allowed App IDs</span>
+            <HelpTooltip fieldKey="allowed_app_ids" guidedMode={guidedMode} />
+          </Label>
+          <CommaListInput
+            ariaLabel="Allowed App IDs"
+            values={allowedAppIds}
+            placeholder={apps[0]?.id ? `e.g. ${apps[0].id}` : "app_1, app_2"}
+            onChangeValues={(next) => onUpdate({ allowed_app_ids: next })}
+          />
+          {apps.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[11px] text-muted-foreground">Registered apps:</span>
+              {apps.slice(0, 6).map((app) => {
+                const selected = allowedAppIds.includes(app.id);
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => toggleAllowedAppId(app.id)}
+                    className={
+                      selected
+                        ? "rounded-md border border-indigo-300 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-800 transition-colors hover:bg-indigo-100"
+                        : "rounded-md border bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    }
+                  >
+                    {selected ? "✓ " : "+ "}
+                    {app.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Optional extra IP CIDR restriction for non-IP auth methods */}
+      {!caps.hasIp && (
+        <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/30 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span>Restrict by Client IP / CIDR (optional)</span>
+              <HelpTooltip fieldKey="allowed_ips" guidedMode={guidedMode} />
+            </div>
+            <Switch
+              aria-label="Restrict by Client IP / CIDR"
+              checked={showOptionalIpSection}
+              onCheckedChange={(checked) => {
+                setIpRestrictionEnabled(checked);
+                if (!checked) {
+                  onUpdate({ allowed_ips: undefined });
+                }
+              }}
+            />
+          </div>
+          {showOptionalIpSection && (
+            <CommaListInput
+              ariaLabel="Optional Allowed Client IPs / CIDRs"
+              values={allowedIps}
+              placeholder="10.0.0.0/8, 203.0.113.25"
+              onChangeValues={(next) =>
+                onUpdate({ allowed_ips: next.length > 0 ? next : undefined })
+              }
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function StageStructuredForm({
@@ -30,6 +596,7 @@ export function StageStructuredForm({
   apps,
   guidedMode,
   onUpdate,
+  onReplace,
 }: StageStructuredFormProps) {
   if (stage === 1) {
     const denylist = Array.isArray(config.ip_denylist)
@@ -152,128 +719,14 @@ export function StageStructuredForm({
   }
 
   if (stage === 3) {
-    const preset = methodsToPreset(config.methods);
-    const allowedAppIds = Array.isArray(config.allowed_app_ids)
-      ? config.allowed_app_ids.map(String).join(", ")
-      : "";
     return (
-      <div className="flex flex-col gap-3.5">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <Label>
-              <span>Authorization Type</span>
-              <HelpTooltip fieldKey="auth_methods" guidedMode={guidedMode} />
-            </Label>
-            <Select
-              value={preset}
-              onValueChange={(v) => onUpdate({ methods: presetToMethods(v as AuthPreset) })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="JWT_API_KEY">JWT + API Key</SelectItem>
-                <SelectItem value="API_KEY">API Key</SelectItem>
-                <SelectItem value="JWT">JWT (JWKS)</SelectItem>
-                <SelectItem value="OAUTH2">OAuth2 / OIDC</SelectItem>
-                <SelectItem value="BASIC">HTTP Basic</SelectItem>
-                <SelectItem value="IP">IP / Hostname</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label>
-              <span>Lookup Mode</span>
-              <HelpTooltip fieldKey="lookup_mode" guidedMode={guidedMode} />
-            </Label>
-            <Select
-              value={String(config.lookup_mode ?? "REGISTERED_APPS")}
-              onValueChange={(v) => onUpdate({ lookup_mode: v })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="REGISTERED_APPS">REGISTERED_APPS</SelectItem>
-                <SelectItem value="GLOBAL_APPS">GLOBAL_APPS</SelectItem>
-                <SelectItem value="DEFAULT_APP">DEFAULT_APP</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <Label>
-              <span>API Key Header</span>
-              <HelpTooltip fieldKey="api_key_header" guidedMode={guidedMode} />
-            </Label>
-            <Input
-              className="font-mono text-xs"
-              placeholder="x-api-key"
-              value={String(config.api_key_header ?? "x-api-key")}
-              onChange={(e) => onUpdate({ api_key_header: e.target.value })}
-            />
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label>
-              <span>JWT JWKS URL</span>
-              <HelpTooltip fieldKey="jwks_uri" guidedMode={guidedMode} />
-            </Label>
-            <Input
-              className="font-mono text-xs"
-              placeholder="https://auth.api.v1/keys"
-              value={String(config.jwks_uri ?? "")}
-              onChange={(e) => onUpdate({ jwks_uri: e.target.value })}
-            />
-          </div>
-        </div>
-
-        {String(config.lookup_mode ?? "REGISTERED_APPS") === "REGISTERED_APPS" && (
-          <div className="grid gap-1.5">
-            <Label>
-              <span>Allowed App IDs</span>
-              <HelpTooltip fieldKey="allowed_app_ids" guidedMode={guidedMode} />
-            </Label>
-            <Input
-              className="font-mono text-xs"
-              placeholder={apps[0]?.id ? `e.g. ${apps[0].id}` : "app_1, app_2"}
-              value={allowedAppIds}
-              onChange={(e) =>
-                onUpdate({
-                  allowed_app_ids: e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-            />
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <span className="text-xs font-medium text-foreground">
-              Enforce rate limits on failure
-            </span>
-            <Switch
-              checked={Boolean(config.enforce_rate_limits_on_failure)}
-              onCheckedChange={(checked) =>
-                onUpdate({ enforce_rate_limits_on_failure: checked })
-              }
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <span className="text-xs font-medium text-foreground">Cache verified tokens</span>
-            <Switch
-              checked={config.cache_verified_tokens !== false}
-              onCheckedChange={(checked) => onUpdate({ cache_verified_tokens: checked })}
-            />
-          </div>
-        </div>
-      </div>
+      <Stage3IdentifyAuthorizeForm
+        config={config}
+        apps={apps}
+        guidedMode={guidedMode}
+        onUpdate={onUpdate}
+        onReplace={onReplace}
+      />
     );
   }
 

@@ -4,7 +4,10 @@ import { describe, expect, it } from "vitest";
 import { compileSnapshotFromInputs, PolicyCompileError } from "@/compiler";
 import PolicyDesigner from "@/components/PolicyDesigner";
 import {
+  cleanStage3ConfigForSave,
   computeStageOverrideStatus,
+  hydrateStageDraftConfig,
+  normalizeStage3Config,
   summarizeOverridesForTarget,
 } from "@/components/policy-designer/utils";
 import type {
@@ -588,5 +591,225 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(routeHtml).toContain("Overrides API");
     expect(routeHtml).toContain("2 stages override higher level");
     expect(routeHtml).toContain("View API · Orders API");
+  });
+
+  it("adapts Stage 3 Identify & Authorize form parameters and config normalization to each Authorization Type", () => {
+    // 1. Normalization strips irrelevant fields when switching Authorization Types
+    const jwtFromMixed = normalizeStage3Config(
+      {
+        methods: ["JWT", "API_KEY"],
+        lookup_mode: "REGISTERED_APPS",
+        api_key_header: "X-API-Key",
+        jwks_uri: "https://idp.example.com/.well-known/jwks.json",
+        jwt_issuer: "https://idp.example.com/",
+        required_scopes: ["orders:read"],
+        allowed_app_ids: ["app_1"],
+        enforce_rate_limits_on_failure: true,
+        cache_verified_tokens: true,
+      },
+      "JWT"
+    );
+    expect(jwtFromMixed).toEqual({
+      methods: ["JWT"],
+      lookup_mode: "REGISTERED_APPS",
+      allowed_app_ids: ["app_1"],
+      jwks_uri: "https://idp.example.com/.well-known/jwks.json",
+      jwt_issuer: "https://idp.example.com/",
+      required_scopes: ["orders:read"],
+    });
+    expect(jwtFromMixed).not.toHaveProperty("api_key_header");
+    expect(jwtFromMixed).not.toHaveProperty("basic_users");
+    expect(jwtFromMixed).not.toHaveProperty("enforce_rate_limits_on_failure");
+    expect(jwtFromMixed).not.toHaveProperty("cache_verified_tokens");
+
+    const apiKeyFromJwt = normalizeStage3Config(jwtFromMixed, "API_KEY");
+    expect(apiKeyFromJwt).toEqual({
+      methods: ["API_KEY"],
+      lookup_mode: "REGISTERED_APPS",
+      allowed_app_ids: ["app_1"],
+      api_key_header: "X-API-Key",
+    });
+    expect(apiKeyFromJwt).not.toHaveProperty("jwks_uri");
+    expect(apiKeyFromJwt).not.toHaveProperty("jwt_issuer");
+    expect(apiKeyFromJwt).not.toHaveProperty("required_scopes");
+
+    const basicFromApiKey = normalizeStage3Config(apiKeyFromJwt, "BASIC");
+    expect(basicFromApiKey).toEqual({
+      methods: ["BASIC"],
+      lookup_mode: "REGISTERED_APPS",
+      allowed_app_ids: ["app_1"],
+      basic_users: {},
+    });
+    expect(basicFromApiKey).not.toHaveProperty("api_key_header");
+    expect(basicFromApiKey).not.toHaveProperty("jwks_uri");
+
+    const ipFromBasic = normalizeStage3Config(
+      { ...basicFromApiKey, basic_users: { svc: "sha256:abc" } },
+      "IP"
+    );
+    expect(ipFromBasic).toEqual({
+      methods: ["IP"],
+      allowed_ips: [],
+    });
+    expect(ipFromBasic).not.toHaveProperty("lookup_mode");
+    expect(ipFromBasic).not.toHaveProperty("allowed_app_ids");
+    expect(ipFromBasic).not.toHaveProperty("basic_users");
+    expect(ipFromBasic).not.toHaveProperty("api_key_header");
+    expect(ipFromBasic).not.toHaveProperty("jwks_uri");
+
+    // Hydrating an existing JWT-only record does not leak default api_key_header
+    const hydratedJwt = hydrateStageDraftConfig(
+      3,
+      {
+        methods: ["JWT", "API_KEY"],
+        lookup_mode: "REGISTERED_APPS",
+        api_key_header: "X-API-Key",
+        jwks_uri: "https://default.example/keys",
+        allowed_app_ids: [],
+      },
+      {
+        methods: ["JWT"],
+        lookup_mode: "GLOBAL_APPS",
+        jwks_uri: "https://real-idp.example/jwks.json",
+      }
+    );
+    expect(hydratedJwt).toEqual({
+      methods: ["JWT"],
+      lookup_mode: "GLOBAL_APPS",
+      jwks_uri: "https://real-idp.example/jwks.json",
+    });
+    expect(hydratedJwt).not.toHaveProperty("api_key_header");
+
+    // Cleaning before save strips blank optional strings & blank claims/users
+    const cleaned = cleanStage3ConfigForSave({
+      methods: ["JWT"],
+      lookup_mode: "GLOBAL_APPS",
+      jwks_uri: "  https://idp.example/jwks.json  ",
+      jwt_issuer: "   ",
+      jwt_audience: "",
+      required_claims: { "": "ignored", "org.tier": "enterprise" },
+    });
+    expect(cleaned).toEqual({
+      methods: ["JWT"],
+      lookup_mode: "GLOBAL_APPS",
+      jwks_uri: "https://idp.example/jwks.json",
+      required_claims: { "org.tier": "enterprise" },
+    });
+
+    // 2. SSR render check for every Authorization Type
+    const renderStage3WithConfig = (configJson: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        React.createElement(PolicyDesigner, {
+          env: "DEV",
+          apis: [sampleApi],
+          routes: [sampleRoute],
+          policies: [
+            {
+              id: "pol_s3_test",
+              scopeType: "METHOD",
+              scopeId: sampleRoute.id,
+              stage: 3,
+              policyType: "IDENTIFY_AND_AUTHORIZE",
+              configJson,
+              enabled: true,
+              priority: 0,
+            },
+          ],
+          apps: [
+            {
+              id: "app_mobile",
+              name: "Mobile App",
+              status: "ACTIVE",
+              apiKeyHash: "sha256:abc",
+            },
+          ],
+          target: { kind: "ROUTE", routeId: sampleRoute.id },
+          focusStage: { stage: 3, token: 10 },
+          preview: { valid: true, errors: [] },
+          busy: false,
+          onSavePolicy: async () => {},
+          onTogglePolicy: async () => {},
+          onDeletePolicy: async () => {},
+          onRefreshPreview: async () => {},
+        })
+      );
+
+    // JWT only: shows JWT fields, hides API Key Header & Basic Auth Credentials
+    const jwtHtml = renderStage3WithConfig({
+      methods: ["JWT"],
+      lookup_mode: "REGISTERED_APPS",
+      jwks_uri: "https://idp.example/jwks.json",
+    });
+    expect(jwtHtml).toContain("JWT JWKS URL");
+    expect(jwtHtml).toContain("JWT Issuer (iss)");
+    expect(jwtHtml).toContain("JWT Audience (aud)");
+    expect(jwtHtml).toContain("Required Scopes");
+    expect(jwtHtml).toContain("Required Claims");
+    expect(jwtHtml).toContain("Allowed App IDs");
+    expect(jwtHtml).not.toContain("API Key Header");
+    expect(jwtHtml).not.toContain("Basic Auth Credentials");
+
+    // API Key only: shows API Key Header, hides JWT/OIDC & Basic fields
+    const apiKeyHtml = renderStage3WithConfig({
+      methods: ["API_KEY"],
+      lookup_mode: "REGISTERED_APPS",
+      api_key_header: "X-API-Key",
+    });
+    expect(apiKeyHtml).toContain("API Key Header");
+    expect(apiKeyHtml).toContain("Lookup Mode");
+    expect(apiKeyHtml).toContain("Allowed App IDs");
+    expect(apiKeyHtml).not.toContain("JWT JWKS URL");
+    expect(apiKeyHtml).not.toContain("JWT Issuer");
+    expect(apiKeyHtml).not.toContain("Required Scopes");
+    expect(apiKeyHtml).not.toContain("Basic Auth Credentials");
+
+    // JWT + API Key: shows both API Key Header & JWT fields, hides Basic
+    const jwtApiKeyHtml = renderStage3WithConfig({
+      methods: ["JWT", "API_KEY"],
+      lookup_mode: "GLOBAL_APPS",
+      api_key_header: "X-API-Key",
+      jwks_uri: "https://idp.example/jwks.json",
+    });
+    expect(jwtApiKeyHtml).toContain("API Key Header");
+    expect(jwtApiKeyHtml).toContain("JWT JWKS URL");
+    expect(jwtApiKeyHtml).toContain("Required Scopes");
+    expect(jwtApiKeyHtml).not.toContain("Allowed App IDs");
+    expect(jwtApiKeyHtml).not.toContain("Basic Auth Credentials");
+
+    // OAuth2 / OIDC: shows OIDC JWKS URL, OIDC Issuer, Required OAuth2 Scopes, hides API Key Header
+    const oauthHtml = renderStage3WithConfig({
+      methods: ["OAUTH2"],
+      lookup_mode: "REGISTERED_APPS",
+      jwks_uri: "https://oidc.example/.well-known/jwks.json",
+    });
+    expect(oauthHtml).toContain("OIDC / OAuth2 JWKS URL");
+    expect(oauthHtml).toContain("OIDC Issuer (iss)");
+    expect(oauthHtml).toContain("Required OAuth2 Scopes");
+    expect(oauthHtml).not.toContain("API Key Header");
+    expect(oauthHtml).not.toContain("Basic Auth Credentials");
+
+    // HTTP Basic: shows Basic Auth Credentials, hides API Key Header & JWT fields
+    const basicHtml = renderStage3WithConfig({
+      methods: ["BASIC"],
+      lookup_mode: "REGISTERED_APPS",
+      basic_users: { svc: "sha256:abcd" },
+    });
+    expect(basicHtml).toContain("Basic Auth Credentials");
+    expect(basicHtml).toContain("Add Basic User");
+    expect(basicHtml).not.toContain("API Key Header");
+    expect(basicHtml).not.toContain("JWT JWKS URL");
+    expect(basicHtml).not.toContain("Required Scopes");
+
+    // IP Allowlist: shows Allowed Client IPs / CIDRs, hides Lookup Mode, API Key, JWT, Basic, Allowed App IDs
+    const ipHtml = renderStage3WithConfig({
+      methods: ["IP"],
+      allowed_ips: ["10.0.0.0/8"],
+    });
+    expect(ipHtml).toContain("Allowed Client IPs / CIDRs");
+    expect(ipHtml).not.toContain("Lookup Mode");
+    expect(ipHtml).not.toContain("API Key Header");
+    expect(ipHtml).not.toContain("JWT JWKS URL");
+    expect(ipHtml).not.toContain("Basic Auth Credentials");
+    expect(ipHtml).not.toContain("Allowed App IDs");
   });
 });

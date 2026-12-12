@@ -316,7 +316,8 @@ pub async fn authenticate_request_with_ip(
     client_ip: Option<IpAddr>,
 ) -> Result<AuthIdentity, AuthError> {
     let supports_api_key = policy.methods.contains(&AuthMethod::ApiKey);
-    let supports_jwt = policy.methods.contains(&AuthMethod::Jwt);
+    let supports_jwt =
+        policy.methods.contains(&AuthMethod::Jwt) || policy.methods.contains(&AuthMethod::Oauth2);
     let supports_basic = policy.methods.contains(&AuthMethod::Basic);
     let supports_ip = policy.methods.contains(&AuthMethod::Ip);
 
@@ -690,10 +691,20 @@ async fn authenticate_jwt(
     let mut validation = Validation::new(header.alg);
     validation.validate_exp = true;
     validation.leeway = 0;
-    if let Some(ref iss) = policy.jwt_issuer {
+    if let Some(iss) = policy
+        .jwt_issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         validation.set_issuer(&[iss]);
     }
-    if let Some(ref aud) = policy.jwt_audience {
+    if let Some(aud) = policy
+        .jwt_audience
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         validation.set_audience(&[aud]);
     } else {
         validation.validate_aud = false;
@@ -772,10 +783,16 @@ async fn authenticate_jwt(
         );
     }
 
+    let resolved_method = if policy.methods.contains(&AuthMethod::Jwt) {
+        AuthMethod::Jwt
+    } else {
+        AuthMethod::Oauth2
+    };
+
     Ok(AuthIdentity {
         application_id: resolved_app_id,
         consumer_name,
-        method: AuthMethod::Jwt,
+        method: resolved_method,
         jwt_claims,
     })
 }
@@ -1717,5 +1734,38 @@ mod tests {
             authenticate_request(&policy, &apps, &req_expired, &jwks).await,
             Err(AuthError::InvalidCredentials)
         );
+    }
+
+    #[tokio::test]
+    async fn oauth2_bearer_jwt_validation_and_empty_issuer_resilience() {
+        let include_ec = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (jwks_addr, _hits) = spawn_jwks_server(include_ec).await;
+        let jwks_cache = JwksCache::new(Duration::from_secs(60));
+        let apps = HashMap::new();
+
+        let policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::Oauth2],
+            lookup_mode: LookupMode::RegisteredApps,
+            jwks_uri: Some(format!("http://{jwks_addr}/.well-known/jwks.json")),
+            jwt_issuer: Some("   ".to_string()),
+            jwt_audience: Some(String::new()),
+            allowed_app_ids: vec!["app_mobile".to_string()],
+            required_scopes: Some(vec!["orders:read".to_string()]),
+            ..Default::default()
+        };
+
+        let mut ok_claims = serde_json::Map::new();
+        ok_claims.insert("scope".to_string(), json!("openid orders:read"));
+        let token = sign_rs256_with_claims(ok_claims);
+
+        let mut req = RequestHeader::build("GET", b"/v1/oauth", None).expect("req");
+        req.insert_header("Authorization", format!("Bearer {token}"))
+            .expect("hdr");
+
+        let identity = authenticate_request(&policy, &apps, &req, &jwks_cache)
+            .await
+            .expect("oauth2 bearer jwt should authenticate");
+        assert_eq!(identity.application_id, "app_mobile");
+        assert_eq!(identity.method, AuthMethod::Oauth2);
     }
 }

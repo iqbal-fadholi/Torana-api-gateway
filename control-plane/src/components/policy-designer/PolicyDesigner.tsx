@@ -35,8 +35,10 @@ import { StageAccordionCard } from "./StageAccordionCard";
 import { TargetContextCard } from "./TargetContextCard";
 import {
   SCOPE_RANK,
+  cleanStage3ConfigForSave,
   computeStageOverrideStatus,
   defaultScopeForTarget,
+  hydrateStageDraftConfig,
   matchesTarget,
   resolveScopeId,
   type StageOverrideStatus,
@@ -200,16 +202,26 @@ export default function PolicyDesigner({
     return "Route";
   }, [activeRouteObj, apis, routes.length, target]);
 
-  const [editPolicyId, setEditPolicyId] = useState<string | undefined>(undefined);
-  const [editScopeType, setEditScopeType] = useState<PolicyScopeType>("METHOD");
-  const [editEnabled, setEditEnabled] = useState<boolean>(true);
-  const [editPriority, setEditPriority] = useState<number>(0);
-  const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>(
-    activeStageDef.defaultConfig
+  const initialRecord = activeStageInfo?.primaryRecord ?? null;
+  const initialHydratedConfig = hydrateStageDraftConfig(
+    selectedStage,
+    activeStageDef.defaultConfig,
+    initialRecord?.configJson
   );
-  const [rawJsonText, setRawJsonText] = useState<string>(
-    JSON.stringify(activeStageDef.defaultConfig, null, 2)
-  );
+  const initialSerializedConfig = JSON.stringify(initialHydratedConfig, null, 2);
+  const initialFallbackScope = defaultScopeForTarget(selectedStage, target);
+  const initialResolvedScope: PolicyScopeType =
+    initialRecord?.scopeType ??
+    (initialFallbackScope.scopeType === "API" && target.kind === "ROUTE"
+      ? "METHOD"
+      : initialFallbackScope.scopeType);
+
+  const [editPolicyId, setEditPolicyId] = useState<string | undefined>(initialRecord?.id);
+  const [editScopeType, setEditScopeType] = useState<PolicyScopeType>(initialResolvedScope);
+  const [editEnabled, setEditEnabled] = useState<boolean>(initialRecord?.enabled ?? true);
+  const [editPriority, setEditPriority] = useState<number>(initialRecord?.priority ?? 0);
+  const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>(initialHydratedConfig);
+  const [rawJsonText, setRawJsonText] = useState<string>(initialSerializedConfig);
   const [rawJsonError, setRawJsonError] = useState<string | null>(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState<{
     scopeType: PolicyScopeType;
@@ -217,10 +229,10 @@ export default function PolicyDesigner({
     priority: number;
     json: string;
   }>({
-    scopeType: "METHOD",
-    enabled: true,
-    priority: 0,
-    json: JSON.stringify(activeStageDef.defaultConfig, null, 2),
+    scopeType: initialResolvedScope,
+    enabled: initialRecord?.enabled ?? true,
+    priority: initialRecord?.priority ?? 0,
+    json: initialSerializedConfig,
   });
 
   const liveStageConfigs = useMemo(() => {
@@ -274,7 +286,11 @@ export default function PolicyDesigner({
     const info = stageSummaryMap.get(expandedStage);
     const record = info?.primaryRecord ?? null;
     if (record) {
-      const merged = { ...stageDef.defaultConfig, ...record.configJson };
+      const merged = hydrateStageDraftConfig(
+        expandedStage,
+        stageDef.defaultConfig,
+        record.configJson
+      );
       const serialized = JSON.stringify(merged, null, 2);
       setEditPolicyId(record.id);
       setEditScopeType(record.scopeType);
@@ -294,12 +310,13 @@ export default function PolicyDesigner({
         fallback.scopeType === "API" && target.kind === "ROUTE"
           ? "METHOD"
           : fallback.scopeType;
-      const serialized = JSON.stringify(stageDef.defaultConfig, null, 2);
+      const hydratedDefault = hydrateStageDraftConfig(expandedStage, stageDef.defaultConfig);
+      const serialized = JSON.stringify(hydratedDefault, null, 2);
       setEditPolicyId(undefined);
       setEditScopeType(resolvedScope);
       setEditEnabled(true);
       setEditPriority(0);
-      setDraftConfig(stageDef.defaultConfig);
+      setDraftConfig(hydratedDefault);
       setRawJsonText(serialized);
       setBaselineSnapshot({
         scopeType: resolvedScope,
@@ -383,10 +400,43 @@ export default function PolicyDesigner({
 
   function updateDraft(patch: Record<string, unknown>) {
     setDraftConfig((prev) => {
-      const next = { ...prev, ...patch };
+      const next: Record<string, unknown> = { ...prev };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === undefined) {
+          delete next[k];
+        } else {
+          next[k] = v;
+        }
+      }
       setRawJsonText(JSON.stringify(next, null, 2));
       return next;
     });
+  }
+
+  function replaceDraft(nextConfig: Record<string, unknown>) {
+    setDraftConfig(nextConfig);
+    setRawJsonText(JSON.stringify(nextConfig, null, 2));
+  }
+
+  function handleToggleRawJson() {
+    if (rawJsonMode) {
+      try {
+        const parsed = JSON.parse(rawJsonText) as unknown;
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setRawJsonError("Policy config must be a JSON object");
+          return;
+        }
+        setDraftConfig(parsed as Record<string, unknown>);
+        setRawJsonError(null);
+        setRawJsonMode(false);
+      } catch (err) {
+        setRawJsonError(err instanceof Error ? err.message : "Invalid JSON");
+      }
+    } else {
+      setRawJsonText(JSON.stringify(draftConfig, null, 2));
+      setRawJsonError(null);
+      setRawJsonMode(true);
+    }
   }
 
   function handleScopeSwitchInInspector(nextScope: PolicyScopeType) {
@@ -399,7 +449,11 @@ export default function PolicyDesigner({
       setEditPolicyId(existingForScope.id);
       setEditEnabled(existingForScope.enabled);
       setEditPriority(existingForScope.priority);
-      const merged = { ...activeStageDef.defaultConfig, ...existingForScope.configJson };
+      const merged = hydrateStageDraftConfig(
+        selectedStage,
+        activeStageDef.defaultConfig,
+        existingForScope.configJson
+      );
       const serialized = JSON.stringify(merged, null, 2);
       setDraftConfig(merged);
       setRawJsonText(serialized);
@@ -412,7 +466,11 @@ export default function PolicyDesigner({
     setPendingSwitchTarget(null);
     const record = activeStageInfo?.primaryRecord ?? null;
     if (record) {
-      const merged = { ...activeStageDef.defaultConfig, ...record.configJson };
+      const merged = hydrateStageDraftConfig(
+        selectedStage,
+        activeStageDef.defaultConfig,
+        record.configJson
+      );
       const serialized = JSON.stringify(merged, null, 2);
       setEditPolicyId(record.id);
       setEditScopeType(record.scopeType);
@@ -432,12 +490,13 @@ export default function PolicyDesigner({
         fallback.scopeType === "API" && target.kind === "ROUTE"
           ? "METHOD"
           : fallback.scopeType;
-      const serialized = JSON.stringify(activeStageDef.defaultConfig, null, 2);
+      const hydratedDefault = hydrateStageDraftConfig(selectedStage, activeStageDef.defaultConfig);
+      const serialized = JSON.stringify(hydratedDefault, null, 2);
       setEditPolicyId(undefined);
       setEditScopeType(resolvedScope);
       setEditEnabled(true);
       setEditPriority(0);
-      setDraftConfig(activeStageDef.defaultConfig);
+      setDraftConfig(hydratedDefault);
       setRawJsonText(serialized);
       setBaselineSnapshot({
         scopeType: resolvedScope,
@@ -461,6 +520,10 @@ export default function PolicyDesigner({
         setRawJsonError(err instanceof Error ? err.message : "Invalid JSON");
         return;
       }
+    } else if (expandedStage === 3) {
+      finalConfig = cleanStage3ConfigForSave(draftConfig);
+      setDraftConfig(finalConfig);
+      setRawJsonText(JSON.stringify(finalConfig, null, 2));
     }
     const scopeId = resolveScopeId(editScopeType, target, routes, apis);
     await onSavePolicy({
@@ -788,13 +851,14 @@ export default function PolicyDesigner({
                 onCancelPendingSwitch={() => setPendingSwitchTarget(null)}
                 onConfirmDiscardAndSwitch={confirmDiscardAndSwitch}
                 onScopeSwitch={handleScopeSwitchInInspector}
-                onToggleRawJson={() => setRawJsonMode((v) => !v)}
+                onToggleRawJson={handleToggleRawJson}
                 onRawJsonChange={(text) => {
                   setRawJsonText(text);
                   setRawJsonError(null);
                 }}
                 onPriorityChange={setEditPriority}
                 onUpdateDraft={updateDraft}
+                onReplaceDraft={replaceDraft}
                 onEditEnabledChange={setEditEnabled}
                 onDeletePolicy={onDeletePolicy}
                 onCancelInspector={handleCancelInspector}

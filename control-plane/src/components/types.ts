@@ -336,13 +336,9 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
     defaultConfig: {
       methods: ["JWT", "API_KEY"],
       lookup_mode: "REGISTERED_APPS",
-      api_key_header: "x-api-key",
+      api_key_header: "X-API-Key",
       jwks_uri: "https://auth.api.v1/keys",
-      jwt_issuer: "",
-      jwt_audience: "",
       allowed_app_ids: [],
-      enforce_rate_limits_on_failure: false,
-      cache_verified_tokens: true,
     },
   },
   {

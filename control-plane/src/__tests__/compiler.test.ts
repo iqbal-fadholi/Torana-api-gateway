@@ -408,6 +408,78 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
       required_scopes: ["orders:read"],
       required_claims: { role: "admin" },
     });
+
+    // Verify compiler omits auth-type-irrelevant fields and blank jwt_issuer/jwt_audience
+    const jwtOnlyClean = compileSnapshotFromInputs({
+      version: 16,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        baseRoutingPolicy("API", testApi.id),
+        {
+          id: "pol_jwt_stale",
+          scopeType: "METHOD",
+          scopeId: testRoute.id,
+          stage: 3,
+          policyType: "IDENTIFY_AND_AUTHORIZE",
+          configJson: {
+            methods: ["JWT"],
+            lookup_mode: "GLOBAL_APPS",
+            api_key_header: "X-API-Key",
+            jwks_uri: "https://auth.internal/.well-known/jwks.json",
+            jwt_issuer: "",
+            jwt_audience: "   ",
+            basic_users: { stale: "sha256:1234" },
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [{ env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" }],
+      applications: [],
+    });
+    expect(jwtOnlyClean.routes[0].effective_policy.identify_and_authorize).toEqual({
+      methods: ["JWT"],
+      lookup_mode: "GLOBAL_APPS",
+      jwks_uri: "https://auth.internal/.well-known/jwks.json",
+      allowed_app_ids: [],
+    });
+
+    const ipOnlyClean = compileSnapshotFromInputs({
+      version: 17,
+      env: "PROD",
+      apis: [testApi],
+      routes: [testRoute],
+      policies: [
+        baseRoutingPolicy("API", testApi.id),
+        {
+          id: "pol_ip_stale",
+          scopeType: "METHOD",
+          scopeId: testRoute.id,
+          stage: 3,
+          policyType: "IDENTIFY_AND_AUTHORIZE",
+          configJson: {
+            methods: ["IP"],
+            lookup_mode: "REGISTERED_APPS",
+            api_key_header: "X-API-Key",
+            jwks_uri: "https://auth.internal/.well-known/jwks.json",
+            allowed_app_ids: ["app_1"],
+            allowed_ips: ["10.0.0.0/8"],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      aliases: [{ env: "PROD", name: "ORDERS_BACKEND_URL", value: "http://orders-prod:8080" }],
+      applications: [],
+    });
+    expect(ipOnlyClean.routes[0].effective_policy.identify_and_authorize).toEqual({
+      methods: ["IP"],
+      lookup_mode: "DEFAULT_APP",
+      allowed_app_ids: [],
+      allowed_ips: ["10.0.0.0/8"],
+    });
   });
 
   it("rejects >1 active Routing policy and Traffic Optimization / Monitor SLA without Identify & Authorize", () => {

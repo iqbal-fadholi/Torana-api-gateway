@@ -142,9 +142,47 @@ export function resolveScopeId(
 }
 
 export type AuthPreset = "JWT_API_KEY" | "API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP";
+export type AuthMethodName = "API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP";
+
+const VALID_AUTH_METHODS = new Set<AuthMethodName>([
+  "API_KEY",
+  "JWT",
+  "OAUTH2",
+  "BASIC",
+  "IP",
+]);
+
+const VALID_LOOKUP_MODES = new Set(["REGISTERED_APPS", "GLOBAL_APPS", "DEFAULT_APP"]);
+
+export interface AuthMethodCapabilities {
+  methods: AuthMethodName[];
+  preset: AuthPreset;
+  hasApiKey: boolean;
+  hasJwt: boolean;
+  hasOauth2: boolean;
+  hasTokenAuth: boolean;
+  hasBasic: boolean;
+  hasIp: boolean;
+  isIpOnly: boolean;
+  usesLookupMode: boolean;
+}
+
+export function normalizeAuthMethods(methods: unknown): AuthMethodName[] {
+  if (!Array.isArray(methods)) return ["API_KEY"];
+  const seen = new Set<AuthMethodName>();
+  const normalized: AuthMethodName[] = [];
+  for (const item of methods) {
+    const val = String(item).trim().toUpperCase() as AuthMethodName;
+    if (VALID_AUTH_METHODS.has(val) && !seen.has(val)) {
+      seen.add(val);
+      normalized.push(val);
+    }
+  }
+  return normalized.length > 0 ? normalized : ["API_KEY"];
+}
 
 export function methodsToPreset(methods: unknown): AuthPreset {
-  const arr = Array.isArray(methods) ? methods.map(String) : [];
+  const arr = normalizeAuthMethods(methods);
   if (arr.includes("JWT") && arr.includes("API_KEY")) return "JWT_API_KEY";
   if (arr.includes("JWT")) return "JWT";
   if (arr.includes("OAUTH2")) return "OAUTH2";
@@ -153,7 +191,7 @@ export function methodsToPreset(methods: unknown): AuthPreset {
   return "API_KEY";
 }
 
-export function presetToMethods(preset: AuthPreset): string[] {
+export function presetToMethods(preset: AuthPreset): AuthMethodName[] {
   switch (preset) {
     case "JWT_API_KEY":
       return ["JWT", "API_KEY"];
@@ -169,6 +207,200 @@ export function presetToMethods(preset: AuthPreset): string[] {
     default:
       return ["API_KEY"];
   }
+}
+
+export function getAuthMethodCapabilities(methods: unknown): AuthMethodCapabilities {
+  const normalized = normalizeAuthMethods(methods);
+  const hasApiKey = normalized.includes("API_KEY");
+  const hasJwt = normalized.includes("JWT");
+  const hasOauth2 = normalized.includes("OAUTH2");
+  const hasTokenAuth = hasJwt || hasOauth2;
+  const hasBasic = normalized.includes("BASIC");
+  const hasIp = normalized.includes("IP");
+  const isIpOnly = hasIp && !hasApiKey && !hasTokenAuth && !hasBasic;
+
+  return {
+    methods: normalized,
+    preset: methodsToPreset(normalized),
+    hasApiKey,
+    hasJwt,
+    hasOauth2,
+    hasTokenAuth,
+    hasBasic,
+    hasIp,
+    isIpOnly,
+    usesLookupMode: !isIpOnly,
+  };
+}
+
+/**
+ * Normalizes a Stage 3 (Identify & Authorize) config object so it only retains
+ * parameters applicable to the active auth methods (optionally switching to `nextPreset`).
+ */
+export function normalizeStage3Config(
+  rawConfig: Record<string, unknown>,
+  nextPreset?: AuthPreset
+): Record<string, unknown> {
+  const prevCaps = getAuthMethodCapabilities(rawConfig.methods);
+  const nextMethods = nextPreset
+    ? presetToMethods(nextPreset)
+    : normalizeAuthMethods(rawConfig.methods);
+  const caps = getAuthMethodCapabilities(nextMethods);
+
+  const next: Record<string, unknown> = {
+    methods: caps.methods,
+  };
+
+  if (caps.usesLookupMode) {
+    const rawLookup = typeof rawConfig.lookup_mode === "string" ? rawConfig.lookup_mode : "";
+    const lookupMode = VALID_LOOKUP_MODES.has(rawLookup) ? rawLookup : "REGISTERED_APPS";
+    next.lookup_mode = lookupMode;
+
+    if (lookupMode === "REGISTERED_APPS") {
+      next.allowed_app_ids = Array.isArray(rawConfig.allowed_app_ids)
+        ? rawConfig.allowed_app_ids.map(String).filter((s) => s.trim().length > 0)
+        : [];
+    }
+  }
+
+  if (caps.hasApiKey) {
+    const header =
+      typeof rawConfig.api_key_header === "string" && rawConfig.api_key_header.trim().length > 0
+        ? rawConfig.api_key_header
+        : "X-API-Key";
+    next.api_key_header = header;
+  }
+
+  if (caps.hasTokenAuth) {
+    next.jwks_uri = typeof rawConfig.jwks_uri === "string" ? rawConfig.jwks_uri : "";
+    if (typeof rawConfig.jwt_issuer === "string" && rawConfig.jwt_issuer.trim().length > 0) {
+      next.jwt_issuer = rawConfig.jwt_issuer;
+    }
+    if (typeof rawConfig.jwt_audience === "string" && rawConfig.jwt_audience.trim().length > 0) {
+      next.jwt_audience = rawConfig.jwt_audience;
+    }
+    if (Array.isArray(rawConfig.required_scopes)) {
+      const scopes = rawConfig.required_scopes.map(String).filter((s) => s.trim().length > 0);
+      if (scopes.length > 0) {
+        next.required_scopes = scopes;
+      }
+    }
+    if (
+      rawConfig.required_claims !== null &&
+      typeof rawConfig.required_claims === "object" &&
+      !Array.isArray(rawConfig.required_claims)
+    ) {
+      const entries = Object.entries(rawConfig.required_claims as Record<string, unknown>);
+      if (entries.length > 0) {
+        next.required_claims = Object.fromEntries(entries);
+      }
+    }
+  }
+
+  if (caps.hasBasic) {
+    if (
+      rawConfig.basic_users !== null &&
+      typeof rawConfig.basic_users === "object" &&
+      !Array.isArray(rawConfig.basic_users)
+    ) {
+      const cleanedUsers = Object.fromEntries(
+        Object.entries(rawConfig.basic_users as Record<string, unknown>).filter(
+          ([, v]) => typeof v === "string"
+        )
+      );
+      next.basic_users = cleanedUsers;
+    } else {
+      next.basic_users = {};
+    }
+  }
+
+  const rawIps = Array.isArray(rawConfig.allowed_ips)
+    ? rawConfig.allowed_ips.map(String).filter((s) => s.trim().length > 0)
+    : [];
+  if (caps.hasIp) {
+    next.allowed_ips = rawIps;
+  } else if (!(nextPreset && prevCaps.isIpOnly) && rawIps.length > 0) {
+    // Preserve optional per-route IP allowlist restriction when switching among non-IP methods
+    next.allowed_ips = rawIps;
+  }
+
+  return next;
+}
+
+/**
+ * Cleans empty/blank optional fields from Stage 3 config before saving from Form View.
+ */
+export function cleanStage3ConfigForSave(
+  rawConfig: Record<string, unknown>
+): Record<string, unknown> {
+  const normalized = normalizeStage3Config(rawConfig);
+  const cleaned: Record<string, unknown> = { ...normalized };
+
+  if (typeof cleaned.api_key_header === "string") {
+    cleaned.api_key_header = cleaned.api_key_header.trim() || "X-API-Key";
+  }
+  if (typeof cleaned.jwks_uri === "string") {
+    const trimmed = cleaned.jwks_uri.trim();
+    if (trimmed.length > 0) {
+      cleaned.jwks_uri = trimmed;
+    } else {
+      delete cleaned.jwks_uri;
+    }
+  }
+  if (typeof cleaned.jwt_issuer === "string") {
+    const trimmed = cleaned.jwt_issuer.trim();
+    if (trimmed.length > 0) cleaned.jwt_issuer = trimmed;
+    else delete cleaned.jwt_issuer;
+  }
+  if (typeof cleaned.jwt_audience === "string") {
+    const trimmed = cleaned.jwt_audience.trim();
+    if (trimmed.length > 0) cleaned.jwt_audience = trimmed;
+    else delete cleaned.jwt_audience;
+  }
+  if (
+    cleaned.basic_users !== null &&
+    typeof cleaned.basic_users === "object" &&
+    !Array.isArray(cleaned.basic_users)
+  ) {
+    cleaned.basic_users = Object.fromEntries(
+      Object.entries(cleaned.basic_users as Record<string, unknown>)
+        .map(([k, v]) => [k.trim(), typeof v === "string" ? v.trim() : ""] as const)
+        .filter(([k, v]) => k.length > 0 && v.length > 0)
+    );
+  }
+  if (
+    cleaned.required_claims !== null &&
+    typeof cleaned.required_claims === "object" &&
+    !Array.isArray(cleaned.required_claims)
+  ) {
+    const validClaims = Object.entries(cleaned.required_claims as Record<string, unknown>).filter(
+      ([k]) => k.trim().length > 0
+    );
+    if (validClaims.length > 0) {
+      cleaned.required_claims = Object.fromEntries(
+        validClaims.map(([k, v]) => [k.trim(), v])
+      );
+    } else {
+      delete cleaned.required_claims;
+    }
+  }
+
+  return cleaned;
+}
+
+/**
+ * Hydrates a stage's draft config without polluting Stage 3 with unrelated default fields
+ * from other auth methods.
+ */
+export function hydrateStageDraftConfig(
+  stage: number,
+  defaultConfig: Record<string, unknown>,
+  existingConfig?: Record<string, unknown> | null
+): Record<string, unknown> {
+  if (stage === 3) {
+    return normalizeStage3Config(existingConfig ?? defaultConfig);
+  }
+  return existingConfig ? { ...defaultConfig, ...existingConfig } : { ...defaultConfig };
 }
 
 export interface OverrideReference {
