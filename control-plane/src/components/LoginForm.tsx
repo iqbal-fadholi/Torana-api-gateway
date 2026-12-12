@@ -173,18 +173,20 @@ export default function LoginForm({ reason, nextPath }: LoginFormProps) {
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs">
-          <label
-            htmlFor="login-remember"
-            className="flex cursor-pointer items-center gap-2 text-muted-foreground"
-          >
+          <div className="flex items-center gap-2">
             <Checkbox
               id="login-remember"
               checked={rememberMe}
               onCheckedChange={(checked) => setRememberMe(checked === true)}
               disabled={submitting}
             />
-            <span>Remember me for 7 days</span>
-          </label>
+            <Label
+              htmlFor="login-remember"
+              className="cursor-pointer font-normal text-muted-foreground"
+            >
+              Remember me for 7 days
+            </Label>
+          </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
             <Lock className="size-3" aria-hidden="true" />
             {rememberMe ? "7d session" : "24h session"}

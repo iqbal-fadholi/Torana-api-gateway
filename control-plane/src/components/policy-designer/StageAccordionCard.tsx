@@ -4,6 +4,8 @@ import { AlertTriangle, Trash2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -13,8 +15,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import HelpTooltip from "../HelpTooltip";
 import { ChevronDownIcon, StageIcon } from "../icons";
@@ -102,7 +106,8 @@ export function StageAccordionCard({
   const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
 
   return (
-    <div
+    <Collapsible
+      open={isExpanded}
       className={cn(
         "overflow-hidden rounded-xl border bg-card transition-all",
         isExpanded
@@ -171,33 +176,38 @@ export function StageAccordionCard({
             }}
           />
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`${isExpanded ? "Collapse" : "Configure"} ${def.name}`}
-            onClick={() => onRequestToggle(def.stage)}
-            title={isExpanded ? `Collapse ${def.name}` : `Configure ${def.name}`}
-          >
-            <span
-              className={cn(
-                "inline-flex transition-transform duration-150",
-                isExpanded && "rotate-180 text-foreground"
-              )}
-            >
-              <ChevronDownIcon size={15} />
-            </span>
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`${isExpanded ? "Collapse" : "Configure"} ${def.name}`}
+                onClick={() => onRequestToggle(def.stage)}
+              >
+                <span
+                  className={cn(
+                    "inline-flex transition-transform duration-150",
+                    isExpanded && "rotate-180 text-foreground"
+                  )}
+                >
+                  <ChevronDownIcon size={15} />
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {isExpanded ? `Collapse ${def.name}` : `Configure ${def.name}`}
+            </TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
-      {isExpanded && (
-        <div
-          id={`stage-panel-${def.stage}`}
-          role="region"
-          aria-label={`${def.name} Settings`}
-          className="bg-background p-4"
-        >
+      <CollapsibleContent
+        id={`stage-panel-${def.stage}`}
+        role="region"
+        aria-label={`${def.name} Settings`}
+        className="bg-background p-4"
+      >
           {pendingSwitchTarget !== null && (
             <Alert variant="warning" className="mb-4">
               <AlertTriangle className="size-4" aria-hidden="true" />
@@ -306,7 +316,9 @@ export function StageAccordionCard({
               />
             )}
 
-            <div className="flex items-center justify-between gap-3 border-t pt-3">
+            <Separator />
+
+            <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-medium text-foreground">Stage Enabled</span>
               <Switch
                 aria-label="Stage Enabled"
@@ -315,20 +327,30 @@ export function StageAccordionCard({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+            <Separator />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 {editPolicyId && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                  <ConfirmAlertDialog
+                    trigger={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                        disabled={busy}
+                      >
+                        <Trash2 className="size-3" aria-hidden="true" />
+                        <span>Delete</span>
+                      </Button>
+                    }
+                    title={`Delete Stage ${def.stage} Policy?`}
+                    description={`This will remove the ${editScopeType} override for ${def.name}. You can re-create it anytime.`}
+                    confirmLabel="Delete Policy"
                     disabled={busy}
-                    onClick={() => void onDeletePolicy(editPolicyId)}
-                  >
-                    <Trash2 className="size-3" aria-hidden="true" />
-                    <span>Delete</span>
-                  </Button>
+                    onConfirm={() => onDeletePolicy(editPolicyId)}
+                  />
                 )}
               </div>
               <div className="flex items-center gap-2">
@@ -347,8 +369,7 @@ export function StageAccordionCard({
               </div>
             </div>
           </form>
-        </div>
-      )}
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

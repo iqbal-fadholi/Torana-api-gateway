@@ -5,6 +5,7 @@ import { Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -159,17 +160,25 @@ export default function AliasesView({
                           {al.isSecret ? "••••••••" : al.value}
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                          <ConfirmAlertDialog
+                            trigger={
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                disabled={busy}
+                              >
+                                <Trash2 className="size-3" aria-hidden="true" />
+                                <span>Delete</span>
+                              </Button>
+                            }
+                            title={`Delete alias "${al.name}" (${al.env})?`}
+                            description="Policies referencing this alias will fail compilation until another alias with the same name is created."
+                            confirmLabel="Delete Alias"
                             disabled={busy}
-                            onClick={() => void onDeleteAlias(al.id)}
-                          >
-                            <Trash2 className="size-3" aria-hidden="true" />
-                            <span>Delete</span>
-                          </Button>
+                            onConfirm={() => onDeleteAlias(al.id)}
+                          />
                         </TableCell>
                       </TableRow>
                     ))}

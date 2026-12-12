@@ -5,6 +5,8 @@ import { GitCompare, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -136,16 +138,25 @@ export function SnapshotsTab({
                             </Button>
                           )}
                           {onRollbackSnapshot && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
+                            <ConfirmAlertDialog
+                              trigger={
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busy}
+                                >
+                                  <RotateCcw className="size-3" aria-hidden="true" />
+                                  <span>Rollback</span>
+                                </Button>
+                              }
+                              title={`Rollback to Snapshot v${snap.version}?`}
+                              description={`This will re-publish snapshot v${snap.version} as a new active version and notify the Rust Data Plane via Redis Pub/Sub.`}
+                              confirmLabel={`Rollback to v${snap.version}`}
+                              destructive={false}
                               disabled={busy}
-                              onClick={() => void onRollbackSnapshot(snap.version)}
-                            >
-                              <RotateCcw className="size-3" aria-hidden="true" />
-                              <span>Rollback</span>
-                            </Button>
+                              onConfirm={() => onRollbackSnapshot(snap.version)}
+                            />
                           )}
                         </div>
                       </TableCell>
@@ -223,23 +234,25 @@ export function SnapshotsTab({
                   <div className="text-xs text-muted-foreground">
                     +{diffResult.summary.added} added / -{diffResult.summary.removed} removed
                   </div>
-                  <div className="max-h-[430px] overflow-auto rounded-lg border bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
-                    {diffResult.lines.map((entry, idx) => (
-                      <div
-                        key={idx}
-                        className={cn(
-                          "flex gap-2 px-1",
-                          entry.kind === "add" && "bg-emerald-950/80 text-emerald-300",
-                          entry.kind === "remove" && "bg-red-950/80 text-red-300"
-                        )}
-                      >
-                        <span className="select-none opacity-70">
-                          {entry.kind === "add" ? "+" : entry.kind === "remove" ? "-" : " "}
-                        </span>
-                        <span className="whitespace-pre">{entry.text}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <ScrollArea className="max-h-[430px] rounded-lg border bg-zinc-950">
+                    <div className="p-3 font-mono text-[11px] leading-5 text-zinc-100">
+                      {diffResult.lines.map((entry, idx) => (
+                        <div
+                          key={idx}
+                          className={cn(
+                            "flex gap-2 px-1",
+                            entry.kind === "add" && "bg-emerald-950/80 text-emerald-300",
+                            entry.kind === "remove" && "bg-red-950/80 text-red-300"
+                          )}
+                        >
+                          <span className="select-none opacity-70">
+                            {entry.kind === "add" ? "+" : entry.kind === "remove" ? "-" : " "}
+                          </span>
+                          <span className="whitespace-pre">{entry.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </ScrollArea>
                 </div>
               ) : (
                 <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
@@ -252,9 +265,11 @@ export function SnapshotsTab({
               </div>
             )
           ) : selectedSnapshot ? (
-            <pre className="max-h-[430px] overflow-auto rounded-lg border bg-zinc-950 p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
-              {JSON.stringify(selectedSnapshot.payloadJson, null, 2)}
-            </pre>
+            <ScrollArea className="max-h-[430px] rounded-lg border bg-zinc-950">
+              <pre className="p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
+                {JSON.stringify(selectedSnapshot.payloadJson, null, 2)}
+              </pre>
+            </ScrollArea>
           ) : (
             <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
               Select a snapshot version to inspect its compiled JSON.

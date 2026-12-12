@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -34,6 +35,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ManagedUserRecord, TeamRecord } from "../types";
 
 interface UsersTabProps {
@@ -213,11 +215,9 @@ export function UsersTab({
                 <Label>Assign RBAC Teams</Label>
                 <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
                   {teams.map((t) => (
-                    <label
-                      key={t.id}
-                      className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                    >
+                    <div key={t.id} className="flex items-center gap-2">
                       <Checkbox
+                        id={`nu-team-${t.id}`}
                         checked={newUserTeamIds.includes(t.id)}
                         onCheckedChange={(checked) =>
                           setNewUserTeamIds((prev) =>
@@ -227,22 +227,30 @@ export function UsersTab({
                           )
                         }
                       />
-                      <span className="font-medium">{t.name}</span>
-                      <span className="text-[11px] text-muted-foreground">
-                        ({t.privileges.length} privs)
-                      </span>
-                    </label>
+                      <Label htmlFor={`nu-team-${t.id}`} className="cursor-pointer font-medium">
+                        <span>{t.name}</span>
+                        <span className="text-[11px] font-normal text-muted-foreground">
+                          ({t.privileges.length} privs)
+                        </span>
+                      </Label>
+                    </div>
                   ))}
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2">
                 <Checkbox
+                  id="nu-must-change-pw"
                   checked={newUserMustChange}
                   onCheckedChange={(checked) => setNewUserMustChange(checked === true)}
                 />
-                <span>Require password change on first sign-in</span>
-              </label>
+                <Label
+                  htmlFor="nu-must-change-pw"
+                  className="cursor-pointer font-normal text-muted-foreground"
+                >
+                  Require password change on first sign-in
+                </Label>
+              </div>
 
               <Button
                 type="submit"
@@ -332,92 +340,119 @@ export function UsersTab({
                             <div className="inline-flex flex-wrap justify-end gap-1">
                               {onUpdateUser && (
                                 <>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={busy}
-                                    title="Edit assigned RBAC teams"
-                                    onClick={() => {
-                                      setEditTeamsTarget(u);
-                                      setEditTeamIds(u.teamIds);
-                                    }}
-                                  >
-                                    <Shield className="size-3" aria-hidden="true" />
-                                    <span>Teams</span>
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={busy}
-                                    title="Reset user password"
-                                    onClick={() => {
-                                      setResetTarget(u);
-                                      setResetPasswordValue("");
-                                      setResetMustChange(true);
-                                    }}
-                                  >
-                                    <KeyRound className="size-3" aria-hidden="true" />
-                                    <span>Reset Pw</span>
-                                  </Button>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setEditTeamsTarget(u);
+                                          setEditTeamIds(u.teamIds);
+                                        }}
+                                      >
+                                        <Shield className="size-3" aria-hidden="true" />
+                                        <span>Teams</span>
+                                      </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Edit assigned RBAC teams</TooltipContent>
+                                  </Tooltip>
+
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setResetTarget(u);
+                                          setResetPasswordValue("");
+                                          setResetMustChange(true);
+                                        }}
+                                      >
+                                        <KeyRound className="size-3" aria-hidden="true" />
+                                        <span>Reset Pw</span>
+                                      </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Reset user password</TooltipContent>
+                                  </Tooltip>
+
                                   {isLocked && (
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      disabled={busy}
-                                      title="Unlock brute-force lockout"
-                                      onClick={() => void onUpdateUser(u.id, { unlock: true })}
-                                    >
-                                      <LockOpen className="size-3" aria-hidden="true" />
-                                      <span>Unlock</span>
-                                    </Button>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          type="button"
+                                          size="xs"
+                                          variant="outline"
+                                          disabled={busy}
+                                          onClick={() => void onUpdateUser(u.id, { unlock: true })}
+                                        >
+                                          <LockOpen className="size-3" aria-hidden="true" />
+                                          <span>Unlock</span>
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent>Unlock brute-force lockout</TooltipContent>
+                                    </Tooltip>
                                   )}
+
                                   {!isSelf && (
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      disabled={busy}
-                                      title={
-                                        u.status === "ACTIVE"
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          type="button"
+                                          size="xs"
+                                          variant="outline"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            void onUpdateUser(u.id, {
+                                              status: u.status === "ACTIVE" ? "DISABLED" : "ACTIVE",
+                                            })
+                                          }
+                                        >
+                                          {u.status === "ACTIVE" ? (
+                                            <>
+                                              <UserX className="size-3" aria-hidden="true" />
+                                              <span>Disable</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <UserCheck className="size-3" aria-hidden="true" />
+                                              <span>Enable</span>
+                                            </>
+                                          )}
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent>
+                                        {u.status === "ACTIVE"
                                           ? "Disable account"
-                                          : "Re-enable account"
-                                      }
-                                      onClick={() =>
-                                        void onUpdateUser(u.id, {
-                                          status: u.status === "ACTIVE" ? "DISABLED" : "ACTIVE",
-                                        })
-                                      }
-                                    >
-                                      {u.status === "ACTIVE" ? (
-                                        <>
-                                          <UserX className="size-3" aria-hidden="true" />
-                                          <span>Disable</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <UserCheck className="size-3" aria-hidden="true" />
-                                          <span>Enable</span>
-                                        </>
-                                      )}
-                                    </Button>
+                                          : "Re-enable account"}
+                                      </TooltipContent>
+                                    </Tooltip>
                                   )}
                                 </>
                               )}
                               {onDeleteUser && !isSelf && (
-                                <Button
-                                  type="button"
-                                  size="icon-sm"
-                                  variant="outline"
-                                  className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                <ConfirmAlertDialog
+                                  trigger={
+                                    <Button
+                                      type="button"
+                                      size="icon-sm"
+                                      variant="outline"
+                                      className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                      disabled={busy}
+                                      aria-label={`Delete user @${u.username}`}
+                                    >
+                                      <Trash2 className="size-3" aria-hidden="true" />
+                                    </Button>
+                                  }
+                                  title={`Delete user @${u.username}?`}
+                                  description="This permanently removes the user account and terminates their active Control Plane sessions."
+                                  confirmLabel="Delete User"
                                   disabled={busy}
-                                  title="Delete user"
-                                  onClick={() => void onDeleteUser(u.id)}
-                                >
-                                  <Trash2 className="size-3" aria-hidden="true" />
-                                </Button>
+                                  onConfirm={() => onDeleteUser(u.id)}
+                                />
                               )}
                             </div>
                           </TableCell>
@@ -474,13 +509,19 @@ export function UsersTab({
                 required
               />
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2">
               <Checkbox
+                id="reset-must-change-pw"
                 checked={resetMustChange}
                 onCheckedChange={(checked) => setResetMustChange(checked === true)}
               />
-              <span>Require password change on next sign-in</span>
-            </label>
+              <Label
+                htmlFor="reset-must-change-pw"
+                className="cursor-pointer font-normal text-muted-foreground"
+              >
+                Require password change on next sign-in
+              </Label>
+            </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>
                 Cancel
@@ -520,11 +561,9 @@ export function UsersTab({
           >
             <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/30 p-3">
               {teams.map((t) => (
-                <label
-                  key={t.id}
-                  className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
-                >
+                <div key={t.id} className="flex items-center gap-2">
                   <Checkbox
+                    id={`edit-team-${t.id}`}
                     checked={editTeamIds.includes(t.id)}
                     onCheckedChange={(checked) =>
                       setEditTeamIds((prev) =>
@@ -532,8 +571,10 @@ export function UsersTab({
                       )
                     }
                   />
-                  <span>{t.name}</span>
-                </label>
+                  <Label htmlFor={`edit-team-${t.id}`} className="cursor-pointer font-medium">
+                    {t.name}
+                  </Label>
+                </div>
               ))}
             </div>
             <DialogFooter>

@@ -5,6 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type {
   AnalyticsSummaryState,
@@ -201,21 +203,25 @@ export default function DashboardView({
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant={autoRefresh ? "secondary" : "outline"}
-            size="sm"
-            onClick={onToggleAutoRefresh}
-            aria-pressed={autoRefresh}
-            title="Toggle 5-second automatic health polling"
-          >
-            <span>Auto-refresh: {autoRefresh ? "5s" : "Off"}</span>
-            <RefreshCw
-              className={cn("size-3.5", autoRefresh && "animate-spin")}
-              style={autoRefresh ? { animationDuration: "6s" } : undefined}
-              aria-hidden="true"
-            />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={autoRefresh ? "secondary" : "outline"}
+                size="sm"
+                onClick={onToggleAutoRefresh}
+                aria-pressed={autoRefresh}
+              >
+                <span>Auto-refresh: {autoRefresh ? "5s" : "Off"}</span>
+                <RefreshCw
+                  className={cn("size-3.5", autoRefresh && "animate-spin")}
+                  style={autoRefresh ? { animationDuration: "6s" } : undefined}
+                  aria-hidden="true"
+                />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Toggle 5-second automatic health polling</TooltipContent>
+          </Tooltip>
           <Button type="button" variant="outline" size="sm" onClick={onRefreshNow}>
             Refresh
           </Button>
@@ -257,7 +263,9 @@ export default function DashboardView({
               </div>
             </CardHeader>
             <CardContent className="px-4 text-xs text-muted-foreground">
-              {dpOnline ? (
+              {systemHealth === null ? (
+                <Skeleton className="h-4 w-44" />
+              ) : dpOnline ? (
                 <>
                   Synced v{dp?.configVersion ?? 0} &bull; Uptime {formatUptime(dp?.uptimeSecs ?? 0)}
                   {rssMb !== null ? ` • ${rssMb} MB RSS` : ""}
@@ -281,9 +289,13 @@ export default function DashboardView({
               </Badge>
             </CardHeader>
             <CardContent className="px-4 text-xs text-muted-foreground">
-              {redisConnected && systemHealth?.redis.latencyMs !== null
-                ? `(${systemHealth?.redis.latencyMs}ms latency)`
-                : systemHealth?.redis.error ?? "Waiting for Redis ping..."}
+              {systemHealth === null ? (
+                <Skeleton className="h-4 w-32" />
+              ) : redisConnected && systemHealth?.redis.latencyMs !== null ? (
+                `(${systemHealth?.redis.latencyMs}ms latency)`
+              ) : (
+                systemHealth?.redis.error ?? "Waiting for Redis ping..."
+              )}
             </CardContent>
           </Card>
 
@@ -300,9 +312,13 @@ export default function DashboardView({
               </Badge>
             </CardHeader>
             <CardContent className="px-4 text-xs text-muted-foreground">
-              {pgConnected && systemHealth?.postgres.latencyMs !== null
-                ? `(${systemHealth?.postgres.latencyMs}ms latency)`
-                : systemHealth?.postgres.error ?? "Waiting for PostgreSQL check..."}
+              {systemHealth === null ? (
+                <Skeleton className="h-4 w-32" />
+              ) : pgConnected && systemHealth?.postgres.latencyMs !== null ? (
+                `(${systemHealth?.postgres.latencyMs}ms latency)`
+              ) : (
+                systemHealth?.postgres.error ?? "Waiting for PostgreSQL check..."
+              )}
             </CardContent>
           </Card>
         </div>

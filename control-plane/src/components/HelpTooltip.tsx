@@ -1,7 +1,9 @@
 "use client";
 
 import { HelpCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { FIELD_HELP_TOOLTIPS } from "@/lib/policy-guides";
 
@@ -21,22 +23,28 @@ export default function HelpTooltip({
 
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            "inline-flex size-4 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-            guidedMode
-              ? "text-foreground/70 hover:bg-accent hover:text-foreground"
-              : "text-muted-foreground/60 hover:bg-accent hover:text-muted-foreground"
-          )}
-          aria-label={`Help: ${tip.title}`}
-          title={tip.summary}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <HelpCircle className="size-3.5" strokeWidth={2} aria-hidden="true" />
-        </button>
-      </PopoverTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className={cn(
+                "size-4 rounded-full p-0",
+                guidedMode
+                  ? "text-foreground/70 hover:text-foreground"
+                  : "text-muted-foreground/60 hover:text-muted-foreground"
+              )}
+              aria-label={`Help: ${tip.title}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <HelpCircle className="size-3.5" strokeWidth={2} aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs">{tip.summary}</TooltipContent>
+      </Tooltip>
       <PopoverContent
         align={align === "right" ? "end" : "start"}
         className="flex w-72 flex-col gap-2 p-3 text-xs"

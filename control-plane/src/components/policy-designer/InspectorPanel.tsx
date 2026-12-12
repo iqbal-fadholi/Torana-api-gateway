@@ -14,7 +14,9 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { JsonDiffSummary } from "@/lib/policy-designer-helpers";
 import type { StagePolicyGuide } from "@/lib/policy-guides";
@@ -109,7 +111,7 @@ export function InspectorPanel({
           </TabsList>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4">
+        <ScrollArea className="flex-1 p-4">
           <TabsContent value="guide" className="mt-0 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{activeStageGuide.title}</h2>
@@ -121,17 +123,22 @@ export function InspectorPanel({
 
             <div className="grid grid-cols-8 gap-1" aria-label="Select stage guide">
               {STAGE_DEFINITIONS.map((s) => (
-                <Button
-                  key={s.stage}
-                  type="button"
-                  size="xs"
-                  variant={selectedStage === s.stage ? "default" : "outline"}
-                  className="h-7 px-0 font-mono"
-                  onClick={() => onSelectGuideStage(s.stage)}
-                  title={`${s.stage}. ${s.name}`}
-                >
-                  {s.stage}
-                </Button>
+                <Tooltip key={s.stage}>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={selectedStage === s.stage ? "default" : "outline"}
+                      className="h-7 px-0 font-mono"
+                      onClick={() => onSelectGuideStage(s.stage)}
+                    >
+                      {s.stage}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {s.stage}. {s.name}
+                  </TooltipContent>
+                </Tooltip>
               ))}
             </div>
 
@@ -277,9 +284,11 @@ export function InspectorPanel({
                 Global &gt; Method &gt; Resource &gt; API
               </code>
             </p>
-            <pre className="max-h-[calc(100vh-220px)] overflow-auto rounded-lg border bg-zinc-950 p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
-              {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
-            </pre>
+            <ScrollArea className="max-h-[calc(100vh-220px)] rounded-lg border bg-zinc-950">
+              <pre className="p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">
+                {JSON.stringify(effectivePreviewData ?? { status: "No preview loaded" }, null, 2)}
+              </pre>
+            </ScrollArea>
           </TabsContent>
 
           <TabsContent value="diff" className="mt-0 flex flex-col gap-3">
@@ -300,30 +309,32 @@ export function InspectorPanel({
                 No differences between published snapshot and draft preview.
               </div>
             ) : (
-              <div
+              <ScrollArea
                 role="region"
                 aria-label="Effective policy line diff"
-                className="max-h-[calc(100vh-220px)] overflow-auto rounded-lg border bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100"
+                className="max-h-[calc(100vh-220px)] rounded-lg border bg-zinc-950"
               >
-                {diffSummary.lines.map((entry, idx) => (
-                  <div
-                    key={idx}
-                    className={cn(
-                      "flex gap-2 px-1",
-                      entry.kind === "add" && "bg-emerald-950/80 text-emerald-300",
-                      entry.kind === "remove" && "bg-red-950/80 text-red-300"
-                    )}
-                  >
-                    <span className="select-none opacity-70">
-                      {entry.kind === "add" ? "+" : entry.kind === "remove" ? "-" : " "}
-                    </span>
-                    <span className="whitespace-pre">{entry.text}</span>
-                  </div>
-                ))}
-              </div>
+                <div className="p-3 font-mono text-[11px] leading-5 text-zinc-100">
+                  {diffSummary.lines.map((entry, idx) => (
+                    <div
+                      key={idx}
+                      className={cn(
+                        "flex gap-2 px-1",
+                        entry.kind === "add" && "bg-emerald-950/80 text-emerald-300",
+                        entry.kind === "remove" && "bg-red-950/80 text-red-300"
+                      )}
+                    >
+                      <span className="select-none opacity-70">
+                        {entry.kind === "add" ? "+" : entry.kind === "remove" ? "-" : " "}
+                      </span>
+                      <span className="whitespace-pre">{entry.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </ScrollArea>
             )}
           </TabsContent>
-        </div>
+        </ScrollArea>
       </Tabs>
     </aside>
   );

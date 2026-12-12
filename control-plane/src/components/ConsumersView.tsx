@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -15,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import {
   Table,
   TableBody,
@@ -240,20 +242,28 @@ export default function ConsumersView({
                                         )}
                                       </div>
                                       {onRevokeAppKey && entries.length > 1 && (
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="outline"
+                                        <ConfirmAlertDialog
+                                          trigger={
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="outline"
+                                              disabled={busy}
+                                            >
+                                              Revoke
+                                            </Button>
+                                          }
+                                          title={`Revoke API key for "${app.name}"?`}
+                                          description="Clients still using this retiring key will immediately receive HTTP 401 after the next publish."
+                                          confirmLabel="Revoke Key"
                                           disabled={busy}
-                                          onClick={() =>
-                                            void onRevokeAppKey({
+                                          onConfirm={() =>
+                                            onRevokeAppKey({
                                               appId: app.id,
                                               revokeKeyId: entry.id,
                                             })
                                           }
-                                        >
-                                          Revoke
-                                        </Button>
+                                        />
                                       )}
                                     </div>
                                   ))}
@@ -319,7 +329,7 @@ export default function ConsumersView({
               </CardHeader>
               <CardContent className="flex flex-col gap-6">
                 <form
-                  className="flex flex-col gap-3 border-b pb-5"
+                  className="flex flex-col gap-3"
                   onSubmit={async (e) => {
                     e.preventDefault();
                     await onCreatePackage({
@@ -347,11 +357,9 @@ export default function ConsumersView({
                       <Label>Included APIs</Label>
                       <div className="flex flex-wrap gap-3">
                         {apis.map((api) => (
-                          <label
-                            key={api.id}
-                            className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-                          >
+                          <div key={api.id} className="flex items-center gap-2">
                             <Checkbox
+                              id={`pkg-api-${api.id}`}
                               checked={pkgApiIds.includes(api.id)}
                               onCheckedChange={(checked) =>
                                 setPkgApiIds((prev) =>
@@ -361,8 +369,13 @@ export default function ConsumersView({
                                 )
                               }
                             />
-                            <span>{api.name}</span>
-                          </label>
+                            <Label
+                              htmlFor={`pkg-api-${api.id}`}
+                              className="cursor-pointer font-normal"
+                            >
+                              {api.name}
+                            </Label>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -371,6 +384,8 @@ export default function ConsumersView({
                     Create Package
                   </Button>
                 </form>
+
+                <Separator />
 
                 <form
                   className="flex flex-col gap-3"

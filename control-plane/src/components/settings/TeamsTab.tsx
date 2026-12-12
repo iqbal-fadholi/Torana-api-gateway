@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
 import {
   Table,
   TableBody,
@@ -65,23 +66,26 @@ export function TeamsTab({
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           {(sessionInfo?.devActorSwitcherEnabled ?? false) && (
-            <div className="flex flex-col gap-1.5 border-b pb-4">
-              <Label htmlFor="dev-actor-switcher">
-                <span>Dev Actor Switcher</span>
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">x-actor-id</code>
-              </Label>
-              <Input
-                id="dev-actor-switcher"
-                className="font-mono"
-                value={activeActor}
-                onChange={(e) => onChangeActor(e.target.value)}
-                placeholder="admin"
-              />
-              <span className="text-[11px] text-muted-foreground">
-                Active only when <code className="font-mono">DEV_ACTOR_SWITCHER=true</code> for
-                local API RBAC testing.
-              </span>
-            </div>
+            <>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="dev-actor-switcher">
+                  <span>Dev Actor Switcher</span>
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">x-actor-id</code>
+                </Label>
+                <Input
+                  id="dev-actor-switcher"
+                  className="font-mono"
+                  value={activeActor}
+                  onChange={(e) => onChangeActor(e.target.value)}
+                  placeholder="admin"
+                />
+                <span className="text-[11px] text-muted-foreground">
+                  Active only when <code className="font-mono">DEV_ACTOR_SWITCHER=true</code> for
+                  local API RBAC testing.
+                </span>
+              </div>
+              <Separator />
+            </>
           )}
 
           <form
@@ -123,11 +127,9 @@ export function TeamsTab({
               <Label>Functional Privileges</Label>
               <div className="flex flex-wrap gap-3 rounded-lg border bg-muted/30 p-3">
                 {PRIVILEGES.map((priv) => (
-                  <label
-                    key={priv}
-                    className="flex cursor-pointer items-center gap-2 font-mono text-xs text-foreground"
-                  >
+                  <div key={priv} className="flex items-center gap-2">
                     <Checkbox
+                      id={`team-priv-${priv}`}
                       checked={teamPrivs.includes(priv)}
                       onCheckedChange={(checked) =>
                         setTeamPrivs((prev) =>
@@ -135,8 +137,13 @@ export function TeamsTab({
                         )
                       }
                     />
-                    <span>{priv}</span>
-                  </label>
+                    <Label
+                      htmlFor={`team-priv-${priv}`}
+                      className="cursor-pointer font-mono font-normal"
+                    >
+                      {priv}
+                    </Label>
+                  </div>
                 ))}
               </div>
             </div>

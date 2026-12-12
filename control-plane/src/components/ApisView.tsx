@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MethodBadge } from "@/components/ui/method-badge";
@@ -16,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -267,13 +269,19 @@ export default function ApisView({
                       >
                         Re-Sync Routes for &quot;{activeApi.name}&quot; (Preserve Policies)
                       </Button>
-                      <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                      <div className="flex items-center gap-2">
                         <Checkbox
+                          id="resync-prune-routes"
                           checked={resyncPrune}
                           onCheckedChange={(checked) => setResyncPrune(checked === true)}
                         />
-                        <span>Prune removed routes</span>
-                      </label>
+                        <Label
+                          htmlFor="resync-prune-routes"
+                          className="cursor-pointer font-normal text-muted-foreground"
+                        >
+                          Prune removed routes
+                        </Label>
+                      </div>
                     </>
                   )}
                 </div>
@@ -292,14 +300,14 @@ export default function ApisView({
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-5">
-                <form
+                  <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     await onCreateApi({ name: apiName, slug: apiSlug, basePath: apiBasePath });
                     setApiName("");
                     setApiSlug("");
                   }}
-                  className="flex flex-col gap-3 border-b pb-5"
+                  className="flex flex-col gap-3"
                 >
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="grid gap-1.5">
@@ -342,6 +350,8 @@ export default function ApisView({
                     <span>Register API</span>
                   </Button>
                 </form>
+
+                <Separator />
 
                 {apis.length === 0 ? (
                   <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
@@ -394,17 +404,25 @@ export default function ApisView({
                                 >
                                   Policies
                                 </Button>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                <ConfirmAlertDialog
+                                  trigger={
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                      disabled={busy}
+                                    >
+                                      <Trash2 className="size-3" aria-hidden="true" />
+                                      <span>Delete</span>
+                                    </Button>
+                                  }
+                                  title={`Delete API "${api.name}"?`}
+                                  description="All routes and policies scoped to this API will also be removed."
+                                  confirmLabel="Delete API"
                                   disabled={busy}
-                                  onClick={() => void onDeleteApi(api.id)}
-                                >
-                                  <Trash2 className="size-3" aria-hidden="true" />
-                                  <span>Delete</span>
-                                </Button>
+                                  onConfirm={() => onDeleteApi(api.id)}
+                                />
                               </div>
                             </TableCell>
                           </TableRow>
@@ -535,17 +553,25 @@ export default function ApisView({
                                       <SlidersHorizontal className="size-3" aria-hidden="true" />
                                       <span>Design Policies</span>
                                     </Button>
-                                    <Button
-                                      type="button"
-                                      size="icon-sm"
-                                      variant="outline"
-                                      className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-                                      aria-label={`Delete ${r.method} ${r.pathPattern}`}
+                                    <ConfirmAlertDialog
+                                      trigger={
+                                        <Button
+                                          type="button"
+                                          size="icon-sm"
+                                          variant="outline"
+                                          className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                          aria-label={`Delete ${r.method} ${r.pathPattern}`}
+                                          disabled={busy}
+                                        >
+                                          <X className="size-3.5" aria-hidden="true" />
+                                        </Button>
+                                      }
+                                      title={`Delete route ${r.method} ${r.pathPattern}?`}
+                                      description="Route-specific policies attached to this route will no longer apply."
+                                      confirmLabel="Delete Route"
                                       disabled={busy}
-                                      onClick={() => void onDeleteRoute(r.id)}
-                                    >
-                                      <X className="size-3.5" aria-hidden="true" />
-                                    </Button>
+                                      onConfirm={() => onDeleteRoute(r.id)}
+                                    />
                                   </div>
                                 </TableCell>
                               </TableRow>

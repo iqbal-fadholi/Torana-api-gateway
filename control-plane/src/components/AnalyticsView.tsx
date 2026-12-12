@@ -30,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -203,9 +204,13 @@ export default function AnalyticsView({
         <Card className="gap-2 py-4">
           <CardHeader className="px-5">
             <CardDescription className="font-medium">Total Gateway Requests</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">
-              {(analytics?.totalRequests ?? 0).toLocaleString()}
-            </CardTitle>
+            {analytics === null ? (
+              <Skeleton className="h-8 w-24" />
+            ) : (
+              <CardTitle className="text-2xl tabular-nums">
+                {analytics.totalRequests.toLocaleString()}
+              </CardTitle>
+            )}
           </CardHeader>
           <CardContent className="px-5 text-xs text-muted-foreground">
             Telemetry collected from Pingora Data Plane
@@ -215,11 +220,15 @@ export default function AnalyticsView({
         <Card className="gap-2 py-4">
           <CardHeader className="px-5">
             <CardDescription className="font-medium">Error Rates (4xx / 5xx)</CardDescription>
-            <CardTitle className="text-2xl tabular-nums">
-              {analytics?.errorRate4xxPct ?? 0}%{" "}
-              <span className="font-normal text-muted-foreground">/</span>{" "}
-              {analytics?.errorRate5xxPct ?? 0}%
-            </CardTitle>
+            {analytics === null ? (
+              <Skeleton className="h-8 w-28" />
+            ) : (
+              <CardTitle className="text-2xl tabular-nums">
+                {analytics.errorRate4xxPct}%{" "}
+                <span className="font-normal text-muted-foreground">/</span>{" "}
+                {analytics.errorRate5xxPct}%
+              </CardTitle>
+            )}
           </CardHeader>
           <CardContent className="px-5 text-xs text-muted-foreground">
             {analytics?.count4xx ?? 0} client 4xx · {analytics?.count5xx ?? 0} upstream 5xx
@@ -229,10 +238,14 @@ export default function AnalyticsView({
         <Card className="gap-2 py-4">
           <CardHeader className="px-5">
             <CardDescription className="font-medium">Latency Percentiles</CardDescription>
-            <CardTitle className="text-xl tabular-nums">
-              p50 {analytics?.latencyPercentiles.p50Ms ?? 0}ms · p95{" "}
-              {analytics?.latencyPercentiles.p95Ms ?? 0}ms
-            </CardTitle>
+            {analytics === null ? (
+              <Skeleton className="h-7 w-40" />
+            ) : (
+              <CardTitle className="text-xl tabular-nums">
+                p50 {analytics.latencyPercentiles.p50Ms}ms · p95{" "}
+                {analytics.latencyPercentiles.p95Ms}ms
+              </CardTitle>
+            )}
           </CardHeader>
           <CardContent className="px-5 text-xs text-muted-foreground">
             p99: {analytics?.latencyPercentiles.p99Ms ?? 0}ms · avg:{" "}

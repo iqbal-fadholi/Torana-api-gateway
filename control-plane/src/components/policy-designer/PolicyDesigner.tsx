@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, Sparkles, Wrench } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
   POLICY_PRESETS,
@@ -596,25 +597,29 @@ export default function PolicyDesigner({
                 <span>Try It</span>
               </Button>
             )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void onRefreshPreview()}
-              className={cn(
-                conflictCount === 0
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
-                  : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800"
-              )}
-              title="Click to re-validate policy compilation"
-            >
-              {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
-              <span>
-                {conflictCount === 0
-                  ? "Valid - 0 Conflicts"
-                  : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
-              </span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void onRefreshPreview()}
+                  className={cn(
+                    conflictCount === 0
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
+                      : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:text-red-800"
+                  )}
+                >
+                  {conflictCount === 0 ? <CheckCircleIcon /> : <AlertIcon />}
+                  <span>
+                    {conflictCount === 0
+                      ? "Valid - 0 Conflicts"
+                      : `${conflictCount} Conflict${conflictCount > 1 ? "s" : ""}`}
+                  </span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Click to re-validate policy compilation</TooltipContent>
+            </Tooltip>
           </div>
         </div>
 
@@ -629,22 +634,25 @@ export default function PolicyDesigner({
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
             {POLICY_PRESETS.map((preset) => (
-              <Button
-                key={preset.id}
-                type="button"
-                size="xs"
-                variant="outline"
-                className="bg-background"
-                title={preset.summary}
-                disabled={
-                  busy ||
-                  Boolean(applyingPresetId) ||
-                  (apis.length === 0 && routes.length === 0)
-                }
-                onClick={() => void handleApplyPreset(preset)}
-              >
-                {applyingPresetId === preset.id ? "Applying..." : preset.name}
-              </Button>
+              <Tooltip key={preset.id}>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="bg-background"
+                    disabled={
+                      busy ||
+                      Boolean(applyingPresetId) ||
+                      (apis.length === 0 && routes.length === 0)
+                    }
+                    onClick={() => void handleApplyPreset(preset)}
+                  >
+                    {applyingPresetId === preset.id ? "Applying..." : preset.name}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{preset.summary}</TooltipContent>
+              </Tooltip>
             ))}
           </div>
         </div>

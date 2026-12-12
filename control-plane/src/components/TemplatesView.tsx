@@ -5,6 +5,7 @@ import { Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -183,17 +184,25 @@ export default function TemplatesView({
                             {tpl.description || "No description"}
                           </div>
                         </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                        <ConfirmAlertDialog
+                          trigger={
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                              disabled={busy}
+                            >
+                              <Trash2 className="size-3" aria-hidden="true" />
+                              <span>Delete</span>
+                            </Button>
+                          }
+                          title={`Delete template "${tpl.name}"?`}
+                          description="Existing policies already applied to APIs will remain intact, but this reusable bundle will be removed."
+                          confirmLabel="Delete Template"
                           disabled={busy}
-                          onClick={() => void onDeleteTemplate(tpl.id)}
-                        >
-                          <Trash2 className="size-3" aria-hidden="true" />
-                          <span>Delete</span>
-                        </Button>
+                          onConfirm={() => onDeleteTemplate(tpl.id)}
+                        />
                       </div>
 
                       <div className="flex flex-wrap gap-1.5">

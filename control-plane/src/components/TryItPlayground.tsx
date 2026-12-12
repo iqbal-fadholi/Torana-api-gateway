@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -296,11 +297,13 @@ export default function TryItPlayground({
               </Badge>
             </div>
 
-            <pre className="max-h-[220px] overflow-auto rounded-md border bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
-              {result.parsedJson !== undefined
-                ? JSON.stringify(result.parsedJson, null, 2)
-                : result.body || "(empty response body)"}
-            </pre>
+            <ScrollArea className="max-h-[220px] rounded-md border bg-zinc-950">
+              <pre className="p-3 font-mono text-xs text-zinc-100">
+                {result.parsedJson !== undefined
+                  ? JSON.stringify(result.parsedJson, null, 2)
+                  : result.body || "(empty response body)"}
+              </pre>
+            </ScrollArea>
 
             {onViewTraceInAnalytics && (
               <div className="flex justify-end">

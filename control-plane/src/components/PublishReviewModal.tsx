@@ -17,6 +17,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -27,7 +32,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MethodBadge } from "@/components/ui/method-badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type {
   ChangeStatus,
@@ -236,13 +243,19 @@ export default function PublishReviewModal({
                 Tidak ada perubahan konfigurasi dibanding snapshot{" "}
                 <strong>v{review.baselineVersion}</strong>.
               </span>
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2">
                 <Checkbox
+                  id="force-republish-checkbox"
                   checked={forceRepublish}
                   onCheckedChange={(checked) => setForceRepublish(checked === true)}
                 />
-                <span>Re-publish paksa (re-sync ke Redis / Data Plane)</span>
-              </label>
+                <Label
+                  htmlFor="force-republish-checkbox"
+                  className="cursor-pointer font-normal text-muted-foreground"
+                >
+                  Re-publish paksa (re-sync ke Redis / Data Plane)
+                </Label>
+              </div>
             </AlertDescription>
           </Alert>
         )}
@@ -266,7 +279,7 @@ export default function PublishReviewModal({
               </TabsTrigger>
             </TabsList>
 
-            <div className="max-h-[360px] overflow-y-auto rounded-lg border bg-muted/20 p-3">
+            <ScrollArea className="max-h-[360px] rounded-lg border bg-muted/20 p-3">
               <TabsContent value="json" className="mt-0">
                 {review.jsonDiff.hasChanges ? (
                   <div className="overflow-x-auto rounded-md border bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-100">
@@ -309,46 +322,56 @@ export default function PublishReviewModal({
                             <Shield className="size-3.5" aria-hidden="true" />
                             <span>Global Security (Stage 1 · Threat Protection)</span>
                           </div>
-                          <div className="rounded-lg border bg-background">
+                          <Collapsible
+                            open={Boolean(expandedKeys["global"])}
+                            onOpenChange={() => toggleExpand("global")}
+                            className="rounded-lg border bg-background"
+                          >
                             <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                              <button
-                                type="button"
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs cursor-pointer"
-                                onClick={() => toggleExpand("global")}
-                                aria-expanded={Boolean(expandedKeys["global"])}
-                              >
-                                {expandedKeys["global"] ? (
-                                  <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                                ) : (
-                                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                                )}
-                                <span className="font-semibold text-foreground">
-                                  Global Threat Protection Defaults
-                                </span>
-                                <span className="truncate text-muted-foreground">
-                                  {review.globalSecurity.summaryText}
-                                </span>
-                              </button>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <StatusBadge status={review.globalSecurity.status} />
+                              <CollapsibleTrigger asChild>
                                 <Button
                                   type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  onClick={onEditGlobalSecurity}
-                                  title="Edit Global Security di Policy Designer"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-auto min-w-0 flex-1 justify-start gap-2 px-1 py-0.5 text-left text-xs font-normal hover:bg-transparent"
                                 >
-                                  <Edit3 className="size-3" aria-hidden="true" />
-                                  <span>Edit</span>
+                                  {expandedKeys["global"] ? (
+                                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                                  ) : (
+                                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                                  )}
+                                  <span className="font-semibold text-foreground">
+                                    Global Threat Protection Defaults
+                                  </span>
+                                  <span className="truncate text-muted-foreground">
+                                    {review.globalSecurity.summaryText}
+                                  </span>
                                 </Button>
+                              </CollapsibleTrigger>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <StatusBadge status={review.globalSecurity.status} />
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={onEditGlobalSecurity}
+                                    >
+                                      <Edit3 className="size-3" aria-hidden="true" />
+                                      <span>Edit</span>
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    Edit Global Security di Policy Designer
+                                  </TooltipContent>
+                                </Tooltip>
                               </div>
                             </div>
-                            {expandedKeys["global"] && (
-                              <div className="border-t bg-muted/30 p-3">
-                                <FieldDiffTable fields={review.globalSecurity.fields} />
-                              </div>
-                            )}
-                          </div>
+                            <CollapsibleContent className="border-t bg-muted/30 p-3">
+                              <FieldDiffTable fields={review.globalSecurity.fields} />
+                            </CollapsibleContent>
+                          </Collapsible>
                         </div>
                       )}
 
@@ -369,50 +392,61 @@ export default function PublishReviewModal({
                               const rowKey = `route:${item.routeId}`;
                               const isExpanded = Boolean(expandedKeys[rowKey]);
                               return (
-                                <div key={item.routeId} className="rounded-lg border bg-background">
+                                <Collapsible
+                                  key={item.routeId}
+                                  open={isExpanded}
+                                  onOpenChange={() => toggleExpand(rowKey)}
+                                  className="rounded-lg border bg-background"
+                                >
                                   <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                                    <button
-                                      type="button"
-                                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs cursor-pointer"
-                                      onClick={() => toggleExpand(rowKey)}
-                                      aria-expanded={isExpanded}
-                                    >
-                                      {isExpanded ? (
-                                        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                                      ) : (
-                                        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                                      )}
-                                      <MethodBadge method={item.method} />
-                                      <code className="font-mono font-semibold text-foreground">
-                                        {item.pathPattern}
-                                      </code>
-                                      <span className="inline-flex items-center gap-1 truncate text-muted-foreground">
-                                        <Route className="size-3 shrink-0" aria-hidden="true" />
-                                        <span className="truncate">{item.summaryText}</span>
-                                      </span>
-                                    </button>
+                                    <CollapsibleTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-auto min-w-0 flex-1 justify-start gap-2 px-1 py-0.5 text-left text-xs font-normal hover:bg-transparent"
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                                        ) : (
+                                          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                                        )}
+                                        <MethodBadge method={item.method} />
+                                        <code className="font-mono font-semibold text-foreground">
+                                          {item.pathPattern}
+                                        </code>
+                                        <span className="inline-flex items-center gap-1 truncate text-muted-foreground">
+                                          <Route className="size-3 shrink-0" aria-hidden="true" />
+                                          <span className="truncate">{item.summaryText}</span>
+                                        </span>
+                                      </Button>
+                                    </CollapsibleTrigger>
                                     <div className="flex shrink-0 items-center gap-2">
                                       <StatusBadge status={item.status} />
                                       {item.status !== "REMOVED" && (
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="outline"
-                                          onClick={() => onEditRoute(item.routeId)}
-                                          title="Edit Route Policy di Policy Designer"
-                                        >
-                                          <Edit3 className="size-3" aria-hidden="true" />
-                                          <span>Edit</span>
-                                        </Button>
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="outline"
+                                              onClick={() => onEditRoute(item.routeId)}
+                                            >
+                                              <Edit3 className="size-3" aria-hidden="true" />
+                                              <span>Edit</span>
+                                            </Button>
+                                          </TooltipTrigger>
+                                          <TooltipContent>
+                                            Edit Route Policy di Policy Designer
+                                          </TooltipContent>
+                                        </Tooltip>
                                       )}
                                     </div>
                                   </div>
-                                  {isExpanded && (
-                                    <div className="border-t bg-muted/30 p-3">
-                                      <FieldDiffTable fields={item.fieldChanges} />
-                                    </div>
-                                  )}
-                                </div>
+                                  <CollapsibleContent className="border-t bg-muted/30 p-3">
+                                    <FieldDiffTable fields={item.fieldChanges} />
+                                  </CollapsibleContent>
+                                </Collapsible>
                               );
                             })}
                           </div>
@@ -431,48 +465,59 @@ export default function PublishReviewModal({
                               const rowKey = `app:${app.appId}`;
                               const isExpanded = Boolean(expandedKeys[rowKey]);
                               return (
-                                <div key={app.appId} className="rounded-lg border bg-background">
+                                <Collapsible
+                                  key={app.appId}
+                                  open={isExpanded}
+                                  onOpenChange={() => toggleExpand(rowKey)}
+                                  className="rounded-lg border bg-background"
+                                >
                                   <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                                    <button
-                                      type="button"
-                                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs cursor-pointer"
-                                      onClick={() => toggleExpand(rowKey)}
-                                      aria-expanded={isExpanded}
-                                    >
-                                      {isExpanded ? (
-                                        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                                      ) : (
-                                        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                                      )}
-                                      <span className="font-semibold text-foreground">
-                                        {app.appName}
-                                      </span>
-                                      <span className="truncate text-muted-foreground">
-                                        {app.summaryText}
-                                      </span>
-                                    </button>
+                                    <CollapsibleTrigger asChild>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-auto min-w-0 flex-1 justify-start gap-2 px-1 py-0.5 text-left text-xs font-normal hover:bg-transparent"
+                                      >
+                                        {isExpanded ? (
+                                          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                                        ) : (
+                                          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                                        )}
+                                        <span className="font-semibold text-foreground">
+                                          {app.appName}
+                                        </span>
+                                        <span className="truncate text-muted-foreground">
+                                          {app.summaryText}
+                                        </span>
+                                      </Button>
+                                    </CollapsibleTrigger>
                                     <div className="flex shrink-0 items-center gap-2">
                                       <StatusBadge status={app.status} />
                                       {app.status !== "REMOVED" && (
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="outline"
-                                          onClick={onEditConsumers}
-                                          title="Kelola Consumer Applications & Subscriptions"
-                                        >
-                                          <Edit3 className="size-3" aria-hidden="true" />
-                                          <span>Edit</span>
-                                        </Button>
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="outline"
+                                              onClick={onEditConsumers}
+                                            >
+                                              <Edit3 className="size-3" aria-hidden="true" />
+                                              <span>Edit</span>
+                                            </Button>
+                                          </TooltipTrigger>
+                                          <TooltipContent>
+                                            Kelola Consumer Applications &amp; Subscriptions
+                                          </TooltipContent>
+                                        </Tooltip>
                                       )}
                                     </div>
                                   </div>
-                                  {isExpanded && (
-                                    <div className="border-t bg-muted/30 p-3">
-                                      <FieldDiffTable fields={app.fieldChanges} />
-                                    </div>
-                                  )}
-                                </div>
+                                  <CollapsibleContent className="border-t bg-muted/30 p-3">
+                                    <FieldDiffTable fields={app.fieldChanges} />
+                                  </CollapsibleContent>
+                                </Collapsible>
                               );
                             })}
                           </div>
@@ -482,7 +527,7 @@ export default function PublishReviewModal({
                   )}
                 </TabsContent>
               ))}
-            </div>
+            </ScrollArea>
           </Tabs>
         )}
 
