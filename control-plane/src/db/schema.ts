@@ -134,10 +134,88 @@ export const applications = pgTable("applications", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export interface SnapshotSourceState {
+  version: 1;
+  apis: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    version: string;
+    protocol: string;
+    basePath: string;
+    status: string;
+    openapiSpecJson: Record<string, unknown> | null;
+    tags: string[];
+  }>;
+  routes: Array<{
+    id: string;
+    apiId: string;
+    method: string;
+    pathPattern: string;
+    mockEnabled: boolean;
+    mockResponseJson: (typeof routes.$inferSelect)["mockResponseJson"];
+  }>;
+  policies: Array<{
+    id: string;
+    scopeType: string;
+    scopeId: string | null;
+    stage: number;
+    policyType: string;
+    configJson: Record<string, unknown>;
+    enabled: boolean;
+    priority: number;
+  }>;
+  aliases: Array<{
+    id: string;
+    env: string;
+    name: string;
+    valueEncrypted: string;
+    isSecret: boolean;
+  }>;
+  applications: Array<{
+    id: string;
+    name: string;
+    ownerTeamId: string | null;
+    apiKeyHash: string | null;
+    apiKeyEntries: Array<{
+      id: string;
+      hash: string;
+      createdAt: string;
+      expiresAt: string | null;
+    }>;
+    oauthClientId: string | null;
+    allowedIps: string[];
+    status: string;
+  }>;
+  packages: Array<{
+    id: string;
+    name: string;
+    description: string;
+    apiIds: string[];
+    status: string;
+  }>;
+  plans: Array<{
+    id: string;
+    packageId: string;
+    name: string;
+    rateLimitRpm: number;
+    monthlyQuota: number;
+    priceMonthlyCents: number;
+    status: string;
+  }>;
+  subscriptions: Array<{
+    id: string;
+    applicationId: string;
+    planId: string;
+    status: string;
+  }>;
+}
+
 export const configSnapshots = pgTable("config_snapshots", {
   version: bigint("version", { mode: "number" }).primaryKey(),
   checksumSha256: text("checksum_sha256").notNull(),
   payloadJson: jsonb("payload_json").$type<ConfigSnapshot>().notNull(),
+  sourceStateJson: jsonb("source_state_json").$type<SnapshotSourceState | null>(),
   publishedBy: text("published_by").notNull().default("admin"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS config_snapshots (
   version BIGINT PRIMARY KEY,
   checksum_sha256 TEXT NOT NULL,
   payload_json JSONB NOT NULL,
+  source_state_json JSONB,
   published_by TEXT NOT NULL DEFAULT 'admin',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -195,6 +196,9 @@ ON CONFLICT (team_id, actor_id) DO NOTHING;
 
 ALTER TABLE applications
 ADD COLUMN IF NOT EXISTS api_key_entries JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE config_snapshots
+ADD COLUMN IF NOT EXISTS source_state_json JSONB;
 `;
 
 export async function ensureDatabaseSchema(): Promise<void> {

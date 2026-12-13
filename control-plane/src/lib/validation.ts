@@ -173,6 +173,17 @@ export const publishSnapshotSchema = z.object({
   releaseNote: z.string().trim().max(500).optional(),
 });
 
+export const discardDraftTargetSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("GLOBAL_SECURITY") }),
+  z.object({ kind: z.literal("ROUTE"), routeId: z.string().min(1) }),
+  z.object({ kind: z.literal("APPLICATION"), appId: z.string().min(1) }),
+]);
+
+export const discardDraftSchema = z.object({
+  env: aliasEnvSchema.optional(),
+  target: discardDraftTargetSchema.optional(),
+});
+
 export const promoteSnapshotSchema = z.object({
   sourceEnv: aliasEnvSchema.default("DEV"),
   targetEnv: aliasEnvSchema,

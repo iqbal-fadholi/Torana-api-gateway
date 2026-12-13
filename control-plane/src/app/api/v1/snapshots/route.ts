@@ -12,7 +12,13 @@ export async function GET(request: Request) {
     await ensureDatabaseSchema();
     const db = getDb();
     const rows = await db
-      .select()
+      .select({
+        version: configSnapshots.version,
+        checksumSha256: configSnapshots.checksumSha256,
+        payloadJson: configSnapshots.payloadJson,
+        publishedBy: configSnapshots.publishedBy,
+        createdAt: configSnapshots.createdAt,
+      })
       .from(configSnapshots)
       .orderBy(desc(configSnapshots.version))
       .limit(25);

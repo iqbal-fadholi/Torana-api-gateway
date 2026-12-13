@@ -166,3 +166,8 @@ export interface RouteSpec {
     };
   };
 }
+
+export type DiscardDraftTarget =
+  | { kind: "GLOBAL_SECURITY" }
+  | { kind: "ROUTE"; routeId: string }
+  | { kind: "APPLICATION"; appId: string };

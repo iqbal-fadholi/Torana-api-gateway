@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
-import { desc, eq } from "drizzle-orm";
-import type { ApiProtocol, ConfigSnapshot, HttpMethod, RouteSpec } from "./types";
+import { desc, eq, inArray } from "drizzle-orm";
+import type {
+  ApiProtocol,
+  ConfigSnapshot,
+  DiscardDraftTarget,
+  HttpMethod,
+  RouteSpec,
+} from "./types";
 import {
   aliases,
   apis,
@@ -8,13 +14,16 @@ import {
   configSnapshots,
   ensureDatabaseSchema,
   getDb,
+  packages,
   plans,
   policies,
   routes,
   subscriptions,
+  type SnapshotSourceState,
 } from "@/db";
 import { decryptAliasValue } from "@/lib/crypto";
-import { recordAuditLog } from "@/lib/api-helpers";
+import { newId, recordAuditLog } from "@/lib/api-helpers";
+import { isSecuritySensitivePolicy } from "@/lib/rbac";
 import { publishConfigUpdated } from "@/lib/redis";
 
 export type AliasEnv = "DEV" | "STAGING" | "PROD";
@@ -956,28 +965,136 @@ export function compileSnapshotFromInputs(params: {
   return snapshot;
 }
 
+async function loadDatabaseCompilerInputs() {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const [
+    apiRows,
+    routeRows,
+    policyRows,
+    aliasRows,
+    appRows,
+    packageRows,
+    planRows,
+    subRows,
+    latestSnap,
+  ] = await Promise.all([
+    db.select().from(apis),
+    db.select().from(routes),
+    db.select().from(policies),
+    db.select().from(aliases),
+    db.select().from(applications),
+    db.select().from(packages),
+    db.select().from(plans),
+    db.select().from(subscriptions),
+    db
+      .select({ version: configSnapshots.version })
+      .from(configSnapshots)
+      .orderBy(desc(configSnapshots.version))
+      .limit(1),
+  ]);
+
+  const sourceState: SnapshotSourceState = {
+    version: 1,
+    apis: apiRows.map((a) => ({
+      id: a.id,
+      name: a.name,
+      slug: a.slug,
+      version: a.version,
+      protocol: a.protocol,
+      basePath: a.basePath,
+      status: a.status,
+      openapiSpecJson: a.openapiSpecJson ?? null,
+      tags: Array.isArray(a.tags) ? [...a.tags] : [],
+    })),
+    routes: routeRows.map((r) => ({
+      id: r.id,
+      apiId: r.apiId,
+      method: r.method,
+      pathPattern: r.pathPattern,
+      mockEnabled: r.mockEnabled,
+      mockResponseJson: r.mockResponseJson ?? null,
+    })),
+    policies: policyRows.map((p) => ({
+      id: p.id,
+      scopeType: p.scopeType,
+      scopeId: p.scopeId ?? null,
+      stage: p.stage,
+      policyType: p.policyType,
+      configJson: p.configJson,
+      enabled: p.enabled,
+      priority: p.priority,
+    })),
+    aliases: aliasRows.map((a) => ({
+      id: a.id,
+      env: a.env,
+      name: a.name,
+      valueEncrypted: a.valueEncrypted,
+      isSecret: a.isSecret,
+    })),
+    applications: appRows.map((app) => ({
+      id: app.id,
+      name: app.name,
+      ownerTeamId: app.ownerTeamId ?? null,
+      apiKeyHash: app.apiKeyHash ?? null,
+      apiKeyEntries: Array.isArray(app.apiKeyEntries) ? app.apiKeyEntries : [],
+      oauthClientId: app.oauthClientId ?? null,
+      allowedIps: Array.isArray(app.allowedIps) ? [...app.allowedIps] : [],
+      status: app.status,
+    })),
+    packages: packageRows.map((pkg) => ({
+      id: pkg.id,
+      name: pkg.name,
+      description: pkg.description,
+      apiIds: Array.isArray(pkg.apiIds) ? [...pkg.apiIds] : [],
+      status: pkg.status,
+    })),
+    plans: planRows.map((pl) => ({
+      id: pl.id,
+      packageId: pl.packageId,
+      name: pl.name,
+      rateLimitRpm: pl.rateLimitRpm,
+      monthlyQuota: pl.monthlyQuota,
+      priceMonthlyCents: pl.priceMonthlyCents,
+      status: pl.status,
+    })),
+    subscriptions: subRows.map((sub) => ({
+      id: sub.id,
+      applicationId: sub.applicationId,
+      planId: sub.planId,
+      status: sub.status,
+    })),
+  };
+
+  return {
+    db,
+    apiRows,
+    routeRows,
+    policyRows,
+    aliasRows,
+    appRows,
+    planRows,
+    subRows,
+    latestVersion: latestSnap[0]?.version ?? 0,
+    sourceState,
+  };
+}
+
 export async function compileFromDatabase(params: {
   env: AliasEnv;
   version?: number;
 }): Promise<ConfigSnapshot> {
-  await ensureDatabaseSchema();
-  const db = getDb();
-
-  const [apiRows, routeRows, policyRows, aliasRows, appRows, planRows, subRows, latestSnap] =
-    await Promise.all([
-      db.select().from(apis),
-      db.select().from(routes),
-      db.select().from(policies),
-      db.select().from(aliases),
-      db.select().from(applications),
-      db.select().from(plans),
-      db.select().from(subscriptions),
-      db
-        .select({ version: configSnapshots.version })
-        .from(configSnapshots)
-        .orderBy(desc(configSnapshots.version))
-        .limit(1),
-    ]);
+  const {
+    apiRows,
+    routeRows,
+    policyRows,
+    aliasRows,
+    appRows,
+    planRows,
+    subRows,
+    latestVersion,
+  } = await loadDatabaseCompilerInputs();
 
   const activePlanMap = new Map(
     planRows.filter((pl) => pl.status === "ACTIVE").map((pl) => [pl.id, pl])
@@ -1004,7 +1121,7 @@ export async function compileFromDatabase(params: {
     }
   }
 
-  const nextVersion = params.version ?? (latestSnap[0]?.version ?? 0) + 1;
+  const nextVersion = params.version ?? latestVersion + 1;
 
   return compileSnapshotFromInputs({
     version: nextVersion,
@@ -1041,15 +1158,75 @@ export async function publishSnapshotFromDatabase(params: {
   skipRedisPublish?: boolean;
   releaseNote?: string;
 }): Promise<{ snapshot: ConfigSnapshot; subscribersNotified: number }> {
-  await ensureDatabaseSchema();
-  const db = getDb();
+  const {
+    db,
+    apiRows,
+    routeRows,
+    policyRows,
+    aliasRows,
+    appRows,
+    planRows,
+    subRows,
+    latestVersion,
+    sourceState,
+  } = await loadDatabaseCompilerInputs();
 
-  const snapshot = await compileFromDatabase({ env: params.env });
+  const activePlanMap = new Map(
+    planRows.filter((pl) => pl.status === "ACTIVE").map((pl) => [pl.id, pl])
+  );
+  const appLimitsMap = new Map<
+    string,
+    { planRateLimitRpm: number; planMonthlyQuota: number }
+  >();
+  for (const sub of subRows) {
+    if (sub.status !== "ACTIVE") continue;
+    const plan = activePlanMap.get(sub.planId);
+    if (!plan) continue;
+    const existing = appLimitsMap.get(sub.applicationId);
+    if (!existing) {
+      appLimitsMap.set(sub.applicationId, {
+        planRateLimitRpm: plan.rateLimitRpm,
+        planMonthlyQuota: plan.monthlyQuota,
+      });
+    } else {
+      appLimitsMap.set(sub.applicationId, {
+        planRateLimitRpm: Math.max(existing.planRateLimitRpm, plan.rateLimitRpm),
+        planMonthlyQuota: Math.max(existing.planMonthlyQuota, plan.monthlyQuota),
+      });
+    }
+  }
+
+  const snapshot = compileSnapshotFromInputs({
+    version: latestVersion + 1,
+    env: params.env,
+    apis: apiRows,
+    routes: routeRows,
+    policies: policyRows.map((p) => ({
+      ...p,
+      scopeType: p.scopeType as CompilerPolicyInput["scopeType"],
+    })),
+    aliases: aliasRows.map((a) => ({
+      env: a.env,
+      name: a.name,
+      value: decryptAliasValue(a.valueEncrypted),
+    })),
+    applications: appRows.map((app) => {
+      const limits = appLimitsMap.get(app.id);
+      return limits
+        ? {
+            ...app,
+            planRateLimitRpm: limits.planRateLimitRpm,
+            planMonthlyQuota: limits.planMonthlyQuota,
+          }
+        : app;
+    }),
+  });
 
   await db.insert(configSnapshots).values({
     version: snapshot.version,
     checksumSha256: snapshot.checksum,
     payloadJson: snapshot,
+    sourceStateJson: sourceState,
     publishedBy: params.publishedBy,
   });
 
@@ -1200,6 +1377,7 @@ export async function rollbackSnapshotFromDatabase(params: {
     version: restoredPayload.version,
     checksumSha256: restoredPayload.checksum,
     payloadJson: restoredPayload,
+    sourceStateJson: targetRow[0].sourceStateJson ?? null,
     publishedBy: params.publishedBy,
   });
 
@@ -1225,5 +1403,1539 @@ export async function rollbackSnapshotFromDatabase(params: {
     snapshot: restoredPayload,
     rolledBackFromVersion: params.targetVersion,
     subscribersNotified,
+  };
+}
+
+export class DiscardPermissionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DiscardPermissionError";
+  }
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(canonicalizeJson(value));
+}
+
+function deriveBasePathFromRoute(pathPattern: string): string {
+  const parts = pathPattern.split("/").filter(Boolean);
+  if (parts.length === 0) return "/";
+  if (parts.length === 1) return `/${parts[0]}`;
+  return `/${parts[0]}/${parts[1]}`;
+}
+
+export async function discardDraftChangesFromDatabase(params: {
+  actor: string;
+  teamId?: string | null;
+  canManageSecurity?: boolean;
+}): Promise<{
+  restoredVersion: number;
+  mode: "exact" | "reconstructed";
+  counts: {
+    apis: number;
+    routes: number;
+    policies: number;
+    applications: number;
+  };
+} | null> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+
+  const [latestRow] = await db
+    .select()
+    .from(configSnapshots)
+    .orderBy(desc(configSnapshots.version))
+    .limit(1);
+
+  if (!latestRow) {
+    return null;
+  }
+
+  const canManageSecurity = params.canManageSecurity ?? true;
+  const sourceState = latestRow.sourceStateJson ?? null;
+
+  if (sourceState && sourceState.version === 1) {
+    if (!canManageSecurity) {
+      const [currentPolicies, currentAliases] = await Promise.all([
+        db.select().from(policies),
+        db.select().from(aliases),
+      ]);
+      const currSecPolicies = currentPolicies
+        .filter((p) => isSecuritySensitivePolicy(p))
+        .map((p) => ({
+          id: p.id,
+          scopeType: p.scopeType,
+          scopeId: p.scopeId ?? null,
+          stage: p.stage,
+          policyType: p.policyType,
+          configJson: p.configJson,
+          enabled: p.enabled,
+          priority: p.priority,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const targetSecPolicies = sourceState.policies
+        .filter((p) => isSecuritySensitivePolicy(p))
+        .sort((a, b) => a.id.localeCompare(b.id));
+
+      const currAliasSig = currentAliases
+        .map((a) => ({
+          env: a.env,
+          name: a.name,
+          valueEncrypted: a.valueEncrypted,
+          isSecret: a.isSecret,
+        }))
+        .sort((a, b) => `${a.env}:${a.name}`.localeCompare(`${b.env}:${b.name}`));
+      const targetAliasSig = sourceState.aliases
+        .map((a) => ({
+          env: a.env,
+          name: a.name,
+          valueEncrypted: a.valueEncrypted,
+          isSecret: a.isSecret,
+        }))
+        .sort((a, b) => `${a.env}:${a.name}`.localeCompare(`${b.env}:${b.name}`));
+
+      if (
+        stableJson(currSecPolicies) !== stableJson(targetSecPolicies) ||
+        stableJson(currAliasSig) !== stableJson(targetAliasSig)
+      ) {
+        throw new DiscardPermissionError(
+          "Forbidden: discarding Threat Protection or Alias changes requires MANAGE_SECURITY privilege"
+        );
+      }
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.delete(subscriptions);
+      await tx.delete(plans);
+      await tx.delete(packages);
+      await tx.delete(policies);
+      await tx.delete(routes);
+      await tx.delete(apis);
+      await tx.delete(aliases);
+      await tx.delete(applications);
+
+      if (sourceState.apis.length > 0) {
+        await tx.insert(apis).values(
+          sourceState.apis.map((a) => ({
+            id: a.id,
+            name: a.name,
+            slug: a.slug,
+            version: a.version,
+            protocol: a.protocol,
+            basePath: a.basePath,
+            status: a.status,
+            openapiSpecJson: a.openapiSpecJson,
+            tags: a.tags,
+          }))
+        );
+      }
+      if (sourceState.routes.length > 0) {
+        await tx.insert(routes).values(
+          sourceState.routes.map((r) => ({
+            id: r.id,
+            apiId: r.apiId,
+            method: r.method,
+            pathPattern: r.pathPattern,
+            mockEnabled: r.mockEnabled,
+            mockResponseJson: r.mockResponseJson,
+          }))
+        );
+      }
+      if (sourceState.policies.length > 0) {
+        await tx.insert(policies).values(
+          sourceState.policies.map((p) => ({
+            id: p.id,
+            scopeType: p.scopeType,
+            scopeId: p.scopeId,
+            stage: p.stage,
+            policyType: p.policyType,
+            configJson: p.configJson,
+            enabled: p.enabled,
+            priority: p.priority,
+          }))
+        );
+      }
+      if (sourceState.aliases.length > 0) {
+        await tx.insert(aliases).values(
+          sourceState.aliases.map((a) => ({
+            id: a.id,
+            env: a.env,
+            name: a.name,
+            valueEncrypted: a.valueEncrypted,
+            isSecret: a.isSecret,
+          }))
+        );
+      }
+      if (sourceState.applications.length > 0) {
+        await tx.insert(applications).values(
+          sourceState.applications.map((app) => ({
+            id: app.id,
+            name: app.name,
+            ownerTeamId: app.ownerTeamId,
+            apiKeyHash: app.apiKeyHash,
+            apiKeyEntries: app.apiKeyEntries,
+            oauthClientId: app.oauthClientId,
+            allowedIps: app.allowedIps,
+            status: app.status,
+          }))
+        );
+      }
+      if (sourceState.packages.length > 0) {
+        await tx.insert(packages).values(
+          sourceState.packages.map((pkg) => ({
+            id: pkg.id,
+            name: pkg.name,
+            description: pkg.description,
+            apiIds: pkg.apiIds,
+            status: pkg.status,
+          }))
+        );
+      }
+      if (sourceState.plans.length > 0) {
+        await tx.insert(plans).values(
+          sourceState.plans.map((pl) => ({
+            id: pl.id,
+            packageId: pl.packageId,
+            name: pl.name,
+            rateLimitRpm: pl.rateLimitRpm,
+            monthlyQuota: pl.monthlyQuota,
+            priceMonthlyCents: pl.priceMonthlyCents,
+            status: pl.status,
+          }))
+        );
+      }
+      if (sourceState.subscriptions.length > 0) {
+        await tx.insert(subscriptions).values(
+          sourceState.subscriptions.map((sub) => ({
+            id: sub.id,
+            applicationId: sub.applicationId,
+            planId: sub.planId,
+            status: sub.status,
+          }))
+        );
+      }
+    });
+
+    await recordAuditLog({
+      actor: params.actor,
+      teamId: params.teamId ?? null,
+      action: "DISCARD_DRAFT_CHANGES",
+      resourceType: "config_snapshot",
+      resourceId: String(latestRow.version),
+      details: {
+        restoredVersion: latestRow.version,
+        mode: "exact",
+        apis: sourceState.apis.length,
+        routes: sourceState.routes.length,
+        policies: sourceState.policies.length,
+        applications: sourceState.applications.length,
+      },
+    });
+
+    return {
+      restoredVersion: latestRow.version,
+      mode: "exact",
+      counts: {
+        apis: sourceState.apis.length,
+        routes: sourceState.routes.length,
+        policies: sourceState.policies.length,
+        applications: sourceState.applications.length,
+      },
+    };
+  }
+
+  // Fallback for legacy snapshots without source_state_json: reconstruct from compiled payloadJson
+  const snapshot = latestRow.payloadJson as unknown as ConfigSnapshot;
+
+  const [existingApis, existingApps, existingPolicies, existingPlans, existingSubs] =
+    await Promise.all([
+      db.select().from(apis),
+      db.select().from(applications),
+      db.select().from(policies),
+      db.select().from(plans),
+      db.select().from(subscriptions),
+    ]);
+
+  if (!canManageSecurity) {
+    const currThreat = existingPolicies
+      .filter((p) => p.enabled && isSecuritySensitivePolicy(p))
+      .map((p) => p.configJson);
+    const matchesThreat =
+      currThreat.length === 1 &&
+      stableJson(currThreat[0]) === stableJson(snapshot.global_threat_protection);
+    if (!matchesThreat) {
+      throw new DiscardPermissionError(
+        "Forbidden: discarding Threat Protection changes requires MANAGE_SECURITY privilege"
+      );
+    }
+  }
+
+  const existingApiMap = new Map(existingApis.map((a) => [a.id, a]));
+  const existingAppMap = new Map(existingApps.map((a) => [a.id, a]));
+
+  const routesByApiId = new Map<string, RouteSpec[]>();
+  for (const r of snapshot.routes) {
+    const list = routesByApiId.get(r.api_id) ?? [];
+    list.push(r);
+    routesByApiId.set(r.api_id, list);
+  }
+
+  const restoredApis = Array.from(routesByApiId.entries()).map(([apiId, apiRoutes]) => {
+    const existing = existingApiMap.get(apiId);
+    const protocol = apiRoutes[0]?.protocol ?? existing?.protocol ?? "REST";
+    if (existing) {
+      return {
+        id: existing.id,
+        name: existing.name,
+        slug: existing.slug,
+        version: existing.version,
+        protocol,
+        basePath: existing.basePath,
+        status: existing.status === "DEPRECATED" ? "ACTIVE" : existing.status,
+        openapiSpecJson: existing.openapiSpecJson ?? null,
+        tags: Array.isArray(existing.tags) ? existing.tags : [],
+      };
+    }
+    return {
+      id: apiId,
+      name: apiId,
+      slug: apiId.toLowerCase().replace(/[^a-z0-9-]+/g, "-"),
+      version: "v1",
+      protocol,
+      basePath: deriveBasePathFromRoute(apiRoutes[0]?.path_pattern ?? "/"),
+      status: "ACTIVE",
+      openapiSpecJson: null,
+      tags: [] as string[],
+    };
+  });
+
+  const restoredRoutes = snapshot.routes.map((r) => ({
+    id: r.route_id,
+    apiId: r.api_id,
+    method: r.method,
+    pathPattern: r.path_pattern,
+    mockEnabled: Boolean(r.mock?.enabled),
+    mockResponseJson: r.mock?.enabled
+      ? {
+          status_code: r.mock.status_code ?? 200,
+          ...(r.mock.headers ? { headers: r.mock.headers } : {}),
+          ...(r.mock.body !== undefined ? { body: r.mock.body } : {}),
+          ...(r.mock.rules && r.mock.rules.length > 0 ? { rules: r.mock.rules } : {}),
+        }
+      : null,
+  }));
+
+  const restoredPolicies: Array<typeof policies.$inferInsert> = [
+    {
+      id: newId("pol"),
+      scopeType: "GLOBAL",
+      scopeId: null,
+      stage: 1,
+      policyType: "THREAT_PROTECTION",
+      configJson: snapshot.global_threat_protection as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    },
+  ];
+
+  for (const r of snapshot.routes) {
+    const ep = r.effective_policy;
+    if (ep.transport && (ep.transport.require_https || ep.transport.on_plain_http)) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 2,
+        policyType: "TRANSPORT",
+        configJson: ep.transport as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.identify_and_authorize) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 3,
+        policyType: "IDENTIFY_AND_AUTHORIZE",
+        configJson: ep.identify_and_authorize as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.request_processing) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 4,
+        policyType: "REQUEST_PROCESSING",
+        configJson: ep.request_processing as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.routing) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 5,
+        policyType: "ROUTING",
+        configJson: ep.routing as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.traffic_monitoring) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 6,
+        policyType: "TRAFFIC_MONITORING",
+        configJson: ep.traffic_monitoring as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.response_processing) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 7,
+        policyType: "RESPONSE_PROCESSING",
+        configJson: ep.response_processing as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+    if (ep.error_handling) {
+      restoredPolicies.push({
+        id: newId("pol"),
+        scopeType: "METHOD",
+        scopeId: r.route_id,
+        stage: 8,
+        policyType: "ERROR_HANDLING",
+        configJson: ep.error_handling as unknown as Record<string, unknown>,
+        enabled: true,
+        priority: 0,
+      });
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const restoredApps = Object.entries(snapshot.applications ?? {}).map(([appId, snapApp]) => {
+    const existing = existingAppMap.get(appId);
+    const entries =
+      Array.isArray(snapApp.api_key_entries) && snapApp.api_key_entries.length > 0
+        ? snapApp.api_key_entries.map((entry, idx) => ({
+            id: `key_${idx + 1}`,
+            hash: entry.hash,
+            createdAt: nowIso,
+            expiresAt: entry.expires_at ?? null,
+          }))
+        : (snapApp.api_key_hashes ?? []).map((hash, idx) => ({
+            id: `key_${idx + 1}`,
+            hash,
+            createdAt: nowIso,
+            expiresAt: null,
+          }));
+    return {
+      id: appId,
+      name: existing?.name ?? appId,
+      ownerTeamId: existing?.ownerTeamId ?? null,
+      apiKeyHash: entries[0]?.hash ?? snapApp.api_key_hashes?.[0] ?? null,
+      apiKeyEntries: entries,
+      oauthClientId: existing?.oauthClientId ?? null,
+      allowedIps: Array.isArray(existing?.allowedIps) ? existing.allowedIps : [],
+      status: "ACTIVE",
+    };
+  });
+
+  // Check if any restored app has different quota limits than existing active subscriptions
+  const activePlanMap = new Map(
+    existingPlans.filter((pl) => pl.status === "ACTIVE").map((pl) => [pl.id, pl])
+  );
+  const currentAppLimits = new Map<string, { rpm: number; monthly: number }>();
+  for (const sub of existingSubs) {
+    if (sub.status !== "ACTIVE") continue;
+    const pl = activePlanMap.get(sub.planId);
+    if (!pl) continue;
+    const prev = currentAppLimits.get(sub.applicationId);
+    if (!prev) {
+      currentAppLimits.set(sub.applicationId, {
+        rpm: pl.rateLimitRpm,
+        monthly: pl.monthlyQuota,
+      });
+    } else {
+      currentAppLimits.set(sub.applicationId, {
+        rpm: Math.max(prev.rpm, pl.rateLimitRpm),
+        monthly: Math.max(prev.monthly, pl.monthlyQuota),
+      });
+    }
+  }
+
+  const appsNeedingQuotaSync: Array<{
+    appId: string;
+    rpm: number | undefined;
+    monthly: number | undefined;
+  }> = [];
+  for (const [appId, snapApp] of Object.entries(snapshot.applications ?? {})) {
+    const curr = currentAppLimits.get(appId);
+    const targetRpm = snapApp.plan_rate_limit_rpm;
+    const targetMonthly = snapApp.plan_monthly_quota;
+    if ((curr?.rpm ?? undefined) !== targetRpm || (curr?.monthly ?? undefined) !== targetMonthly) {
+      appsNeedingQuotaSync.push({ appId, rpm: targetRpm, monthly: targetMonthly });
+    }
+  }
+
+  const restoredAppIds = new Set(restoredApps.map((a) => a.id));
+
+  await db.transaction(async (tx) => {
+    await tx.delete(policies);
+    await tx.delete(routes);
+    await tx.delete(apis);
+
+    // Preserve subscriptions for apps whose quotas still match; clear only mismatches/removed apps
+    const preservedSubs = existingSubs.filter(
+      (s) =>
+        restoredAppIds.has(s.applicationId) &&
+        !appsNeedingQuotaSync.some((m) => m.appId === s.applicationId)
+    );
+    await tx.delete(subscriptions);
+    await tx.delete(applications);
+
+    if (restoredApis.length > 0) {
+      await tx.insert(apis).values(restoredApis);
+    }
+    if (restoredRoutes.length > 0) {
+      await tx.insert(routes).values(restoredRoutes);
+    }
+    if (restoredPolicies.length > 0) {
+      await tx.insert(policies).values(restoredPolicies);
+    }
+    if (restoredApps.length > 0) {
+      await tx.insert(applications).values(restoredApps);
+    }
+    if (preservedSubs.length > 0) {
+      await tx.insert(subscriptions).values(
+        preservedSubs.map((s) => ({
+          id: s.id,
+          applicationId: s.applicationId,
+          planId: s.planId,
+          status: s.status,
+        }))
+      );
+    }
+
+    const appsWithLimitsToCreate = appsNeedingQuotaSync.filter(
+      (item) => item.rpm !== undefined || item.monthly !== undefined
+    );
+    if (appsWithLimitsToCreate.length > 0) {
+      const pkgId = newId("pkg");
+      await tx.insert(packages).values({
+        id: pkgId,
+        name: `Restored Snapshot v${latestRow.version} (${pkgId.slice(-6)})`,
+        description: `Automatically reconstructed plan limits from snapshot v${latestRow.version}`,
+        apiIds: restoredApis.map((a) => a.id),
+        status: "ACTIVE",
+      });
+      for (const item of appsWithLimitsToCreate) {
+        const planId = newId("pln");
+        await tx.insert(plans).values({
+          id: planId,
+          packageId: pkgId,
+          name: `Restored Plan (${item.rpm ?? 60} RPM)`,
+          rateLimitRpm: item.rpm ?? 60,
+          monthlyQuota: item.monthly ?? 100000,
+          priceMonthlyCents: 0,
+          status: "ACTIVE",
+        });
+        await tx.insert(subscriptions).values({
+          id: newId("sub"),
+          applicationId: item.appId,
+          planId,
+          status: "ACTIVE",
+        });
+      }
+    }
+  });
+
+  await recordAuditLog({
+    actor: params.actor,
+    teamId: params.teamId ?? null,
+    action: "DISCARD_DRAFT_CHANGES",
+    resourceType: "config_snapshot",
+    resourceId: String(latestRow.version),
+    details: {
+      restoredVersion: latestRow.version,
+      mode: "reconstructed",
+      apis: restoredApis.length,
+      routes: restoredRoutes.length,
+      policies: restoredPolicies.length,
+      applications: restoredApps.length,
+    },
+  });
+
+  return {
+    restoredVersion: latestRow.version,
+    mode: "reconstructed",
+    counts: {
+      apis: restoredApis.length,
+      routes: restoredRoutes.length,
+      policies: restoredPolicies.length,
+      applications: restoredApps.length,
+    },
+  };
+}
+
+export type { DiscardDraftTarget };
+
+function isMethodPolicyForRoute(
+  pol: { scopeType: string; scopeId: string | null },
+  route: { id: string; method: string; pathPattern: string }
+): boolean {
+  if (pol.scopeType !== "METHOD") return false;
+  return (
+    pol.scopeId === route.id ||
+    pol.scopeId === `${route.method.toUpperCase()}:${route.pathPattern}`
+  );
+}
+
+function isResourcePolicyForRoute(
+  pol: { scopeType: string; scopeId: string | null },
+  route: { apiId: string; pathPattern: string }
+): boolean {
+  if (pol.scopeType !== "RESOURCE") return false;
+  return (
+    pol.scopeId === `${route.apiId}:${route.pathPattern}` ||
+    pol.scopeId === route.pathPattern
+  );
+}
+
+function buildReconstructedRoutePolicies(
+  routeSpec: RouteSpec
+): Array<typeof policies.$inferInsert> {
+  const result: Array<typeof policies.$inferInsert> = [];
+  const ep = routeSpec.effective_policy;
+  if (ep.transport && (ep.transport.require_https || ep.transport.on_plain_http)) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 2,
+      policyType: "TRANSPORT",
+      configJson: ep.transport as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.identify_and_authorize) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 3,
+      policyType: "IDENTIFY_AND_AUTHORIZE",
+      configJson: ep.identify_and_authorize as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.request_processing) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 4,
+      policyType: "REQUEST_PROCESSING",
+      configJson: ep.request_processing as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.routing) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 5,
+      policyType: "ROUTING",
+      configJson: ep.routing as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.traffic_monitoring) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 6,
+      policyType: "TRAFFIC_MONITORING",
+      configJson: ep.traffic_monitoring as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.response_processing) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 7,
+      policyType: "RESPONSE_PROCESSING",
+      configJson: ep.response_processing as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  if (ep.error_handling) {
+    result.push({
+      id: newId("pol"),
+      scopeType: "METHOD",
+      scopeId: routeSpec.route_id,
+      stage: 8,
+      policyType: "ERROR_HANDLING",
+      configJson: ep.error_handling as unknown as Record<string, unknown>,
+      enabled: true,
+      priority: 0,
+    });
+  }
+  return result;
+}
+
+async function doesCompiledRouteMatchPublished(
+  env: AliasEnv,
+  routeId: string,
+  publishedRoute: RouteSpec
+): Promise<boolean> {
+  try {
+    const compiled = await compileFromDatabase({ env });
+    const currRoute = compiled.routes.find((r) => r.route_id === routeId);
+    if (!currRoute) return false;
+    return stableJson(currRoute) === stableJson(publishedRoute);
+  } catch {
+    return false;
+  }
+}
+
+export async function discardDraftItemFromDatabase(params: {
+  target: DiscardDraftTarget;
+  env?: AliasEnv;
+  actor: string;
+  teamId?: string | null;
+  canManageSecurity?: boolean;
+}): Promise<{
+  restoredVersion: number | null;
+  mode: "exact" | "reconstructed" | "initial";
+  target: DiscardDraftTarget;
+  action: "reverted" | "removed" | "restored";
+  revertedScopes?: string[];
+}> {
+  await ensureDatabaseSchema();
+  const db = getDb();
+  const env: AliasEnv = params.env ?? "DEV";
+  const canManageSecurity = params.canManageSecurity ?? true;
+
+  const [latestRow] = await db
+    .select()
+    .from(configSnapshots)
+    .orderBy(desc(configSnapshots.version))
+    .limit(1);
+
+  const sourceState = latestRow?.sourceStateJson ?? null;
+  const publishedSnapshot =
+    (latestRow?.payloadJson as unknown as ConfigSnapshot | undefined) ?? null;
+
+  // 1. GLOBAL_SECURITY
+  if (params.target.kind === "GLOBAL_SECURITY") {
+    if (!canManageSecurity) {
+      throw new DiscardPermissionError(
+        "Forbidden: discarding Global Security (Threat Protection) changes requires MANAGE_SECURITY privilege"
+      );
+    }
+
+    const currentPolicies = await db.select().from(policies);
+    const secPolicyIds = currentPolicies
+      .filter((p) => isSecuritySensitivePolicy(p))
+      .map((p) => p.id);
+
+    if (!latestRow || !publishedSnapshot) {
+      if (secPolicyIds.length > 0) {
+        await db.delete(policies).where(inArray(policies.id, secPolicyIds));
+      }
+      await recordAuditLog({
+        actor: params.actor,
+        teamId: params.teamId ?? null,
+        action: "DISCARD_DRAFT_ITEM",
+        resourceType: "global_security",
+        resourceId: "global",
+        details: { restoredVersion: null, mode: "initial", action: "removed" },
+      });
+      return {
+        restoredVersion: null,
+        mode: "initial",
+        target: params.target,
+        action: "removed",
+      };
+    }
+
+    if (sourceState && sourceState.version === 1) {
+      const targetSecPolicies = sourceState.policies.filter((p) =>
+        isSecuritySensitivePolicy(p)
+      );
+      await db.transaction(async (tx) => {
+        if (secPolicyIds.length > 0) {
+          await tx.delete(policies).where(inArray(policies.id, secPolicyIds));
+        }
+        if (targetSecPolicies.length > 0) {
+          await tx.insert(policies).values(
+            targetSecPolicies.map((p) => ({
+              id: p.id,
+              scopeType: p.scopeType,
+              scopeId: p.scopeId,
+              stage: p.stage,
+              policyType: p.policyType,
+              configJson: p.configJson,
+              enabled: p.enabled,
+              priority: p.priority,
+            }))
+          );
+        }
+      });
+
+      await recordAuditLog({
+        actor: params.actor,
+        teamId: params.teamId ?? null,
+        action: "DISCARD_DRAFT_ITEM",
+        resourceType: "global_security",
+        resourceId: "global",
+        details: {
+          restoredVersion: latestRow.version,
+          mode: "exact",
+          action: "reverted",
+        },
+      });
+      return {
+        restoredVersion: latestRow.version,
+        mode: "exact",
+        target: params.target,
+        action: "reverted",
+      };
+    }
+
+    // Legacy fallback reconstruction
+    await db.transaction(async (tx) => {
+      if (secPolicyIds.length > 0) {
+        await tx.delete(policies).where(inArray(policies.id, secPolicyIds));
+      }
+      await tx.insert(policies).values({
+        id: newId("pol"),
+        scopeType: "GLOBAL",
+        scopeId: null,
+        stage: 1,
+        policyType: "THREAT_PROTECTION",
+        configJson: publishedSnapshot.global_threat_protection as unknown as Record<
+          string,
+          unknown
+        >,
+        enabled: true,
+        priority: 0,
+      });
+    });
+
+    await recordAuditLog({
+      actor: params.actor,
+      teamId: params.teamId ?? null,
+      action: "DISCARD_DRAFT_ITEM",
+      resourceType: "global_security",
+      resourceId: "global",
+      details: {
+        restoredVersion: latestRow.version,
+        mode: "reconstructed",
+        action: "reverted",
+      },
+    });
+    return {
+      restoredVersion: latestRow.version,
+      mode: "reconstructed",
+      target: params.target,
+      action: "reverted",
+    };
+  }
+
+  // 2. ROUTE
+  if (params.target.kind === "ROUTE") {
+    const { routeId } = params.target;
+    const publishedRoute =
+      publishedSnapshot?.routes.find((r) => r.route_id === routeId) ?? null;
+
+    // 2A. Route was ADDED in draft (not in published snapshot) -> delete draft route & its METHOD policies
+    if (!publishedRoute) {
+      const [existingRoute] = await db
+        .select()
+        .from(routes)
+        .where(eq(routes.id, routeId))
+        .limit(1);
+
+      await db.transaction(async (tx) => {
+        const allPolicies = await tx.select().from(policies);
+        const methodPolicyIds = allPolicies
+          .filter((p) =>
+            existingRoute
+              ? isMethodPolicyForRoute(p, existingRoute)
+              : p.scopeType === "METHOD" && p.scopeId === routeId
+          )
+          .map((p) => p.id);
+        if (methodPolicyIds.length > 0) {
+          await tx.delete(policies).where(inArray(policies.id, methodPolicyIds));
+        }
+        await tx.delete(routes).where(eq(routes.id, routeId));
+      });
+
+      const mode: "exact" | "reconstructed" | "initial" = !latestRow
+        ? "initial"
+        : sourceState && sourceState.version === 1
+          ? "exact"
+          : "reconstructed";
+
+      await recordAuditLog({
+        actor: params.actor,
+        teamId: params.teamId ?? null,
+        action: "DISCARD_DRAFT_ITEM",
+        resourceType: "route",
+        resourceId: routeId,
+        details: {
+          restoredVersion: latestRow?.version ?? null,
+          mode,
+          action: "removed",
+        },
+      });
+      return {
+        restoredVersion: latestRow?.version ?? null,
+        mode,
+        target: params.target,
+        action: "removed",
+      };
+    }
+
+    // 2B. Route existed in published snapshot (MODIFIED or REMOVED)
+    const [existingRoute] = await db
+      .select()
+      .from(routes)
+      .where(eq(routes.id, routeId))
+      .limit(1);
+    const itemAction: "reverted" | "restored" = existingRoute ? "reverted" : "restored";
+    const revertedScopes: string[] = ["METHOD"];
+
+    if (sourceState && sourceState.version === 1) {
+      const srcRoute = sourceState.routes.find((r) => r.id === routeId);
+      const srcApi = srcRoute
+        ? sourceState.apis.find((a) => a.id === srcRoute.apiId) ?? null
+        : null;
+
+      if (srcRoute) {
+        const srcMethodPolicies = sourceState.policies.filter((p) =>
+          isMethodPolicyForRoute(p, srcRoute)
+        );
+
+        await db.transaction(async (tx) => {
+          if (srcApi) {
+            await tx
+              .insert(apis)
+              .values({
+                id: srcApi.id,
+                name: srcApi.name,
+                slug: srcApi.slug,
+                version: srcApi.version,
+                protocol: srcApi.protocol,
+                basePath: srcApi.basePath,
+                status: srcApi.status,
+                openapiSpecJson: srcApi.openapiSpecJson,
+                tags: srcApi.tags,
+              })
+              .onConflictDoUpdate({
+                target: apis.id,
+                set: {
+                  protocol: srcApi.protocol,
+                  status: srcApi.status,
+                  updatedAt: new Date(),
+                },
+              });
+          }
+
+          await tx
+            .insert(routes)
+            .values({
+              id: srcRoute.id,
+              apiId: srcRoute.apiId,
+              method: srcRoute.method,
+              pathPattern: srcRoute.pathPattern,
+              mockEnabled: srcRoute.mockEnabled,
+              mockResponseJson: srcRoute.mockResponseJson,
+            })
+            .onConflictDoUpdate({
+              target: routes.id,
+              set: {
+                apiId: srcRoute.apiId,
+                method: srcRoute.method,
+                pathPattern: srcRoute.pathPattern,
+                mockEnabled: srcRoute.mockEnabled,
+                mockResponseJson: srcRoute.mockResponseJson,
+                updatedAt: new Date(),
+              },
+            });
+
+          const currPolicies = await tx.select().from(policies);
+          const toDeleteIds = currPolicies
+            .filter(
+              (p) =>
+                isMethodPolicyForRoute(p, srcRoute) ||
+                (existingRoute ? isMethodPolicyForRoute(p, existingRoute) : false)
+            )
+            .map((p) => p.id);
+          if (toDeleteIds.length > 0) {
+            await tx.delete(policies).where(inArray(policies.id, toDeleteIds));
+          }
+          if (srcMethodPolicies.length > 0) {
+            const srcIds = srcMethodPolicies.map((p) => p.id);
+            await tx.delete(policies).where(inArray(policies.id, srcIds));
+            await tx.insert(policies).values(
+              srcMethodPolicies.map((p) => ({
+                id: p.id,
+                scopeType: p.scopeType,
+                scopeId: p.scopeId,
+                stage: p.stage,
+                policyType: p.policyType,
+                configJson: p.configJson,
+                enabled: p.enabled,
+                priority: p.priority,
+              }))
+            );
+          }
+        });
+
+        // If the compiled route still differs due to inherited RESOURCE, API, or GLOBAL (stage 2-8) policies,
+        // escalate scope restoration step by step until this route matches the published baseline.
+        let matched = await doesCompiledRouteMatchPublished(env, routeId, publishedRoute);
+
+        if (!matched) {
+          const srcResourcePolicies = sourceState.policies.filter((p) =>
+            isResourcePolicyForRoute(p, srcRoute)
+          );
+          await db.transaction(async (tx) => {
+            const currPolicies = await tx.select().from(policies);
+            const currResourceIds = currPolicies
+              .filter((p) => isResourcePolicyForRoute(p, srcRoute))
+              .map((p) => p.id);
+            if (currResourceIds.length > 0) {
+              await tx.delete(policies).where(inArray(policies.id, currResourceIds));
+            }
+            if (srcResourcePolicies.length > 0) {
+              await tx
+                .delete(policies)
+                .where(inArray(policies.id, srcResourcePolicies.map((p) => p.id)));
+              await tx.insert(policies).values(
+                srcResourcePolicies.map((p) => ({
+                  id: p.id,
+                  scopeType: p.scopeType,
+                  scopeId: p.scopeId,
+                  stage: p.stage,
+                  policyType: p.policyType,
+                  configJson: p.configJson,
+                  enabled: p.enabled,
+                  priority: p.priority,
+                }))
+              );
+            }
+          });
+          revertedScopes.push("RESOURCE");
+          matched = await doesCompiledRouteMatchPublished(env, routeId, publishedRoute);
+        }
+
+        if (!matched) {
+          const srcApiPolicies = sourceState.policies.filter(
+            (p) => p.scopeType === "API" && p.scopeId === srcRoute.apiId
+          );
+          await db.transaction(async (tx) => {
+            const currPolicies = await tx.select().from(policies);
+            const currApiIds = currPolicies
+              .filter((p) => p.scopeType === "API" && p.scopeId === srcRoute.apiId)
+              .map((p) => p.id);
+            if (currApiIds.length > 0) {
+              await tx.delete(policies).where(inArray(policies.id, currApiIds));
+            }
+            if (srcApiPolicies.length > 0) {
+              await tx
+                .delete(policies)
+                .where(inArray(policies.id, srcApiPolicies.map((p) => p.id)));
+              await tx.insert(policies).values(
+                srcApiPolicies.map((p) => ({
+                  id: p.id,
+                  scopeType: p.scopeType,
+                  scopeId: p.scopeId,
+                  stage: p.stage,
+                  policyType: p.policyType,
+                  configJson: p.configJson,
+                  enabled: p.enabled,
+                  priority: p.priority,
+                }))
+              );
+            }
+          });
+          revertedScopes.push("API");
+          matched = await doesCompiledRouteMatchPublished(env, routeId, publishedRoute);
+        }
+
+        if (!matched) {
+          const srcGlobalNonThreat = sourceState.policies.filter(
+            (p) => p.scopeType === "GLOBAL" && !isSecuritySensitivePolicy(p)
+          );
+          await db.transaction(async (tx) => {
+            const currPolicies = await tx.select().from(policies);
+            const currGlobalIds = currPolicies
+              .filter((p) => p.scopeType === "GLOBAL" && !isSecuritySensitivePolicy(p))
+              .map((p) => p.id);
+            if (currGlobalIds.length > 0) {
+              await tx.delete(policies).where(inArray(policies.id, currGlobalIds));
+            }
+            if (srcGlobalNonThreat.length > 0) {
+              await tx
+                .delete(policies)
+                .where(inArray(policies.id, srcGlobalNonThreat.map((p) => p.id)));
+              await tx.insert(policies).values(
+                srcGlobalNonThreat.map((p) => ({
+                  id: p.id,
+                  scopeType: p.scopeType,
+                  scopeId: p.scopeId,
+                  stage: p.stage,
+                  policyType: p.policyType,
+                  configJson: p.configJson,
+                  enabled: p.enabled,
+                  priority: p.priority,
+                }))
+              );
+            }
+          });
+          revertedScopes.push("GLOBAL");
+        }
+
+        await recordAuditLog({
+          actor: params.actor,
+          teamId: params.teamId ?? null,
+          action: "DISCARD_DRAFT_ITEM",
+          resourceType: "route",
+          resourceId: routeId,
+          details: {
+            restoredVersion: latestRow.version,
+            mode: "exact",
+            action: itemAction,
+            revertedScopes,
+          },
+        });
+        return {
+          restoredVersion: latestRow.version,
+          mode: "exact",
+          target: params.target,
+          action: itemAction,
+          revertedScopes,
+        };
+      }
+    }
+
+    // Legacy fallback reconstruction for single route
+    const [existingApi] = await db
+      .select()
+      .from(apis)
+      .where(eq(apis.id, publishedRoute.api_id))
+      .limit(1);
+
+    await db.transaction(async (tx) => {
+      if (!existingApi) {
+        await tx.insert(apis).values({
+          id: publishedRoute.api_id,
+          name: publishedRoute.api_id,
+          slug: publishedRoute.api_id.toLowerCase().replace(/[^a-z0-9-]+/g, "-"),
+          version: "v1",
+          protocol: publishedRoute.protocol ?? "REST",
+          basePath: deriveBasePathFromRoute(publishedRoute.path_pattern),
+          status: "ACTIVE",
+          tags: [],
+        });
+      } else if (
+        existingApi.status === "DEPRECATED" ||
+        (publishedRoute.protocol && existingApi.protocol !== publishedRoute.protocol)
+      ) {
+        await tx
+          .update(apis)
+          .set({
+            status: existingApi.status === "DEPRECATED" ? "ACTIVE" : existingApi.status,
+            protocol: publishedRoute.protocol ?? existingApi.protocol,
+            updatedAt: new Date(),
+          })
+          .where(eq(apis.id, existingApi.id));
+      }
+
+      const mockResponseJson = publishedRoute.mock?.enabled
+        ? {
+            status_code: publishedRoute.mock.status_code ?? 200,
+            ...(publishedRoute.mock.headers ? { headers: publishedRoute.mock.headers } : {}),
+            ...(publishedRoute.mock.body !== undefined
+              ? { body: publishedRoute.mock.body }
+              : {}),
+            ...(publishedRoute.mock.rules && publishedRoute.mock.rules.length > 0
+              ? { rules: publishedRoute.mock.rules }
+              : {}),
+          }
+        : null;
+
+      await tx
+        .insert(routes)
+        .values({
+          id: publishedRoute.route_id,
+          apiId: publishedRoute.api_id,
+          method: publishedRoute.method,
+          pathPattern: publishedRoute.path_pattern,
+          mockEnabled: Boolean(publishedRoute.mock?.enabled),
+          mockResponseJson,
+        })
+        .onConflictDoUpdate({
+          target: routes.id,
+          set: {
+            apiId: publishedRoute.api_id,
+            method: publishedRoute.method,
+            pathPattern: publishedRoute.path_pattern,
+            mockEnabled: Boolean(publishedRoute.mock?.enabled),
+            mockResponseJson,
+            updatedAt: new Date(),
+          },
+        });
+
+      const currPolicies = await tx.select().from(policies);
+      const pubRouteLike = {
+        id: publishedRoute.route_id,
+        apiId: publishedRoute.api_id,
+        method: publishedRoute.method,
+        pathPattern: publishedRoute.path_pattern,
+      };
+      const toDeleteIds = currPolicies
+        .filter(
+          (p) =>
+            isMethodPolicyForRoute(p, pubRouteLike) ||
+            (existingRoute ? isMethodPolicyForRoute(p, existingRoute) : false)
+        )
+        .map((p) => p.id);
+      if (toDeleteIds.length > 0) {
+        await tx.delete(policies).where(inArray(policies.id, toDeleteIds));
+      }
+
+      const reconstructed = buildReconstructedRoutePolicies(publishedRoute);
+      if (reconstructed.length > 0) {
+        await tx.insert(policies).values(reconstructed);
+      }
+    });
+
+    await recordAuditLog({
+      actor: params.actor,
+      teamId: params.teamId ?? null,
+      action: "DISCARD_DRAFT_ITEM",
+      resourceType: "route",
+      resourceId: routeId,
+      details: {
+        restoredVersion: latestRow?.version ?? null,
+        mode: "reconstructed",
+        action: itemAction,
+        revertedScopes,
+      },
+    });
+    return {
+      restoredVersion: latestRow?.version ?? null,
+      mode: "reconstructed",
+      target: params.target,
+      action: itemAction,
+      revertedScopes,
+    };
+  }
+
+  // 3. APPLICATION
+  const { appId } = params.target;
+  const publishedApp = publishedSnapshot?.applications?.[appId] ?? null;
+
+  // 3A. Application was ADDED in draft -> delete draft app & its subscriptions
+  if (!publishedApp) {
+    await db.transaction(async (tx) => {
+      await tx.delete(subscriptions).where(eq(subscriptions.applicationId, appId));
+      await tx.delete(applications).where(eq(applications.id, appId));
+    });
+
+    const mode: "exact" | "reconstructed" | "initial" = !latestRow
+      ? "initial"
+      : sourceState && sourceState.version === 1
+        ? "exact"
+        : "reconstructed";
+
+    await recordAuditLog({
+      actor: params.actor,
+      teamId: params.teamId ?? null,
+      action: "DISCARD_DRAFT_ITEM",
+      resourceType: "application",
+      resourceId: appId,
+      details: {
+        restoredVersion: latestRow?.version ?? null,
+        mode,
+        action: "removed",
+      },
+    });
+    return {
+      restoredVersion: latestRow?.version ?? null,
+      mode,
+      target: params.target,
+      action: "removed",
+    };
+  }
+
+  // 3B. Application existed in published snapshot (MODIFIED or REMOVED)
+  const [existingApp] = await db
+    .select()
+    .from(applications)
+    .where(eq(applications.id, appId))
+    .limit(1);
+  const appAction: "reverted" | "restored" =
+    existingApp && existingApp.status === "ACTIVE" ? "reverted" : "restored";
+
+  if (sourceState && sourceState.version === 1) {
+    const srcApp = sourceState.applications.find((a) => a.id === appId);
+    if (srcApp) {
+      const srcAppSubs = sourceState.subscriptions.filter((s) => s.applicationId === appId);
+      const srcPlanIds = new Set(srcAppSubs.map((s) => s.planId));
+      const srcPlans = sourceState.plans.filter((pl) => srcPlanIds.has(pl.id));
+      const srcPkgIds = new Set(srcPlans.map((pl) => pl.packageId));
+      const srcPkgs = sourceState.packages.filter((pkg) => srcPkgIds.has(pkg.id));
+
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(applications)
+          .values({
+            id: srcApp.id,
+            name: srcApp.name,
+            ownerTeamId: srcApp.ownerTeamId,
+            apiKeyHash: srcApp.apiKeyHash,
+            apiKeyEntries: srcApp.apiKeyEntries,
+            oauthClientId: srcApp.oauthClientId,
+            allowedIps: srcApp.allowedIps,
+            status: srcApp.status,
+          })
+          .onConflictDoUpdate({
+            target: applications.id,
+            set: {
+              name: srcApp.name,
+              ownerTeamId: srcApp.ownerTeamId,
+              apiKeyHash: srcApp.apiKeyHash,
+              apiKeyEntries: srcApp.apiKeyEntries,
+              oauthClientId: srcApp.oauthClientId,
+              allowedIps: srcApp.allowedIps,
+              status: srcApp.status,
+              updatedAt: new Date(),
+            },
+          });
+
+        for (const pkg of srcPkgs) {
+          await tx
+            .insert(packages)
+            .values({
+              id: pkg.id,
+              name: pkg.name,
+              description: pkg.description,
+              apiIds: pkg.apiIds,
+              status: pkg.status,
+            })
+            .onConflictDoUpdate({
+              target: packages.id,
+              set: {
+                name: pkg.name,
+                description: pkg.description,
+                apiIds: pkg.apiIds,
+                status: pkg.status,
+                updatedAt: new Date(),
+              },
+            });
+        }
+
+        for (const pl of srcPlans) {
+          await tx
+            .insert(plans)
+            .values({
+              id: pl.id,
+              packageId: pl.packageId,
+              name: pl.name,
+              rateLimitRpm: pl.rateLimitRpm,
+              monthlyQuota: pl.monthlyQuota,
+              priceMonthlyCents: pl.priceMonthlyCents,
+              status: pl.status,
+            })
+            .onConflictDoUpdate({
+              target: plans.id,
+              set: {
+                packageId: pl.packageId,
+                name: pl.name,
+                rateLimitRpm: pl.rateLimitRpm,
+                monthlyQuota: pl.monthlyQuota,
+                priceMonthlyCents: pl.priceMonthlyCents,
+                status: pl.status,
+                updatedAt: new Date(),
+              },
+            });
+        }
+
+        await tx.delete(subscriptions).where(eq(subscriptions.applicationId, appId));
+        if (srcAppSubs.length > 0) {
+          await tx.insert(subscriptions).values(
+            srcAppSubs.map((sub) => ({
+              id: sub.id,
+              applicationId: sub.applicationId,
+              planId: sub.planId,
+              status: sub.status,
+            }))
+          );
+        }
+      });
+
+      await recordAuditLog({
+        actor: params.actor,
+        teamId: params.teamId ?? null,
+        action: "DISCARD_DRAFT_ITEM",
+        resourceType: "application",
+        resourceId: appId,
+        details: {
+          restoredVersion: latestRow.version,
+          mode: "exact",
+          action: appAction,
+        },
+      });
+      return {
+        restoredVersion: latestRow.version,
+        mode: "exact",
+        target: params.target,
+        action: appAction,
+      };
+    }
+  }
+
+  // Legacy fallback reconstruction for single application
+  const nowIso = new Date().toISOString();
+  const entries =
+    Array.isArray(publishedApp.api_key_entries) && publishedApp.api_key_entries.length > 0
+      ? publishedApp.api_key_entries.map((entry, idx) => ({
+          id: `key_${idx + 1}`,
+          hash: entry.hash,
+          createdAt: nowIso,
+          expiresAt: entry.expires_at ?? null,
+        }))
+      : (publishedApp.api_key_hashes ?? []).map((hash, idx) => ({
+          id: `key_${idx + 1}`,
+          hash,
+          createdAt: nowIso,
+          expiresAt: null,
+        }));
+
+  const [existingPlans, existingAppSubs] = await Promise.all([
+    db.select().from(plans),
+    db.select().from(subscriptions).where(eq(subscriptions.applicationId, appId)),
+  ]);
+  const activePlanMap = new Map(
+    existingPlans.filter((pl) => pl.status === "ACTIVE").map((pl) => [pl.id, pl])
+  );
+  let currRpm: number | undefined;
+  let currMonthly: number | undefined;
+  for (const sub of existingAppSubs) {
+    if (sub.status !== "ACTIVE") continue;
+    const pl = activePlanMap.get(sub.planId);
+    if (!pl) continue;
+    currRpm = currRpm === undefined ? pl.rateLimitRpm : Math.max(currRpm, pl.rateLimitRpm);
+    currMonthly =
+      currMonthly === undefined ? pl.monthlyQuota : Math.max(currMonthly, pl.monthlyQuota);
+  }
+  const needsQuotaSync =
+    currRpm !== publishedApp.plan_rate_limit_rpm ||
+    currMonthly !== publishedApp.plan_monthly_quota;
+
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(applications)
+      .values({
+        id: appId,
+        name: existingApp?.name ?? appId,
+        ownerTeamId: existingApp?.ownerTeamId ?? null,
+        apiKeyHash: entries[0]?.hash ?? publishedApp.api_key_hashes?.[0] ?? null,
+        apiKeyEntries: entries,
+        oauthClientId: existingApp?.oauthClientId ?? null,
+        allowedIps: Array.isArray(existingApp?.allowedIps) ? existingApp.allowedIps : [],
+        status: "ACTIVE",
+      })
+      .onConflictDoUpdate({
+        target: applications.id,
+        set: {
+          apiKeyHash: entries[0]?.hash ?? publishedApp.api_key_hashes?.[0] ?? null,
+          apiKeyEntries: entries,
+          status: "ACTIVE",
+          updatedAt: new Date(),
+        },
+      });
+
+    if (needsQuotaSync) {
+      await tx.delete(subscriptions).where(eq(subscriptions.applicationId, appId));
+      if (
+        publishedApp.plan_rate_limit_rpm !== undefined ||
+        publishedApp.plan_monthly_quota !== undefined
+      ) {
+        const pkgId = newId("pkg");
+        const planId = newId("pln");
+        await tx.insert(packages).values({
+          id: pkgId,
+          name: `Restored Snapshot v${latestRow?.version ?? 0} (${pkgId.slice(-6)})`,
+          description: `Reconstructed plan quota for application ${appId}`,
+          apiIds: [],
+          status: "ACTIVE",
+        });
+        await tx.insert(plans).values({
+          id: planId,
+          packageId: pkgId,
+          name: `Restored Plan (${publishedApp.plan_rate_limit_rpm ?? 60} RPM)`,
+          rateLimitRpm: publishedApp.plan_rate_limit_rpm ?? 60,
+          monthlyQuota: publishedApp.plan_monthly_quota ?? 100000,
+          priceMonthlyCents: 0,
+          status: "ACTIVE",
+        });
+        await tx.insert(subscriptions).values({
+          id: newId("sub"),
+          applicationId: appId,
+          planId,
+          status: "ACTIVE",
+        });
+      }
+    }
+  });
+
+  await recordAuditLog({
+    actor: params.actor,
+    teamId: params.teamId ?? null,
+    action: "DISCARD_DRAFT_ITEM",
+    resourceType: "application",
+    resourceId: appId,
+    details: {
+      restoredVersion: latestRow?.version ?? null,
+      mode: "reconstructed",
+      action: appAction,
+    },
+  });
+  return {
+    restoredVersion: latestRow?.version ?? null,
+    mode: "reconstructed",
+    target: params.target,
+    action: appAction,
   };
 }

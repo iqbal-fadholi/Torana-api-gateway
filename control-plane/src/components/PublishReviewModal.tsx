@@ -9,8 +9,10 @@ import {
   Edit3,
   KeyRound,
   Layers,
+  RotateCcw,
   Route,
   Shield,
+  Trash2,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +23,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -36,6 +39,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import type { DiscardDraftTarget } from "@/compiler/types";
 import type {
   ChangeStatus,
   FieldChange,
@@ -54,6 +58,8 @@ interface PublishReviewModalProps {
   busy: boolean;
   onClose: () => void;
   onConfirmPublish: (opts: { releaseNote?: string }) => Promise<void>;
+  onDiscardChanges: () => Promise<void>;
+  onDiscardItem: (target: DiscardDraftTarget, itemLabel: string) => Promise<void>;
   onEditGlobalSecurity: () => void;
   onEditRoute: (routeId: string) => void;
   onEditConsumers: () => void;
@@ -83,7 +89,7 @@ function FieldDiffTable({ fields }: { fields: FieldChange[] }) {
   if (fields.length === 0) {
     return (
       <div className="py-2 text-xs text-muted-foreground">
-        Tidak ada perbedaan field terhadap snapshot ter-publish sebelumnya.
+        No field differences compared to the previously published snapshot.
       </div>
     );
   }
@@ -117,6 +123,75 @@ function FieldDiffTable({ fields }: { fields: FieldChange[] }) {
   );
 }
 
+function ItemDiscardAction({
+  status,
+  itemLabel,
+  baselineVersion,
+  busy,
+  onConfirm,
+}: {
+  status: ChangeStatus;
+  itemLabel: string;
+  baselineVersion: number | null;
+  busy: boolean;
+  onConfirm: () => Promise<void>;
+}) {
+  if (status === "UNCHANGED") return null;
+
+  const isAdded = status === "ADDED";
+  const isRemoved = status === "REMOVED";
+  const actionLabel = isAdded ? "Discard" : isRemoved ? "Restore" : "Revert";
+  const title = isAdded
+    ? `Discard unpublished ${itemLabel}?`
+    : isRemoved
+      ? `Restore removed ${itemLabel}?`
+      : `Revert unpublished changes to ${itemLabel}?`;
+  const description = isAdded
+    ? `This removes the unpublished draft ${itemLabel} before publishing. Previously published snapshots will not be affected.`
+    : isRemoved
+      ? `This cancels the pending deletion and restores ${itemLabel} from published snapshot v${baselineVersion ?? "?"}. Previously published snapshots will not be affected.`
+      : `This discards your pending draft changes and restores ${itemLabel} to published snapshot v${baselineVersion ?? "?"}. Previously published snapshots will not be affected.`;
+
+  return (
+    <ConfirmAlertDialog
+      trigger={
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={busy}
+          aria-label={`${actionLabel} ${itemLabel}`}
+          title={
+            isAdded
+              ? `Discard unpublished ${itemLabel}`
+              : isRemoved
+                ? `Restore ${itemLabel} from snapshot v${baselineVersion ?? "?"}`
+                : `Revert ${itemLabel} to snapshot v${baselineVersion ?? "?"}`
+          }
+          className={cn(
+            !isRemoved &&
+              "border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+          )}
+        >
+          {isAdded ? (
+            <Trash2 className="size-3" aria-hidden="true" />
+          ) : (
+            <RotateCcw className="size-3" aria-hidden="true" />
+          )}
+          <span>{actionLabel}</span>
+        </Button>
+      }
+      title={title}
+      description={description}
+      confirmLabel={actionLabel}
+      cancelLabel="Cancel"
+      destructive={!isRemoved}
+      disabled={busy}
+      onConfirm={onConfirm}
+    />
+  );
+}
+
 export default function PublishReviewModal({
   open,
   env,
@@ -126,6 +201,8 @@ export default function PublishReviewModal({
   busy,
   onClose,
   onConfirmPublish,
+  onDiscardChanges,
+  onDiscardItem,
   onEditGlobalSecurity,
   onEditRoute,
   onEditConsumers,
@@ -154,6 +231,11 @@ export default function PublishReviewModal({
   const prodGuardPassed = env !== "PROD" || prodConfirmText.trim().toUpperCase() === "PROD";
   const canConfirm =
     !busy && !hasCompilerErrors && (!hasNoChanges || forceRepublish) && prodGuardPassed;
+  const canDiscard =
+    !busy && review.hasBaseline && (review.counts.totalChanged > 0 || hasCompilerErrors);
+  const discardDisabledReason = !review.hasBaseline
+    ? "Publish an initial snapshot first to enable discarding changes"
+    : "No unpublished changes to discard";
 
   function toggleExpand(key: string) {
     setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -196,7 +278,7 @@ export default function PublishReviewModal({
             </Badge>
           </div>
           <DialogDescription>
-            Periksa daftar konfigurasi yang akan dikompilasi dan disinkronkan secara atomik ke Data
+            Review the configuration changes that will be compiled and synced atomically to the Data
             Plane.
           </DialogDescription>
         </DialogHeader>
@@ -215,7 +297,10 @@ export default function PublishReviewModal({
         {hasCompilerErrors && preview && (
           <Alert variant="destructive">
             <AlertTriangle className="size-4" aria-hidden="true" />
-            <AlertTitle>Kompilasi Snapshot Gagal ({preview.errors.length} error)</AlertTitle>
+            <AlertTitle>
+              Snapshot Compilation Failed ({preview.errors.length}{" "}
+              {preview.errors.length === 1 ? "error" : "errors"})
+            </AlertTitle>
             <AlertDescription className="mt-1 flex flex-col gap-2">
               <ul className="list-disc space-y-1 pl-4">
                 {preview.errors.map((err, idx) => (
@@ -224,10 +309,10 @@ export default function PublishReviewModal({
               </ul>
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button type="button" size="xs" variant="outline" onClick={onGoToPolicies}>
-                  Buka Policy Designer
+                  Open Policy Designer
                 </Button>
                 <Button type="button" size="xs" variant="outline" onClick={onGoToAliases}>
-                  Periksa Aliases ({env})
+                  Check Aliases ({env})
                 </Button>
               </div>
             </AlertDescription>
@@ -240,7 +325,7 @@ export default function PublishReviewModal({
             <CheckCircle2 className="size-4 text-emerald-600" aria-hidden="true" />
             <AlertDescription className="flex flex-col gap-2 text-foreground">
               <span>
-                Tidak ada perubahan konfigurasi dibanding snapshot{" "}
+                No configuration changes compared to snapshot{" "}
                 <strong>v{review.baselineVersion}</strong>.
               </span>
               <div className="flex items-center gap-2">
@@ -253,7 +338,7 @@ export default function PublishReviewModal({
                   htmlFor="force-republish-checkbox"
                   className="cursor-pointer font-normal text-muted-foreground"
                 >
-                  Re-publish paksa (re-sync ke Redis / Data Plane)
+                  Force re-publish (re-sync to Redis / Data Plane)
                 </Label>
               </div>
             </AlertDescription>
@@ -269,10 +354,10 @@ export default function PublishReviewModal({
           >
             <TabsList aria-label="Publish Review Tabs" className="w-fit">
               <TabsTrigger value="changes">
-                Perubahan ({review.counts.totalChanged})
+                Changes ({review.counts.totalChanged})
               </TabsTrigger>
               <TabsTrigger value="all">
-                Semua Item ({review.counts.totalItems})
+                All Items ({review.counts.totalItems})
               </TabsTrigger>
               <TabsTrigger value="json">
                 JSON Diff (+{review.jsonDiff.added} / -{review.jsonDiff.removed})
@@ -301,7 +386,7 @@ export default function PublishReviewModal({
                   </div>
                 ) : (
                   <div className="py-8 text-center text-xs text-muted-foreground">
-                    Tidak ada perbedaan JSON antara snapshot ter-publish dan draft saat ini.
+                    No JSON differences between the published snapshot and the current draft.
                   </div>
                 )}
               </TabsContent>
@@ -310,8 +395,8 @@ export default function PublishReviewModal({
                 <TabsContent key={tabValue} value={tabValue} className="mt-0">
                   {!hasVisibleStructuredItems ? (
                     <div className="py-8 text-center text-xs text-muted-foreground">
-                      Tidak ada item yang berubah dibanding snapshot v{review.baselineVersion}. Buka
-                      tab <strong>Semua Item</strong> untuk melihat seluruh isi snapshot.
+                      No items changed compared to snapshot v{review.baselineVersion}. Open the{" "}
+                      <strong>All Items</strong> tab to inspect the full snapshot.
                     </div>
                   ) : (
                     <div className="flex flex-col gap-4">
@@ -363,9 +448,23 @@ export default function PublishReviewModal({
                                     </Button>
                                   </TooltipTrigger>
                                   <TooltipContent>
-                                    Edit Global Security di Policy Designer
+                                    Edit Global Security in Policy Designer
                                   </TooltipContent>
                                 </Tooltip>
+                                {review.hasBaseline && (
+                                  <ItemDiscardAction
+                                    status={review.globalSecurity.status}
+                                    itemLabel="Global Threat Protection"
+                                    baselineVersion={review.baselineVersion}
+                                    busy={busy}
+                                    onConfirm={() =>
+                                      onDiscardItem(
+                                        { kind: "GLOBAL_SECURITY" },
+                                        "Global Threat Protection"
+                                      )
+                                    }
+                                  />
+                                )}
                               </div>
                             </div>
                             <CollapsibleContent className="border-t bg-muted/30 p-3">
@@ -437,10 +536,22 @@ export default function PublishReviewModal({
                                             </Button>
                                           </TooltipTrigger>
                                           <TooltipContent>
-                                            Edit Route Policy di Policy Designer
+                                            Edit Route Policy in Policy Designer
                                           </TooltipContent>
                                         </Tooltip>
                                       )}
+                                      <ItemDiscardAction
+                                        status={item.status}
+                                        itemLabel={`${item.method} ${item.pathPattern}`}
+                                        baselineVersion={review.baselineVersion}
+                                        busy={busy}
+                                        onConfirm={() =>
+                                          onDiscardItem(
+                                            { kind: "ROUTE", routeId: item.routeId },
+                                            `${item.method} ${item.pathPattern}`
+                                          )
+                                        }
+                                      />
                                     </div>
                                   </div>
                                   <CollapsibleContent className="border-t bg-muted/30 p-3">
@@ -508,10 +619,22 @@ export default function PublishReviewModal({
                                             </Button>
                                           </TooltipTrigger>
                                           <TooltipContent>
-                                            Kelola Consumer Applications &amp; Subscriptions
+                                            Manage Consumer Applications &amp; Subscriptions
                                           </TooltipContent>
                                         </Tooltip>
                                       )}
+                                      <ItemDiscardAction
+                                        status={app.status}
+                                        itemLabel={`application "${app.appName}"`}
+                                        baselineVersion={review.baselineVersion}
+                                        busy={busy}
+                                        onConfirm={() =>
+                                          onDiscardItem(
+                                            { kind: "APPLICATION", appId: app.appId },
+                                            `application "${app.appName}"`
+                                          )
+                                        }
+                                      />
                                     </div>
                                   </div>
                                   <CollapsibleContent className="border-t bg-muted/30 p-3">
@@ -535,12 +658,12 @@ export default function PublishReviewModal({
         {!hasCompilerErrors && (
           <div className="flex flex-col gap-3">
             <div className="grid gap-1.5">
-              <Label htmlFor="gw-release-note-input">Catatan Rilis (opsional)</Label>
+              <Label htmlFor="gw-release-note-input">Release Note (optional)</Label>
               <Input
                 id="gw-release-note-input"
                 type="text"
                 maxLength={500}
-                placeholder="Mis. Tambah rate limit 120 RPM untuk /v1/orders"
+                placeholder="e.g. Add 120 RPM rate limit for /v1/orders"
                 value={releaseNote}
                 onChange={(e) => setReleaseNote(e.target.value)}
               />
@@ -551,15 +674,15 @@ export default function PublishReviewModal({
                 <AlertTriangle className="size-4" aria-hidden="true" />
                 <AlertDescription className="flex flex-col gap-2">
                   <span>
-                    Anda akan mem-publish ke environment <strong>PROD</strong>. Ketik{" "}
-                    <code className="rounded bg-red-100 px-1 py-0.5 font-mono">PROD</code> untuk
-                    mengaktifkan tombol Publish.
+                    You are about to publish to the <strong>PROD</strong> environment. Type{" "}
+                    <code className="rounded bg-red-100 px-1 py-0.5 font-mono">PROD</code> to enable
+                    the Publish button.
                   </span>
                   <Input
                     type="text"
-                    aria-label="Ketik PROD untuk konfirmasi"
+                    aria-label="Type PROD to confirm"
                     className="bg-background font-mono"
-                    placeholder="Ketik PROD"
+                    placeholder="Type PROD"
                     value={prodConfirmText}
                     onChange={(e) => setProdConfirmText(e.target.value)}
                   />
@@ -569,21 +692,64 @@ export default function PublishReviewModal({
           </div>
         )}
 
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-            Batal
-          </Button>
-          <Button
-            type="button"
-            disabled={!canConfirm}
-            onClick={() =>
-              void onConfirmPublish({
-                releaseNote: releaseNote.trim() || undefined,
-              })
-            }
-          >
-            {busy ? "Publishing..." : `Confirm & Publish v${draftVersion}`}
-          </Button>
+        <DialogFooter className="sm:justify-between">
+          <div>
+            {canDiscard ? (
+              <ConfirmAlertDialog
+                trigger={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden="true" />
+                    <span>Discard All Changes</span>
+                  </Button>
+                }
+                title="Discard all unpublished changes?"
+                description={`This will revert all unpublished API, route, policy, consumer, and alias draft changes back to published snapshot v${review.baselineVersion}. Previously published snapshots will not be affected.`}
+                confirmLabel="Discard All Changes"
+                cancelLabel="Cancel"
+                destructive
+                disabled={busy}
+                onConfirm={onDiscardChanges}
+              />
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled
+                      className="border-destructive/30 text-destructive/60"
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      <span>Discard All Changes</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{discardDisabledReason}</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={!canConfirm}
+              onClick={() =>
+                void onConfirmPublish({
+                  releaseNote: releaseNote.trim() || undefined,
+                })
+              }
+            >
+              {busy ? "Publishing..." : `Confirm & Publish v${draftVersion}`}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

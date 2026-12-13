@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { ConfigSnapshot } from "@/compiler/types";
+import type { ConfigSnapshot, DiscardDraftTarget } from "@/compiler/types";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { SearchNavigationAction } from "@/lib/global-search";
 import {
@@ -447,6 +447,55 @@ export default function GatewayConsole({
       toast.success(
         `Published v${snap?.version ?? "?"} (${snap?.checksum?.slice(0, 16) ?? ""}...) to Data Plane via Redis Pub/Sub.`
       );
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDiscardDraftChanges() {
+    try {
+      const res = await apiCall("/api/v1/snapshots/discard", {
+        method: "POST",
+        body: JSON.stringify({ env }),
+      });
+      const restoredVersion = res.restoredVersion as number | undefined;
+      setPublishReviewOpen(false);
+      toast.success(
+        `Discarded all unpublished changes and reverted to published snapshot v${restoredVersion ?? "?"}.`
+      );
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDiscardDraftItem(target: DiscardDraftTarget, itemLabel: string) {
+    try {
+      const res = await apiCall("/api/v1/snapshots/discard", {
+        method: "POST",
+        body: JSON.stringify({ env, target }),
+      });
+      const action = res.action as "reverted" | "removed" | "restored" | undefined;
+      const restoredVersion = res.restoredVersion as number | null | undefined;
+      const revertedScopes = Array.isArray(res.revertedScopes)
+        ? (res.revertedScopes as string[])
+        : [];
+      const extraScopeNote =
+        revertedScopes.length > 1
+          ? ` (including inherited ${revertedScopes.slice(1).join(" & ")} policy scope)`
+          : "";
+      if (action === "removed") {
+        toast.success(`Discarded unpublished ${itemLabel}.`);
+      } else if (action === "restored") {
+        toast.success(
+          `Restored ${itemLabel} from published snapshot v${restoredVersion ?? "?"}.`
+        );
+      } else {
+        toast.success(
+          `Reverted ${itemLabel} to published snapshot v${restoredVersion ?? "?"}${extraScopeNote}.`
+        );
+      }
       await loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -1348,6 +1397,8 @@ export default function GatewayConsole({
           busy={busy}
           onClose={() => setPublishReviewOpen(false)}
           onConfirmPublish={handlePublishSnapshot}
+          onDiscardChanges={handleDiscardDraftChanges}
+          onDiscardItem={handleDiscardDraftItem}
           onEditGlobalSecurity={() => {
             setPublishReviewOpen(false);
             setDesignerTarget({ kind: "GLOBAL" });

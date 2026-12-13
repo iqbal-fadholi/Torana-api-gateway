@@ -310,8 +310,8 @@ export function ConsoleTopbar({
           </TooltipTrigger>
           <TooltipContent>
             {changedCount > 0
-              ? `Review ${changedCount} item berubah sebelum publish`
-              : "Review & publish snapshot ke Data Plane"}
+              ? `Review ${changedCount} pending ${changedCount === 1 ? "change" : "changes"} before publishing`
+              : "Review & publish snapshot to Data Plane"}
           </TooltipContent>
         </Tooltip>
 
