@@ -1095,8 +1095,29 @@ export default function GatewayConsole({
                   });
                   toast.success(`Alias ${name} (${env}) saved.`);
                   await loadAll();
+                  return true;
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onUpdateAlias={async ({ id, env: targetEnv, name, value, isSecret }) => {
+                try {
+                  await apiCall(`/api/v1/aliases/${id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                      env: targetEnv,
+                      name,
+                      ...(value !== undefined ? { value } : {}),
+                      isSecret,
+                    }),
+                  });
+                  toast.success(`Alias ${name} (${targetEnv}) updated.`);
+                  await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
                 }
               }}
               onDeleteAlias={async (id) => {
@@ -1130,6 +1151,17 @@ export default function GatewayConsole({
                   });
                   const data = res.data as { apiKey?: string };
                   toast.success(`Application created. API Key: ${data.apiKey ?? "(hashed)"}`);
+                  await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onDeleteApp={async (appId) => {
+                try {
+                  await apiCall(`/api/v1/applications/${appId}`, { method: "DELETE" });
+                  toast.success("Application deleted.");
                   await loadAll();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
@@ -1170,6 +1202,17 @@ export default function GatewayConsole({
                   });
                   toast.success(`Package "${name}" created.`);
                   await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onDeletePackage={async (packageId) => {
+                try {
+                  await apiCall(`/api/v1/packages/${packageId}`, { method: "DELETE" });
+                  toast.success("Package deleted.");
+                  await loadAll();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
                 }
@@ -1181,6 +1224,17 @@ export default function GatewayConsole({
                     body: JSON.stringify({ packageId, name, rateLimitRpm, monthlyQuota }),
                   });
                   toast.success(`Plan "${name}" created.`);
+                  await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onDeletePlan={async (planId) => {
+                try {
+                  await apiCall(`/api/v1/plans/${planId}`, { method: "DELETE" });
+                  toast.success("Plan deleted.");
                   await loadAll();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
@@ -1195,6 +1249,17 @@ export default function GatewayConsole({
                   toast.success(
                     `Subscription activated. Click Publish v${draftVersion} to sync quotas to Data Plane.`
                   );
+                  await loadAll();
+                  return true;
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err));
+                  return false;
+                }
+              }}
+              onDeleteSubscription={async (subscriptionId) => {
+                try {
+                  await apiCall(`/api/v1/subscriptions/${subscriptionId}`, { method: "DELETE" });
+                  toast.success("Subscription removed.");
                   await loadAll();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : String(err));
