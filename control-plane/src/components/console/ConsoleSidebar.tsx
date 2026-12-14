@@ -49,12 +49,12 @@ const PRIMARY_NAV_ITEMS: Array<{
   icon: React.ComponentType;
 }> = [
   { id: "dashboard", label: "Dashboard", icon: NavDashboardIcon },
+  { id: "consumers", label: "Consumers", icon: NavConsumersIcon },
   { id: "apis", label: "APIs", icon: NavApisIcon },
   { id: "policies", label: "Policies", icon: NavPoliciesIcon },
+  { id: "aliases", label: "Aliases", icon: NavAliasesIcon },
   { id: "playbooks", label: "Playbooks", icon: NavPlaybooksIcon },
   { id: "templates", label: "Templates", icon: NavTemplatesIcon },
-  { id: "aliases", label: "Aliases", icon: NavAliasesIcon },
-  { id: "consumers", label: "Consumers", icon: NavConsumersIcon },
   { id: "analytics", label: "Analytics", icon: NavAnalyticsIcon },
 ];
 
