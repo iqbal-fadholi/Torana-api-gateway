@@ -1,7 +1,12 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import PolicyDesigner from "@/components/PolicyDesigner";
+import {
+  DryRunSimulator,
+  DynamicRateCanarySvg,
+  PipelinePositionSvg,
+  ScopePrecedenceWaterfallSvg,
+} from "@/components/GuideDiagrams";
 import type { ApiRecord, PolicyRecord, RouteRecord } from "@/components/types";
 import {
   DRY_RUN_SCENARIOS,
@@ -163,7 +168,7 @@ describe("M11-02 Interactive Mini-Diagrams & Dry-Run Request Simulator", () => {
     expect(timeoutRes.steps.find((s) => s.stage === 5)?.outcome).toBe("blocked");
   });
 
-  it("renders inline SVG mini-diagrams and interactive Dry-Run Simulator in PolicyDesigner Guide tab", () => {
+  it("renders inline SVG mini-diagrams and interactive Dry-Run Simulator components", () => {
     const policies: PolicyRecord[] = [
       {
         id: "pol_m_auth",
@@ -197,22 +202,33 @@ describe("M11-02 Interactive Mini-Diagrams & Dry-Run Request Simulator", () => {
       },
     ];
 
+    const stageConfigs = {
+      3: policies[0].configJson,
+      5: policies[1].configJson,
+      6: policies[2].configJson,
+    };
+
     const html = renderToStaticMarkup(
-      React.createElement(PolicyDesigner, {
-        env: "DEV",
-        apis: [sampleApi],
-        routes: [sampleRoute],
-        policies,
-        apps: [],
-        target: { kind: "ROUTE", routeId: sampleRoute.id },
-        preview: { valid: true, errors: [] },
-        guidedMode: true,
-        busy: false,
-        onSavePolicy: async () => {},
-        onTogglePolicy: async () => {},
-        onDeletePolicy: async () => {},
-        onRefreshPreview: async () => {},
-      })
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(PipelinePositionSvg, {
+          activeStage: 3,
+          configuredStages: [3, 5, 6, 7, 8],
+        }),
+        React.createElement(ScopePrecedenceWaterfallSvg, {
+          stage: 3,
+          matchingPolicies: [policies[0]],
+        }),
+        React.createElement(DynamicRateCanarySvg, {
+          stage5Config: stageConfigs[5],
+          stage6Config: stageConfigs[6],
+        }),
+        React.createElement(DryRunSimulator, {
+          route: sampleRoute,
+          stageConfigs,
+        })
+      )
     );
 
     expect(html).toContain("<svg");

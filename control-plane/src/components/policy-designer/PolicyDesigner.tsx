@@ -176,17 +176,6 @@ export default function PolicyDesigner({
   const activeStageGuide = useMemo(() => getStageGuide(selectedStage), [selectedStage]);
   const activeStageInfo = stageSummaryMap.get(selectedStage);
 
-  const configuredStagesList = useMemo(() => {
-    const nums: number[] = [];
-    for (const def of STAGE_DEFINITIONS) {
-      const info = stageSummaryMap.get(def.stage);
-      if (info?.enabledWinning || def.stage === 7 || def.stage === 8) {
-        nums.push(def.stage);
-      }
-    }
-    return nums;
-  }, [stageSummaryMap]);
-
   const activeRouteObj = useMemo(
     () => (target.kind === "ROUTE" ? routes.find((r) => r.id === target.routeId) ?? null : null),
     [routes, target]
@@ -889,13 +878,7 @@ export default function PolicyDesigner({
               targetSummary={targetSummaryLabel}
               inspectorTab={inspectorTab}
               onTabChange={setInspectorTab}
-              selectedStage={selectedStage}
-              onSelectGuideStage={requestStageSelect}
               activeStageGuide={activeStageGuide}
-              configuredStagesList={configuredStagesList}
-              matchingPoliciesForStage={activeStageInfo?.allMatching ?? []}
-              liveStageConfigs={liveStageConfigs}
-              activeRouteObj={activeRouteObj}
               effectivePreviewData={effectivePreviewData}
               preview={preview}
               latestSnapshot={latestSnapshot}

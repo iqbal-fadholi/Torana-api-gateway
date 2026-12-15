@@ -39,19 +39,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 1,
     title: "Threat Protection",
     whatDoesItDo:
-      "Blocks abusive traffic at the edge before route lookup — enforcing max body size, JSON nesting depth, global RPS caps, and IP denylists.",
+      "Blocks abusive traffic at the edge before route matching by enforcing payload size limits, JSON depth, global RPS caps, and IP denylists.",
     whenToUse:
-      "Always keep enabled globally to protect backend services from oversized payloads, JSON bombs, and known bad IPs.",
+      "Keep enabled globally to protect every backend from oversized requests, JSON bombs, and blocked IPs.",
     dataFlowSteps: [
       { label: "Client Request", detail: "IP + Payload" },
       { label: "Edge Guard", detail: "RPS, Size & Denylist" },
       { label: "Next Stage", detail: "403 / 413 / 429 on fail" },
     ],
     quickTip:
-      "Set global_rps_limit slightly above your combined peak traffic so spikes are absorbed safely without tripping normal users.",
+      "Set global_rps_limit slightly above peak traffic so normal bursts pass while floods are stopped early.",
     commonPitfalls: [
-      "Enabling trust_x_forwarded_for without a trusted reverse proxy/CDN in front allows clients to spoof X-Forwarded-For.",
-      "Setting max_body_bytes too low breaks file-upload or bulk batch endpoints.",
+      "Only enable trust_x_forwarded_for behind a trusted proxy or CDN so clients cannot spoof their IP.",
+      "Too-low max_body_bytes breaks file upload or bulk batch endpoints.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Unprotected)",
@@ -76,19 +76,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 2,
     title: "Transport",
     whatDoesItDo:
-      "Ensures clients communicate over encrypted HTTPS (or trusted X-Forwarded-Proto: https) before credentials are evaluated.",
+      "Enforces HTTPS encryption before credentials are inspected, using native TLS or a trusted X-Forwarded-Proto header.",
     whenToUse:
-      "Enable require_https in STAGING and PROD for any public or partner API handling tokens, API keys, or sensitive data.",
+      "Enable in STAGING and PROD for any API handling API keys, tokens, or sensitive payloads.",
     dataFlowSteps: [
       { label: "Client HTTP/S", detail: "TLS or X-Proto" },
       { label: "Transport Check", detail: "Verify HTTPS" },
       { label: "Action", detail: "Allow / 403 / 308" },
     ],
     quickTip:
-      "Use REJECT_403 for machine-to-machine REST APIs (prevents clients accidentally downgrading POSTs), and REDIRECT_308 for browser traffic.",
+      "Use REJECT_403 for machine-to-machine REST APIs and REDIRECT_308 only for browser-facing traffic.",
     commonPitfalls: [
-      "Enabling require_https behind an HTTP-only load balancer without trust_x_forwarded_for=true will reject valid HTTPS users.",
-      "Using 308 redirect on non-idempotent API clients that do not resend headers safely.",
+      "Enabling require_https behind a TLS-terminating proxy without trust_x_forwarded_for rejects valid HTTPS users.",
+      "Many API clients do not safely replay headers or request bodies across 308 redirects.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Plain HTTP Allowed)",
@@ -109,19 +109,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 3,
     title: "Identify & Authorize",
     whatDoesItDo:
-      "Verifies who is calling your API and checks their permissions before they can access backend services.",
+      "Verifies caller identity (API Key, JWT, OAuth2, Basic, or IP allowlist) and checks scopes or claims before reaching your backend.",
     whenToUse:
-      "Required whenever you want authenticated consumers, per-app rate limits, monetization plans, or JWT scope/claim enforcement.",
+      "Required for authenticated routes, per-app rate limits, monetization plans, or scope and claim checks.",
     dataFlowSteps: [
       { label: "Client", detail: "+ API Key / JWT" },
       { label: "Gateway Auth Check", detail: "Constant-time / JWKS" },
       { label: "Backend", detail: "X-Consumer-Id" },
     ],
     quickTip:
-      "Use REGISTERED_APPS when client identity needs validation against an internal catalog. Use GLOBAL_APPS for open or rate-limited tier access without identity registration.",
+      "Use REGISTERED_APPS to restrict access to catalog-managed consumers, or GLOBAL_APPS to accept any active app.",
     commonPitfalls: [
-      "Turning on Stage 6 Traffic Monitoring rate limits without an active Stage 3 Auth policy causes a compiler conflict.",
-      "Leaving jwks_uri empty when JWT is selected prevents signature verification.",
+      "Stage 6 Traffic Monitoring requires an active Stage 3 policy on the route or compilation fails.",
+      "Leaving jwks_uri blank when JWT is enabled prevents signature verification.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Incomplete)",
@@ -146,19 +146,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 4,
     title: "Request Processing",
     whatDoesItDo:
-      "Modifies incoming headers and query parameters before forwarding to upstream — or returns an instant API Mock payload without calling the backend.",
+      "Transforms request headers and query parameters before forwarding upstream — or returns a mock response directly.",
     whenToUse:
-      "Use to inject correlation IDs (${system.request_id}), forward consumer identity (${auth.application_id}), or strip untrusted client headers.",
+      "Use to inject correlation IDs (${system.request_id}), forward consumer identity (${auth.application_id}), or strip untrusted headers.",
     dataFlowSteps: [
       { label: "Auth Context", detail: "Request + Claims" },
       { label: "Header/Query Transform", detail: "${var} interpolation" },
       { label: "Clean Upstream Req", detail: "Or Mock Reply" },
     ],
     quickTip:
-      "Strip internal headers like X-Internal-User or Cookie from untrusted callers before setting trusted X-Consumer-Id values from ${auth.application_id}.",
+      "Strip untrusted caller headers (like X-Internal-User or Cookie) before setting trusted downstream headers.",
     commonPitfalls: [
-      "Forgetting to strip client-supplied identity headers lets callers spoof downstream headers if set_headers does not overwrite them.",
-      "Using ${auth.*} variables on unauthenticated routes resolves to empty values.",
+      "Without stripping caller-supplied identity headers, clients can spoof fields that aren't overwritten.",
+      "${auth.*} variables resolve to empty values on unauthenticated routes.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Raw Headers)",
@@ -183,19 +183,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 5,
     title: "Routing",
     whatDoesItDo:
-      "Selects the backend upstream target, rewrites URL paths, injects outbound credentials via ${alias.*}, and applies retries & circuit breakers.",
+      "Selects the upstream backend, rewrites request paths, injects outbound credentials via ${alias.*}, and applies retries and circuit breakers.",
     whenToUse:
-      "Every non-mocked route needs exactly one active Stage 5 Routing policy pointing to its backend service or load-balanced pool.",
+      "Every non-mocked route needs exactly one active Stage 5 Routing policy pointing to its backend pool.",
     dataFlowSteps: [
       { label: "Matched Route", detail: "Path + Conditions" },
       { label: "LB / Canary / Rewrite", detail: "Outbound Auth" },
       { label: "Upstream Pool", detail: "Retry & CB Guard" },
     ],
     quickTip:
-      "Reference upstream URLs and outbound tokens via ${alias.BACKEND_URL} so DEV, STAGING, and PROD promote cleanly without editing policies.",
+      "Store backend URLs and tokens in ${alias.NAME} so policies promote cleanly across DEV, STAGING, and PROD.",
     commonPitfalls: [
-      "Having 2 active Routing policies on the same route (e.g., API + METHOD both enabled) triggers a compiler conflict.",
-      "Setting read_timeout_ms lower than upstream p99 latency causes spurious 504 Gateway Timeout errors.",
+      "More than one active Routing policy on the same route (e.g. API + METHOD both enabled) triggers a compiler conflict.",
+      "Setting read_timeout_ms below upstream p99 latency causes avoidable 504 timeouts.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Hardcoded Single Host)",
@@ -227,19 +227,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 6,
     title: "Traffic Monitoring",
     whatDoesItDo:
-      "Enforces atomic Redis Token Bucket rate limits, caches idempotent GET responses, and emits structured invocation analytics with PII masking.",
+      "Enforces Redis token-bucket rate limits, caches GET responses, and emits invocation analytics with PII masking.",
     whenToUse:
-      "Enable to protect backends from burst traffic, speed up read-heavy endpoints with short TTL caching, and track consumer quota usage.",
+      "Enable to absorb traffic bursts, speed up read-heavy endpoints, and meter consumer quotas.",
     dataFlowSteps: [
       { label: "Authenticated Req", detail: "App / IP Key" },
       { label: "Redis Token Bucket", detail: "+ GET Cache" },
       { label: "Metered Upstream", detail: "429 + Retry-After" },
     ],
     quickTip:
-      "Use key_by: APPLICATION for fair per-consumer quotas and key_by: IP to stop unauthenticated scraping bursts.",
+      "Use key_by: APPLICATION for fair per-consumer quotas and key_by: IP to curb scraping bursts.",
     commonPitfalls: [
-      "Enabling Stage 6 without Stage 3 Identify & Authorize fails policy compilation (conflict).",
-      "Caching authenticated user-specific GET responses with shared cache keys leaks data across users.",
+      "Requires Stage 3 Identify & Authorize to be active on the route or compilation fails.",
+      "Caching user-specific GET responses under a shared key can leak data across users.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Unlimited Burst)",
@@ -262,19 +262,19 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 7,
     title: "Response Processing",
     whatDoesItDo:
-      "Applies CORS headers (and handles OPTIONS preflight automatically), strips leaky server headers, injects security headers, and masks PII in JSON responses.",
+      "Applies CORS headers (handling OPTIONS preflight automatically), strips internal server headers, and masks PII in JSON responses.",
     whenToUse:
-      "Enable whenever browser apps call your API (CORS) or when strict security headers and response PII redaction are required.",
+      "Enable for browser-called APIs (CORS) or to enforce security headers and response PII redaction.",
     dataFlowSteps: [
       { label: "Upstream Resp", detail: "Headers + JSON" },
       { label: "Response Filter", detail: "CORS + Strip + Mask" },
       { label: "Safe Client Resp", detail: "No Server Leak" },
     ],
     quickTip:
-      "Always keep Server and X-Powered-By in strip_headers and restrict CORS allow_origins to explicit domains in PROD.",
+      "Always strip Server and X-Powered-By, and restrict CORS allow_origins to explicit domains in PROD.",
     commonPitfalls: [
-      "Using allow_origins: ['*'] together with credentials exposes sensitive browser APIs.",
-      "Removing Server or X-Powered-By strips reduces fingerprinting resistance.",
+      "Pairing allow_origins: ['*'] with credentials weakens browser security.",
+      "Leaving upstream Server or X-Powered-By headers exposed aids fingerprinting.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Leaky Headers)",
@@ -299,18 +299,18 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     stage: 8,
     title: "Error Handling",
     whatDoesItDo:
-      "Standardizes all gateway errors (401, 403, 404, 413, 429, 502, 504) into RFC 7807 application/problem+json with X-Request-ID and zero internal leakage.",
+      "Normalizes gateway errors (401, 403, 404, 413, 429, 502, 504) into RFC 7807 application/problem+json with X-Request-ID.",
     whenToUse:
-      "Keep enabled globally so consumers get predictable machine-readable error contracts and internal stack traces or IPs are never exposed.",
+      "Keep enabled globally for consistent error contracts without leaking stack traces or internal IPs.",
     dataFlowSteps: [
       { label: "Error Event", detail: "4xx / 5xx Fault" },
       { label: "RFC 7807 Mapper", detail: "Mask Stack + IPs" },
       { label: "Problem+JSON", detail: "+ X-Request-ID" },
     ],
     quickTip:
-      "Keep hide_upstream_details: true in production; use custom_responses to provide developer-friendly titles per status code.",
+      "Keep hide_upstream_details: true in PROD and use custom_responses for consumer-friendly error titles.",
     commonPitfalls: [
-      "Disabling hide_upstream_details in PROD can leak internal hostnames or backend error strings.",
+      "Disabling hide_upstream_details in PROD can expose internal hostnames or raw backend errors.",
     ],
     beforeAfter: {
       beforeLabel: "Before (Raw 502 HTML/Text)",

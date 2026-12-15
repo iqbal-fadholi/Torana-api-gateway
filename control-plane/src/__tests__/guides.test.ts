@@ -191,13 +191,18 @@ describe("M11-01 Guided Mode, Contextual Guide Tab (8 Stages) & Field-Level Help
     expect(designerHtml).toContain(">Guide<");
     expect(designerHtml).toContain(">Effective JSON<");
     expect(designerHtml).toContain(">Diff<");
-    expect(designerHtml).toContain("What does this stage do?");
-    expect(designerHtml).toContain("How Data Flows");
-    expect(designerHtml).toContain("Quick Tip");
-    expect(designerHtml).toContain("Common Pitfalls");
-    expect(designerHtml).toContain("Before / After Example");
+    expect(designerHtml).toContain("Stage 3 of 8");
+    expect(designerHtml).toContain("Best at: METHOD");
+    expect(designerHtml).toContain("When to use:");
+    expect(designerHtml).toContain("Usage Tips");
+    expect(designerHtml).toContain("Watch out");
     expect(designerHtml).toContain("Apply Safe Example");
     expect(designerHtml).toContain("Help: Scope Precedence Waterfall");
+    expect(designerHtml).not.toContain("Select stage guide");
+    expect(designerHtml).not.toContain("How Data Flows");
+    expect(designerHtml).not.toContain("Before / After Example");
+    expect(designerHtml).not.toContain("8-Stage Pipeline Position Diagram");
+    expect(designerHtml).not.toContain("Dry-Run Simulator");
 
     // Technical field ? tooltips inside ApisView, AliasesView, ConsumersView
     const apisHtml = renderToStaticMarkup(
