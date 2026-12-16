@@ -649,9 +649,9 @@
         "Stage 5 mendukung routing.service_discovery (DNS A/AAAA & active HTTP health check pool) via lock-free ArcSwap ServiceDiscoveryRegistry di background tanpa blocking hot path"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml traffic_split_least_conn_and_discovery",
-      "status": "in_progress",
-      "verified_at": null,
-      "notes": "Added from API Gateway reference infographics (DesignGurus Traffic Splitting & Load Balancing, ByteByteGo Service Discovery)."
+      "status": "verified",
+      "verified_at": "2026-12-16T23:42:00+07:00",
+      "notes": "Implemented Stage 5 Weighted Traffic Splitting (routing.traffic_split with FNV-1a deterministic sticky_by HEADER/CONSUMER/IP & X-Traffic-Split header), lock-free atomic UpstreamConnectionTracker/InFlightGuard for true Least-Connections LB, and ArcSwap ServiceDiscoveryRegistry + background ServiceDiscoveryService (DNS_A & ACTIVE_HEALTH HTTP probes). Synced schema, Rust Data Plane, Control Plane Compiler, and Policy Designer UI. Verified via cargo test traffic_split_least_conn_and_discovery (2/2) and ./harness/verify.sh M12 (63 Rust tests + 69 Control Plane tests)."
     },
     {
       "id": "M12-04",
@@ -667,7 +667,7 @@
         "Policy Designer UI, Glossary/Playbooks, dan dokumentasi Markdown (README.md, docs/architecture.md, docs/api-reference.md) diperbarui dan seluruh gate ./harness/verify.sh all lulus bersih"
       ],
       "verification_command": "./harness/verify.sh all",
-      "status": "pending",
+      "status": "in_progress",
       "verified_at": null,
       "notes": "Added from API Gateway reference infographics (ByteByteGo Securing Backend with API Gateways JWT/OAuth2 client_credentials flow)."
     }

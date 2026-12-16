@@ -46,6 +46,29 @@ export interface CircuitBreakerPolicy {
   half_open_max_requests?: number;
 }
 
+export interface TrafficSplitVariant {
+  name: string;
+  weight: number;
+  upstreams: Array<{ url: string; weight: number }>;
+}
+
+export interface TrafficSplitPolicy {
+  sticky_by?: "NONE" | "HEADER" | "CONSUMER" | "IP";
+  sticky_header?: string;
+  splits: TrafficSplitVariant[];
+}
+
+export interface ServiceDiscoveryPolicy {
+  mode: "DNS_A" | "ACTIVE_HEALTH";
+  service_host?: string;
+  service_port?: number;
+  scheme?: "http" | "https";
+  base_path?: string;
+  health_check_path?: string;
+  refresh_interval_secs?: number;
+  health_timeout_ms?: number;
+}
+
 export interface MockRuleMatch {
   source: "HEADER" | "QUERY" | "JWT_CLAIM";
   key: string;
@@ -163,6 +186,8 @@ export interface RouteSpec {
       outbound_auth?: OutboundAuthConfig;
       retry?: RetryPolicy;
       circuit_breaker?: CircuitBreakerPolicy;
+      traffic_split?: TrafficSplitPolicy;
+      service_discovery?: ServiceDiscoveryPolicy;
       upstreams: Array<{ url: string; weight: number }>;
     };
     traffic_monitoring?: {

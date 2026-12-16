@@ -889,6 +889,98 @@ export function compileSnapshotFromInputs(params: {
         };
       }
 
+      let trafficSplit: RouteSpec["effective_policy"]["routing"]["traffic_split"];
+      if (rc.traffic_split !== null && typeof rc.traffic_split === "object") {
+        const ts = rc.traffic_split as Record<string, unknown>;
+        const stickyBy =
+          ts.sticky_by === "NONE" ||
+          ts.sticky_by === "HEADER" ||
+          ts.sticky_by === "CONSUMER" ||
+          ts.sticky_by === "IP"
+            ? ts.sticky_by
+            : undefined;
+        const rawSplits = Array.isArray(ts.splits) ? ts.splits : [];
+        const parsedSplits: NonNullable<typeof trafficSplit>["splits"] = [];
+        for (const item of rawSplits) {
+          if (!item || typeof item !== "object") continue;
+          const v = item as Record<string, unknown>;
+          const name = typeof v.name === "string" ? v.name.trim() : "";
+          const weight = typeof v.weight === "number" ? v.weight : 0;
+          const vUpstreams = Array.isArray(v.upstreams)
+            ? v.upstreams
+                .filter(
+                  (u): u is { url: string; weight?: number } =>
+                    typeof u === "object" &&
+                    u !== null &&
+                    typeof (u as { url?: unknown }).url === "string" &&
+                    (u as { url: string }).url.trim().length > 0
+                )
+                .map((u) => ({
+                  url: u.url.trim(),
+                  weight: typeof u.weight === "number" && u.weight >= 1 ? u.weight : 1,
+                }))
+            : [];
+          if (!name || weight < 1 || vUpstreams.length === 0) {
+            errors.push(
+              `Route '${route.id}' routing.traffic_split.splits entry requires name, weight >= 1, and non-empty upstreams`
+            );
+            continue;
+          }
+          parsedSplits.push({ name, weight, upstreams: vUpstreams });
+        }
+        if (parsedSplits.length > 0) {
+          trafficSplit = {
+            ...(stickyBy ? { sticky_by: stickyBy } : {}),
+            ...(typeof ts.sticky_header === "string" && ts.sticky_header.trim()
+              ? { sticky_header: ts.sticky_header.trim() }
+              : {}),
+            splits: parsedSplits,
+          };
+        }
+      }
+
+      let serviceDiscovery: RouteSpec["effective_policy"]["routing"]["service_discovery"];
+      if (rc.service_discovery !== null && typeof rc.service_discovery === "object") {
+        const sd = rc.service_discovery as Record<string, unknown>;
+        const mode =
+          sd.mode === "DNS_A" || sd.mode === "ACTIVE_HEALTH" ? sd.mode : undefined;
+        if (!mode) {
+          errors.push(
+            `Route '${route.id}' routing.service_discovery.mode must be DNS_A or ACTIVE_HEALTH`
+          );
+        } else {
+          const serviceHost =
+            typeof sd.service_host === "string" && sd.service_host.trim()
+              ? sd.service_host.trim()
+              : undefined;
+          if (mode === "DNS_A" && !serviceHost) {
+            errors.push(
+              `Route '${route.id}' routing.service_discovery.service_host is required for DNS_A mode`
+            );
+          }
+          serviceDiscovery = {
+            mode,
+            ...(serviceHost ? { service_host: serviceHost } : {}),
+            ...(typeof sd.service_port === "number" && sd.service_port >= 1 && sd.service_port <= 65535
+              ? { service_port: sd.service_port }
+              : {}),
+            ...(sd.scheme === "http" || sd.scheme === "https" ? { scheme: sd.scheme } : {}),
+            ...(typeof sd.base_path === "string" && sd.base_path.trim()
+              ? { base_path: sd.base_path.trim() }
+              : {}),
+            ...(typeof sd.health_check_path === "string" && sd.health_check_path.trim()
+              ? { health_check_path: sd.health_check_path.trim() }
+              : {}),
+            ...(typeof sd.refresh_interval_secs === "number" && sd.refresh_interval_secs >= 1
+              ? { refresh_interval_secs: sd.refresh_interval_secs }
+              : {}),
+            ...(typeof sd.health_timeout_ms === "number" && sd.health_timeout_ms >= 100
+              ? { health_timeout_ms: sd.health_timeout_ms }
+              : {}),
+          };
+        }
+      }
+
       routing = {
         strategy:
           (rc.strategy as RouteSpec["effective_policy"]["routing"]["strategy"]) ??
@@ -909,6 +1001,8 @@ export function compileSnapshotFromInputs(params: {
         ...(outboundAuth ? { outbound_auth: outboundAuth } : {}),
         ...(retryPolicy ? { retry: retryPolicy } : {}),
         ...(circuitBreaker ? { circuit_breaker: circuitBreaker } : {}),
+        ...(trafficSplit ? { traffic_split: trafficSplit } : {}),
+        ...(serviceDiscovery ? { service_discovery: serviceDiscovery } : {}),
         upstreams:
           upstreams.length > 0
             ? upstreams

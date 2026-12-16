@@ -1054,6 +1054,288 @@ export function StageStructuredForm({
             <span>Add Upstream</span>
           </Button>
         </div>
+
+        {(() => {
+          const splitCfg =
+            config.traffic_split && typeof config.traffic_split === "object"
+              ? (config.traffic_split as {
+                  sticky_by?: string;
+                  sticky_header?: string;
+                  splits?: Array<{
+                    name: string;
+                    weight: number;
+                    upstreams: Array<{ url: string; weight: number }>;
+                  }>;
+                })
+              : null;
+          const sdCfg =
+            config.service_discovery && typeof config.service_discovery === "object"
+              ? (config.service_discovery as {
+                  mode?: string;
+                  service_host?: string;
+                  service_port?: number;
+                  health_check_path?: string;
+                  refresh_interval_secs?: number;
+                })
+              : null;
+
+          return (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <span>Weighted Traffic Splitting (Versions / Canary)</span>
+                    <HelpTooltip fieldKey="traffic_split" guidedMode={guidedMode} />
+                  </div>
+                  <Switch
+                    checked={Boolean(splitCfg)}
+                    onCheckedChange={(checked) =>
+                      onUpdate({
+                        traffic_split: checked
+                          ? {
+                              sticky_by: "HEADER",
+                              sticky_header: "X-Canary-Key",
+                              splits: [
+                                { name: "v1", weight: 80, upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }] },
+                                { name: "v2", weight: 20, upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }] },
+                              ],
+                            }
+                          : undefined,
+                      })
+                    }
+                  />
+                </div>
+                {splitCfg && (
+                  <div className="flex flex-col gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="grid gap-1">
+                        <Label className="text-[11px]">Sticky Key</Label>
+                        <Select
+                          value={String(splitCfg.sticky_by ?? "NONE")}
+                          onValueChange={(v) =>
+                            onUpdate({ traffic_split: { ...splitCfg, sticky_by: v } })
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="NONE">NONE (Round-Robin Weighted)</SelectItem>
+                            <SelectItem value="HEADER">HEADER</SelectItem>
+                            <SelectItem value="CONSUMER">CONSUMER</SelectItem>
+                            <SelectItem value="IP">IP</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {String(splitCfg.sticky_by ?? "NONE") === "HEADER" && (
+                        <div className="grid gap-1">
+                          <Label className="text-[11px]">Sticky Header Name</Label>
+                          <Input
+                            className="font-mono text-xs"
+                            placeholder="X-Canary-Key"
+                            value={String(splitCfg.sticky_header ?? "")}
+                            onChange={(e) =>
+                              onUpdate({
+                                traffic_split: { ...splitCfg, sticky_header: e.target.value },
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                    {(splitCfg.splits ?? []).map((variant, idx) => (
+                      <div key={idx} className="grid grid-cols-[84px_64px_1fr_auto] gap-2">
+                        <Input
+                          className="font-mono text-xs"
+                          placeholder="v1"
+                          value={variant.name}
+                          onChange={(e) => {
+                            const next = (splitCfg.splits ?? []).map((item, i) =>
+                              i === idx ? { ...item, name: e.target.value } : item
+                            );
+                            onUpdate({ traffic_split: { ...splitCfg, splits: next } });
+                          }}
+                        />
+                        <Input
+                          type="number"
+                          min={1}
+                          className="font-mono text-xs"
+                          value={variant.weight}
+                          onChange={(e) => {
+                            const next = (splitCfg.splits ?? []).map((item, i) =>
+                              i === idx ? { ...item, weight: Number(e.target.value) } : item
+                            );
+                            onUpdate({ traffic_split: { ...splitCfg, splits: next } });
+                          }}
+                        />
+                        <Input
+                          className="font-mono text-xs"
+                          placeholder={DEFAULT_UPSTREAM_URL}
+                          value={variant.upstreams?.[0]?.url ?? ""}
+                          onChange={(e) => {
+                            const next = (splitCfg.splits ?? []).map((item, i) =>
+                              i === idx
+                                ? { ...item, upstreams: [{ url: e.target.value, weight: 1 }] }
+                                : item
+                            );
+                            onUpdate({ traffic_split: { ...splitCfg, splits: next } });
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="outline"
+                          disabled={(splitCfg.splits ?? []).length <= 1}
+                          onClick={() =>
+                            onUpdate({
+                              traffic_split: {
+                                ...splitCfg,
+                                splits: (splitCfg.splits ?? []).filter((_, i) => i !== idx),
+                              },
+                            })
+                          }
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="w-fit"
+                      onClick={() =>
+                        onUpdate({
+                          traffic_split: {
+                            ...splitCfg,
+                            splits: [
+                              ...(splitCfg.splits ?? []),
+                              {
+                                name: `v${(splitCfg.splits ?? []).length + 1}`,
+                                weight: 10,
+                                upstreams: [{ url: DEFAULT_UPSTREAM_URL, weight: 1 }],
+                              },
+                            ],
+                          },
+                        })
+                      }
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Add Split Variant</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <span>Service Discovery &amp; Active Health Check</span>
+                    <HelpTooltip fieldKey="service_discovery" guidedMode={guidedMode} />
+                  </div>
+                  <Switch
+                    checked={Boolean(sdCfg)}
+                    onCheckedChange={(checked) =>
+                      onUpdate({
+                        service_discovery: checked
+                          ? {
+                              mode: "ACTIVE_HEALTH",
+                              health_check_path: "/health",
+                              refresh_interval_secs: 10,
+                            }
+                          : undefined,
+                      })
+                    }
+                  />
+                </div>
+                {sdCfg && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="grid gap-1">
+                      <Label className="text-[11px]">Mode</Label>
+                      <Select
+                        value={String(sdCfg.mode ?? "ACTIVE_HEALTH")}
+                        onValueChange={(v) =>
+                          onUpdate({ service_discovery: { ...sdCfg, mode: v } })
+                        }
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="ACTIVE_HEALTH">ACTIVE_HEALTH</SelectItem>
+                          <SelectItem value="DNS_A">DNS_A</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {String(sdCfg.mode) === "DNS_A" && (
+                      <>
+                        <div className="grid gap-1">
+                          <Label className="text-[11px]">Service Host</Label>
+                          <Input
+                            className="font-mono text-xs"
+                            placeholder="orders.internal"
+                            value={String(sdCfg.service_host ?? "")}
+                            onChange={(e) =>
+                              onUpdate({
+                                service_discovery: { ...sdCfg, service_host: e.target.value },
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="grid gap-1">
+                          <Label className="text-[11px]">Service Port</Label>
+                          <Input
+                            type="number"
+                            className="font-mono text-xs"
+                            value={Number(sdCfg.service_port ?? 8080)}
+                            onChange={(e) =>
+                              onUpdate({
+                                service_discovery: {
+                                  ...sdCfg,
+                                  service_port: Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="grid gap-1">
+                      <Label className="text-[11px]">Health Path</Label>
+                      <Input
+                        className="font-mono text-xs"
+                        placeholder="/health"
+                        value={String(sdCfg.health_check_path ?? "/health")}
+                        onChange={(e) =>
+                          onUpdate({
+                            service_discovery: { ...sdCfg, health_check_path: e.target.value },
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="grid gap-1">
+                      <Label className="text-[11px]">Refresh (secs)</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        className="font-mono text-xs"
+                        value={Number(sdCfg.refresh_interval_secs ?? 10)}
+                        onChange={(e) =>
+                          onUpdate({
+                            service_discovery: {
+                              ...sdCfg,
+                              refresh_interval_secs: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }

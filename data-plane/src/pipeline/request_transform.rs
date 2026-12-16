@@ -746,6 +746,8 @@ mod tests {
                         outbound_auth: None,
                         retry: None,
                         circuit_breaker: None,
+                        traffic_split: None,
+                        service_discovery: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,
@@ -834,6 +836,8 @@ mod tests {
                         outbound_auth: None,
                         retry: None,
                         circuit_breaker: None,
+                        traffic_split: None,
+                        service_discovery: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,
@@ -1133,6 +1137,8 @@ mod tests {
                         outbound_auth: None,
                         retry: None,
                         circuit_breaker: None,
+                        traffic_split: None,
+                        service_discovery: None,
                         upstreams: vec![UpstreamTarget {
                             url: format!("http://{upstream_addr}"),
                             weight: 1,

@@ -548,6 +548,18 @@ export const FIELD_HELP_TOOLTIPS: Record<string, FieldHelpTooltip> = {
       "Slows heavy callers down progressively (non-blocking async delay + X-Throttle-Delay-Ms header) once requests exceed soft_limit in window_secs, before hard 429 rate limits kick in.",
     example: "soft_limit: 60, delay_ms: 100, max_delay_ms: 2000",
   },
+  traffic_split: {
+    key: "traffic_split",
+    title: "Weighted Traffic Splitting",
+    summary:
+      "Divides calls across multiple service versions (e.g. v1 80% / v2 20%) with optional deterministic sticky routing by header, consumer, or client IP, returning X-Traffic-Split.",
+  },
+  service_discovery: {
+    key: "service_discovery",
+    title: "Service Discovery & Active Health Check",
+    summary:
+      "Dynamically discovers upstream endpoints via DNS A/AAAA resolution or actively probes HTTP health endpoints in a background loop without blocking the hot path.",
+  },
 };
 
 export function getStageGuide(stage: number): StagePolicyGuide {

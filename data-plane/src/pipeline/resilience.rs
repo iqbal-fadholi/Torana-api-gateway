@@ -1,9 +1,15 @@
-use crate::config::{CircuitBreakerPolicy, RetryPolicy};
+use crate::config::state::SharedGatewayState;
+use crate::config::{
+    CircuitBreakerPolicy, RetryPolicy, RouteSpec, ServiceDiscoveryMode, UpstreamTarget,
+};
 use arc_swap::ArcSwap;
+use async_trait::async_trait;
 use pingora::http::RequestHeader;
+use pingora::server::ShutdownWatch;
+use pingora::services::background::BackgroundService;
 use pingora::{Error, ErrorSource, ErrorType};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
@@ -273,6 +279,242 @@ fn current_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+/// RAII guard decrementing an upstream's active in-flight connection counter on drop.
+#[derive(Debug)]
+pub struct InFlightGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                Some(current.saturating_sub(1))
+            });
+    }
+}
+
+/// Lock-free atomic per-upstream active connection tracker used by
+/// `LoadBalancerAlgorithm::LeastConn`.
+#[derive(Debug, Default)]
+pub struct UpstreamConnectionTracker {
+    entries: ArcSwap<HashMap<String, Arc<AtomicUsize>>>,
+}
+
+impl UpstreamConnectionTracker {
+    fn get_or_insert(&self, url: &str) -> Arc<AtomicUsize> {
+        let current = self.entries.load();
+        if let Some(counter) = current.get(url) {
+            return Arc::clone(counter);
+        }
+        let mut next_map = (**current).clone();
+        let counter = next_map
+            .entry(url.to_string())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+            .clone();
+        self.entries.store(Arc::new(next_map));
+        counter
+    }
+
+    /// Acquires an in-flight connection slot for `url`, automatically released when
+    /// the returned [`InFlightGuard`] is dropped.
+    pub fn acquire(&self, url: &str) -> InFlightGuard {
+        let counter = self.get_or_insert(url);
+        counter.fetch_add(1, Ordering::AcqRel);
+        InFlightGuard { counter }
+    }
+
+    /// Returns the current active in-flight connection count for `url`.
+    pub fn in_flight(&self, url: &str) -> usize {
+        self.entries
+            .load()
+            .get(url)
+            .map_or(0, |counter| counter.load(Ordering::Acquire))
+    }
+}
+
+/// Lock-free `ArcSwap` registry holding actively discovered & health-checked
+/// upstream pools per `route_id`.
+#[derive(Debug)]
+pub struct ServiceDiscoveryRegistry {
+    pools: ArcSwap<HashMap<String, Vec<UpstreamTarget>>>,
+    http_client: reqwest::Client,
+}
+
+impl Default for ServiceDiscoveryRegistry {
+    fn default() -> Self {
+        let http_client = reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            pools: ArcSwap::from_pointee(HashMap::new()),
+            http_client,
+        }
+    }
+}
+
+impl ServiceDiscoveryRegistry {
+    /// Returns the currently discovered healthy upstreams for `route_id` without locking.
+    pub fn get_discovered_upstreams(&self, route_id: &str) -> Option<Vec<UpstreamTarget>> {
+        self.pools.load().get(route_id).cloned()
+    }
+
+    /// Stores a discovered upstream pool for `route_id` atomically.
+    pub fn set_discovered_upstreams(&self, route_id: &str, upstreams: Vec<UpstreamTarget>) {
+        let current = self.pools.load();
+        let mut next = (**current).clone();
+        next.insert(route_id.to_string(), upstreams);
+        self.pools.store(Arc::new(next));
+    }
+
+    /// Refreshes service discovery & active HTTP health checks for a single route.
+    pub async fn refresh_route(&self, route: &RouteSpec) {
+        let Some(sd) = &route.effective_policy.routing.service_discovery else {
+            return;
+        };
+
+        let timeout = Duration::from_millis(sd.health_timeout_ms.unwrap_or(1500).max(100));
+        let candidates: Vec<UpstreamTarget> = match sd.mode {
+            ServiceDiscoveryMode::DnsA => {
+                let Some(host) = sd
+                    .service_host
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                else {
+                    return;
+                };
+                let scheme = sd
+                    .scheme
+                    .as_deref()
+                    .filter(|s| *s == "http" || *s == "https")
+                    .unwrap_or("http");
+                let port = sd
+                    .service_port
+                    .unwrap_or(if scheme == "https" { 443 } else { 80 });
+                let base_path = sd.base_path.as_deref().unwrap_or("");
+                let mut resolved = Vec::new();
+                if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                    let mut seen = std::collections::HashSet::new();
+                    for addr in addrs {
+                        let ip = addr.ip();
+                        if !seen.insert(ip) {
+                            continue;
+                        }
+                        let host_lit = match ip {
+                            std::net::IpAddr::V4(v4) => v4.to_string(),
+                            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+                        };
+                        resolved.push(UpstreamTarget {
+                            url: format!("{scheme}://{host_lit}:{port}{base_path}"),
+                            weight: 1,
+                        });
+                    }
+                }
+                if resolved.is_empty() {
+                    return;
+                }
+                resolved
+            }
+            ServiceDiscoveryMode::ActiveHealth => route.effective_policy.routing.upstreams.clone(),
+        };
+
+        let health_path = sd.health_check_path.as_deref().map(str::trim);
+        let should_probe = sd.mode == ServiceDiscoveryMode::ActiveHealth
+            || health_path.is_some_and(|p| !p.is_empty());
+
+        let healthy = if should_probe {
+            let probe_path = health_path.filter(|p| !p.is_empty()).unwrap_or("/health");
+            let mut ok_targets = Vec::new();
+            for target in candidates {
+                let probe_url = format!(
+                    "{}/{}",
+                    target.url.trim_end_matches('/'),
+                    probe_path.trim_start_matches('/')
+                );
+                match self
+                    .http_client
+                    .get(&probe_url)
+                    .timeout(timeout)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        ok_targets.push(target);
+                    }
+                    Ok(resp) => {
+                        warn!(
+                            route_id = %route.route_id,
+                            upstream = %target.url,
+                            status = resp.status().as_u16(),
+                            "service discovery active health check returned non-2xx"
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            route_id = %route.route_id,
+                            upstream = %target.url,
+                            error = %err,
+                            "service discovery active health check failed"
+                        );
+                    }
+                }
+            }
+            ok_targets
+        } else {
+            candidates
+        };
+
+        self.set_discovered_upstreams(&route.route_id, healthy);
+    }
+
+    /// Refreshes all routes in the active snapshot that configure `service_discovery`.
+    pub async fn refresh_all(&self, state: &SharedGatewayState) -> Duration {
+        let snapshot = state.load_full();
+        let mut min_interval_secs: u64 = 10;
+        for route in &snapshot.snapshot.routes {
+            if let Some(sd) = &route.effective_policy.routing.service_discovery {
+                if let Some(interval) = sd.refresh_interval_secs {
+                    min_interval_secs = min_interval_secs.min(interval.max(1));
+                }
+                self.refresh_route(route).await;
+            }
+        }
+        Duration::from_secs(min_interval_secs)
+    }
+}
+
+/// Pingora background service periodically refreshing `ServiceDiscoveryRegistry`.
+pub struct ServiceDiscoveryService {
+    state: SharedGatewayState,
+    registry: Arc<ServiceDiscoveryRegistry>,
+}
+
+impl ServiceDiscoveryService {
+    pub fn new(state: SharedGatewayState, registry: Arc<ServiceDiscoveryRegistry>) -> Self {
+        Self { state, registry }
+    }
+}
+
+#[async_trait]
+impl BackgroundService for ServiceDiscoveryService {
+    async fn start(&self, mut shutdown: ShutdownWatch) {
+        info!("starting background service discovery & active health check loop");
+        loop {
+            let next_sleep = self.registry.refresh_all(&self.state).await;
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    info!("service discovery background loop shutting down");
+                    break;
+                }
+                _ = tokio::time::sleep(next_sleep) => {}
+            }
+        }
+    }
 }
 
 /// Returns `true` if `req` is eligible for automatic retries (idempotent HTTP

@@ -1,9 +1,11 @@
 use crate::config::{
     ConditionOperator, ConditionSource, LoadBalancerAlgorithm, OutboundAuthConfig,
     OutboundAuthType, PathRewriteConfig, RouteSpec, RoutingCondition, RoutingConditionMatch,
-    RoutingPolicy, RoutingStrategy, UpstreamTarget,
+    RoutingPolicy, RoutingStrategy, StickyKeyBy, TrafficSplitPolicy, UpstreamTarget,
 };
-use crate::pipeline::resilience::{backoff_duration, CircuitBreakerRegistry};
+use crate::pipeline::resilience::{
+    backoff_duration, CircuitBreakerRegistry, ServiceDiscoveryRegistry, UpstreamConnectionTracker,
+};
 use crate::variables::VariableContext;
 use base64::Engine;
 use http::Uri;
@@ -134,15 +136,8 @@ pub fn select_upstream_for_request<'a>(
     sequence: usize,
     var_ctx: Option<&VariableContext<'_>>,
 ) -> Result<&'a UpstreamTarget, RoutingError> {
-    if let Some(conditions) = &policy.conditions {
-        for cond in conditions {
-            if condition_matches(cond, sequence, var_ctx) && !cond.upstreams.is_empty() {
-                return select_upstream_from_pool(route_id, policy, &cond.upstreams, sequence);
-            }
-        }
-    }
-
-    select_upstream_from_pool(route_id, policy, &policy.upstreams, sequence)
+    let pool = resolve_candidate_pool(policy, sequence, var_ctx);
+    select_upstream_from_pool(route_id, policy, pool, sequence)
 }
 
 fn condition_matches(
@@ -227,6 +222,16 @@ fn select_upstream_from_pool<'a>(
     pool: &'a [UpstreamTarget],
     sequence: usize,
 ) -> Result<&'a UpstreamTarget, RoutingError> {
+    select_upstream_from_pool_with_conn(route_id, policy, pool, sequence, None)
+}
+
+fn select_upstream_from_pool_with_conn<'a>(
+    route_id: &str,
+    policy: &'a RoutingPolicy,
+    pool: &'a [UpstreamTarget],
+    sequence: usize,
+    conn_tracker: Option<&UpstreamConnectionTracker>,
+) -> Result<&'a UpstreamTarget, RoutingError> {
     if pool.is_empty() {
         return Err(RoutingError::NoUpstreams {
             route_id: route_id.to_string(),
@@ -245,12 +250,108 @@ fn select_upstream_from_pool<'a>(
                     let idx = sequence % pool.len();
                     Ok(&pool[idx])
                 }
-                Some(LoadBalancerAlgorithm::WeightedRoundRobin)
-                | Some(LoadBalancerAlgorithm::LeastConn)
-                | None => select_weighted_round_robin(pool, sequence),
+                Some(LoadBalancerAlgorithm::LeastConn) => match conn_tracker {
+                    Some(tracker) => Ok(select_least_connections(pool, sequence, tracker)),
+                    None => select_weighted_round_robin(pool, sequence),
+                },
+                Some(LoadBalancerAlgorithm::WeightedRoundRobin) | None => {
+                    select_weighted_round_robin(pool, sequence)
+                }
             }
         }
     }
+}
+
+/// Selects the upstream with the lowest active in-flight load ratio
+/// (`in_flight / weight`), rotating start offset by `sequence` to break ties evenly.
+pub fn select_least_connections<'a>(
+    upstreams: &'a [UpstreamTarget],
+    sequence: usize,
+    tracker: &UpstreamConnectionTracker,
+) -> &'a UpstreamTarget {
+    let len = upstreams.len();
+    let start = sequence % len;
+    let mut best_idx = start;
+    let mut best_in_flight = u128::try_from(tracker.in_flight(&upstreams[start].url)).unwrap_or(0);
+    let mut best_weight = u128::from(upstreams[start].weight.max(1));
+
+    for offset in 1..len {
+        let idx = (start + offset) % len;
+        let cand = &upstreams[idx];
+        let cand_in_flight = u128::try_from(tracker.in_flight(&cand.url)).unwrap_or(0);
+        let cand_weight = u128::from(cand.weight.max(1));
+        if cand_in_flight * best_weight < best_in_flight * cand_weight {
+            best_idx = idx;
+            best_in_flight = cand_in_flight;
+            best_weight = cand_weight;
+        }
+    }
+
+    &upstreams[best_idx]
+}
+
+fn fnv1a_hash64(input: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Selects a weighted traffic-split variant deterministically when `sticky_by`
+/// is configured (`HEADER`, `CONSUMER`, `IP`) or by `sequence` otherwise.
+pub fn select_traffic_split<'a>(
+    split: &'a TrafficSplitPolicy,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+) -> Option<(&'a str, &'a [UpstreamTarget])> {
+    if split.splits.is_empty() {
+        return None;
+    }
+    let total_weight: u64 = split
+        .splits
+        .iter()
+        .map(|v| u64::from(v.weight.max(1)))
+        .sum();
+    if total_weight == 0 {
+        let first = &split.splits[0];
+        return Some((first.name.as_str(), first.upstreams.as_slice()));
+    }
+
+    let sticky_key: Option<String> = match (split.sticky_by.unwrap_or_default(), var_ctx) {
+        (StickyKeyBy::Header, Some(ctx)) => split
+            .sticky_header
+            .as_deref()
+            .filter(|h| !h.trim().is_empty())
+            .and_then(|h| {
+                ctx.headers.iter().find_map(|(k, v)| {
+                    if k.as_str().eq_ignore_ascii_case(h) {
+                        v.to_str().ok().map(ToString::to_string)
+                    } else {
+                        None
+                    }
+                })
+            }),
+        (StickyKeyBy::Consumer, Some(ctx)) => ctx.auth.map(|a| a.application_id.clone()),
+        (StickyKeyBy::Ip, Some(ctx)) => ctx.client_ip.map(|ip| ip.to_string()),
+        _ => None,
+    };
+
+    let slot = match sticky_key.as_deref().filter(|s| !s.is_empty()) {
+        Some(key) => fnv1a_hash64(key) % total_weight,
+        None => (sequence as u64) % total_weight,
+    };
+
+    let mut cumulative: u64 = 0;
+    for variant in &split.splits {
+        cumulative = cumulative.saturating_add(u64::from(variant.weight.max(1)));
+        if slot < cumulative {
+            return Some((variant.name.as_str(), variant.upstreams.as_slice()));
+        }
+    }
+    let first = &split.splits[0];
+    Some((first.name.as_str(), first.upstreams.as_slice()))
 }
 
 fn select_weighted_round_robin(
@@ -302,16 +403,27 @@ pub fn build_http_peer_for_request(
 }
 
 /// Builds a configured Pingora [`HttpPeer`] with exponential retry backoff,
-/// passive circuit-breaker filtering, and failover away from previously failed
-/// upstreams on retry attempts.
-pub async fn build_http_peer_resilient(
+/// passive circuit-breaker filtering, failover, weighted Traffic Splitting,
+/// true Least-Connections selection, and active Service Discovery pools.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_http_peer_resilient_full(
     route: &RouteSpec,
     sequence: usize,
     var_ctx: Option<&VariableContext<'_>>,
     circuit_breaker: &CircuitBreakerRegistry,
+    conn_tracker: Option<&UpstreamConnectionTracker>,
+    discovery: Option<&ServiceDiscoveryRegistry>,
     failed_upstreams: &[String],
     retry_attempt: u32,
-) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
+) -> Result<
+    (
+        Box<HttpPeer>,
+        UpstreamTarget,
+        UpstreamEndpoint,
+        Option<String>,
+    ),
+    Box<Error>,
+> {
     let policy = &route.effective_policy.routing;
     if retry_attempt > 0 {
         if let Some(retry_cfg) = &policy.retry {
@@ -322,14 +434,22 @@ pub async fn build_http_peer_resilient(
         }
     }
 
-    let pool = resolve_candidate_pool(policy, sequence, var_ctx);
+    let (pool, split_variant) =
+        resolve_candidate_pool_full(&route.route_id, policy, sequence, var_ctx, discovery);
+    if pool.is_empty() {
+        return Err(Error::explain(
+            ErrorType::ConnectError,
+            "no healthy upstream endpoints available from service discovery",
+        ));
+    }
+
     let healthy_pool: Vec<UpstreamTarget> = match &policy.circuit_breaker {
         Some(cb_policy) => pool
             .iter()
             .filter(|u| circuit_breaker.allow_request(&u.url, cb_policy))
             .cloned()
             .collect(),
-        None => pool.to_vec(),
+        None => pool,
     };
 
     if healthy_pool.is_empty() {
@@ -354,11 +474,70 @@ pub async fn build_http_peer_resilient(
         healthy_pool
     };
 
-    let target = select_upstream_from_pool(&route.route_id, policy, &preferred_pool, sequence)
-        .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?
-        .clone();
+    let target = select_upstream_from_pool_with_conn(
+        &route.route_id,
+        policy,
+        &preferred_pool,
+        sequence,
+        conn_tracker,
+    )
+    .map_err(|err| Error::explain(ErrorType::InternalError, err.to_string()))?
+    .clone();
 
-    build_peer_from_target(&target, policy)
+    let (peer, chosen, endpoint) = build_peer_from_target(&target, policy)?;
+    Ok((peer, chosen, endpoint, split_variant))
+}
+
+/// Backward-compatible wrapper around [`build_http_peer_resilient_full`].
+pub async fn build_http_peer_resilient(
+    route: &RouteSpec,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+    circuit_breaker: &CircuitBreakerRegistry,
+    failed_upstreams: &[String],
+    retry_attempt: u32,
+) -> Result<(Box<HttpPeer>, UpstreamTarget, UpstreamEndpoint), Box<Error>> {
+    let (peer, target, endpoint, _) = build_http_peer_resilient_full(
+        route,
+        sequence,
+        var_ctx,
+        circuit_breaker,
+        None,
+        None,
+        failed_upstreams,
+        retry_attempt,
+    )
+    .await?;
+    Ok((peer, target, endpoint))
+}
+
+fn resolve_candidate_pool_full(
+    route_id: &str,
+    policy: &RoutingPolicy,
+    sequence: usize,
+    var_ctx: Option<&VariableContext<'_>>,
+    discovery: Option<&ServiceDiscoveryRegistry>,
+) -> (Vec<UpstreamTarget>, Option<String>) {
+    if let Some(conditions) = &policy.conditions {
+        for cond in conditions {
+            if condition_matches(cond, sequence, var_ctx) && !cond.upstreams.is_empty() {
+                return (cond.upstreams.clone(), None);
+            }
+        }
+    }
+    if let Some(split) = &policy.traffic_split {
+        if let Some((variant_name, upstreams)) = select_traffic_split(split, sequence, var_ctx) {
+            if !upstreams.is_empty() {
+                return (upstreams.to_vec(), Some(variant_name.to_string()));
+            }
+        }
+    }
+    if policy.service_discovery.is_some() {
+        if let Some(discovered) = discovery.and_then(|reg| reg.get_discovered_upstreams(route_id)) {
+            return (discovered, None);
+        }
+    }
+    (policy.upstreams.clone(), None)
 }
 
 fn resolve_candidate_pool<'a>(
@@ -370,6 +549,13 @@ fn resolve_candidate_pool<'a>(
         for cond in conditions {
             if condition_matches(cond, sequence, var_ctx) && !cond.upstreams.is_empty() {
                 return &cond.upstreams;
+            }
+        }
+    }
+    if let Some(split) = &policy.traffic_split {
+        if let Some((_, upstreams)) = select_traffic_split(split, sequence, var_ctx) {
+            if !upstreams.is_empty() {
+                return upstreams;
             }
         }
     }
@@ -752,6 +938,8 @@ mod tests {
             outbound_auth: None,
             retry: None,
             circuit_breaker: None,
+            traffic_split: None,
+            service_discovery: None,
             upstreams: upstreams.clone(),
         };
         for seq in 0..8 {
@@ -770,6 +958,8 @@ mod tests {
             outbound_auth: None,
             retry: None,
             circuit_breaker: None,
+            traffic_split: None,
+            service_discovery: None,
             upstreams,
         };
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -798,6 +988,8 @@ mod tests {
                 outbound_auth: None,
                 retry: None,
                 circuit_breaker: None,
+                traffic_split: None,
+                service_discovery: None,
                 upstreams: vec![UpstreamTarget {
                     url: "http://127.0.0.1:9000/base".to_string(),
                     weight: 1,
@@ -854,6 +1046,8 @@ mod tests {
                 outbound_auth: None,
                 retry: None,
                 circuit_breaker: None,
+                traffic_split: None,
+                service_discovery: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{upstream_addr}"),
                     weight: 1,
@@ -911,6 +1105,8 @@ mod tests {
                     outbound_auth: None,
                     retry: None,
                     circuit_breaker: None,
+                    traffic_split: None,
+                    service_discovery: None,
                     upstreams: vec![
                         UpstreamTarget {
                             url: format!("http://{u1_addr}"),
@@ -938,6 +1134,8 @@ mod tests {
                     outbound_auth: None,
                     retry: None,
                     circuit_breaker: None,
+                    traffic_split: None,
+                    service_discovery: None,
                     upstreams: vec![UpstreamTarget {
                         url: format!("http://{slow_addr}"),
                         weight: 1,
@@ -1071,6 +1269,8 @@ mod tests {
             outbound_auth: None,
             retry: None,
             circuit_breaker: None,
+            traffic_split: None,
+            service_discovery: None,
             upstreams: vec![UpstreamTarget {
                 url: "http://default:8080".to_string(),
                 weight: 1,
@@ -1273,6 +1473,8 @@ mod tests {
                 outbound_auth: Some(outbound_auth.clone()),
                 retry: None,
                 circuit_breaker: None,
+                traffic_split: None,
+                service_discovery: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{primary_addr}"),
                     weight: 1,
@@ -1405,6 +1607,8 @@ mod tests {
                         retry_non_idempotent_with_header: None,
                     }),
                     circuit_breaker: None,
+                    traffic_split: None,
+                    service_discovery: None,
                     upstreams: vec![
                         UpstreamTarget {
                             url: format!("http://{addr_a}"),
@@ -1438,6 +1642,8 @@ mod tests {
                         retry_non_idempotent_with_header: None,
                     }),
                     circuit_breaker: None,
+                    traffic_split: None,
+                    service_discovery: None,
                     upstreams: vec![
                         UpstreamTarget {
                             url: format!("http://{addr_a}"),
@@ -1469,6 +1675,8 @@ mod tests {
                         open_duration_ms: 150,
                         half_open_max_requests: Some(1),
                     }),
+                    traffic_split: None,
+                    service_discovery: None,
                     upstreams: vec![UpstreamTarget {
                         url: format!("http://{addr_a}"),
                         weight: 1,
@@ -1598,6 +1806,8 @@ mod tests {
                 outbound_auth: None,
                 retry: None,
                 circuit_breaker: None,
+                traffic_split: None,
+                service_discovery: None,
                 upstreams: vec![UpstreamTarget {
                     url: format!("http://{ws_addr}"),
                     weight: 1,
@@ -1656,6 +1866,327 @@ mod tests {
             full.contains("echo:hello-ws"),
             "expected tunneled WebSocket echo payload in: {full}"
         );
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[test]
+    fn traffic_split_least_conn_and_discovery_selects_sticky_variants_and_least_loaded() {
+        use crate::config::{StickyKeyBy, TrafficSplitPolicy, TrafficSplitVariant};
+
+        // 1) Weighted traffic splitting with sticky HEADER
+        let split_policy = TrafficSplitPolicy {
+            sticky_by: Some(StickyKeyBy::Header),
+            sticky_header: Some("X-User-Id".to_string()),
+            splits: vec![
+                TrafficSplitVariant {
+                    name: "v1".to_string(),
+                    weight: 70,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://127.0.0.1:9101".to_string(),
+                        weight: 1,
+                    }],
+                },
+                TrafficSplitVariant {
+                    name: "v2".to_string(),
+                    weight: 20,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://127.0.0.1:9102".to_string(),
+                        weight: 1,
+                    }],
+                },
+                TrafficSplitVariant {
+                    name: "v3".to_string(),
+                    weight: 10,
+                    upstreams: vec![UpstreamTarget {
+                        url: "http://127.0.0.1:9103".to_string(),
+                        weight: 1,
+                    }],
+                },
+            ],
+        };
+
+        let mut h_user = http::HeaderMap::new();
+        h_user.insert("x-user-id", "user-alpha-42".parse().expect("hdr"));
+        let empty_params = HashMap::new();
+        let var_ctx = VariableContext::new("req-1", None, &h_user, None, &empty_params, None);
+
+        // Same sticky header always maps to the exact same variant across different sequences
+        let (first_variant, _) =
+            select_traffic_split(&split_policy, 0, Some(&var_ctx)).expect("split");
+        for seq in 1..25 {
+            let (variant, _) =
+                select_traffic_split(&split_policy, seq, Some(&var_ctx)).expect("split");
+            assert_eq!(variant, first_variant);
+        }
+
+        // Non-sticky distribution across 100 sequential calls matches 70/20/10 weights
+        let non_sticky = TrafficSplitPolicy {
+            sticky_by: Some(StickyKeyBy::None),
+            sticky_header: None,
+            splits: split_policy.splits.clone(),
+        };
+        let mut counts = HashMap::<String, usize>::new();
+        for seq in 0..100 {
+            let (v, _) = select_traffic_split(&non_sticky, seq, None).expect("split");
+            *counts.entry(v.to_string()).or_insert(0) += 1;
+        }
+        assert_eq!(counts.get("v1").copied(), Some(70));
+        assert_eq!(counts.get("v2").copied(), Some(20));
+        assert_eq!(counts.get("v3").copied(), Some(10));
+
+        // 2) True Least-Connections selects the least-loaded upstream & drops guard cleanly
+        let tracker = UpstreamConnectionTracker::default();
+        let pool = vec![
+            UpstreamTarget {
+                url: "http://127.0.0.1:9201".to_string(),
+                weight: 1,
+            },
+            UpstreamTarget {
+                url: "http://127.0.0.1:9202".to_string(),
+                weight: 1,
+            },
+        ];
+
+        let g1 = tracker.acquire("http://127.0.0.1:9201");
+        let g2 = tracker.acquire("http://127.0.0.1:9201");
+        assert_eq!(tracker.in_flight("http://127.0.0.1:9201"), 2);
+        assert_eq!(tracker.in_flight("http://127.0.0.1:9202"), 0);
+
+        // Must pick 9202 regardless of sequence offset
+        for seq in 0..4 {
+            let chosen = select_least_connections(&pool, seq, &tracker);
+            assert_eq!(chosen.url, "http://127.0.0.1:9202");
+        }
+
+        drop(g1);
+        drop(g2);
+        assert_eq!(tracker.in_flight("http://127.0.0.1:9201"), 0);
+    }
+
+    #[tokio::test]
+    async fn traffic_split_least_conn_and_discovery_routes_with_header_and_active_health() {
+        use crate::config::{
+            ServiceDiscoveryMode, ServiceDiscoveryPolicy, StickyKeyBy, TrafficSplitPolicy,
+            TrafficSplitVariant,
+        };
+
+        // Spawn v1 & v2 upstreams for sticky traffic splitting
+        let (v1_addr, _) = spawn_mock_http_server("v1-body", Duration::ZERO).await;
+        let (v2_addr, _) = spawn_mock_http_server("v2-body", Duration::ZERO).await;
+
+        // Spawn one healthy HTTP upstream (/health -> 200) and one unhealthy (/health -> 503)
+        let healthy_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let healthy_addr = healthy_listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = healthy_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 2048];
+                    let _ = socket.read(&mut buf).await;
+                    let body = "healthy-node";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let unhealthy_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let unhealthy_addr = unhealthy_listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = unhealthy_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 2048];
+                    let _ = socket.read(&mut buf).await;
+                    let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let split_route = make_route(
+            "rt_split",
+            HttpMethod::Get,
+            "/v1/split",
+            RoutingPolicy {
+                strategy: RoutingStrategy::LoadBalancer,
+                algorithm: Some(LoadBalancerAlgorithm::LeastConn),
+                connect_timeout_ms: 1000,
+                read_timeout_ms: 2000,
+                strip_prefix: None,
+                path_rewrite: None,
+                conditions: None,
+                outbound_auth: None,
+                retry: None,
+                circuit_breaker: None,
+                traffic_split: Some(TrafficSplitPolicy {
+                    sticky_by: Some(StickyKeyBy::Header),
+                    sticky_header: Some("X-Canary-Key".to_string()),
+                    splits: vec![
+                        TrafficSplitVariant {
+                            name: "v1".to_string(),
+                            weight: 50,
+                            upstreams: vec![UpstreamTarget {
+                                url: format!("http://{v1_addr}"),
+                                weight: 1,
+                            }],
+                        },
+                        TrafficSplitVariant {
+                            name: "v2".to_string(),
+                            weight: 50,
+                            upstreams: vec![UpstreamTarget {
+                                url: format!("http://{v2_addr}"),
+                                weight: 1,
+                            }],
+                        },
+                    ],
+                }),
+                service_discovery: None,
+                upstreams: vec![UpstreamTarget {
+                    url: format!("http://{v1_addr}"),
+                    weight: 1,
+                }],
+            },
+        );
+
+        let discovery_route = make_route(
+            "rt_discovery",
+            HttpMethod::Get,
+            "/v1/discovered",
+            RoutingPolicy {
+                strategy: RoutingStrategy::LoadBalancer,
+                algorithm: Some(LoadBalancerAlgorithm::RoundRobin),
+                connect_timeout_ms: 1000,
+                read_timeout_ms: 2000,
+                strip_prefix: None,
+                path_rewrite: None,
+                conditions: None,
+                outbound_auth: None,
+                retry: None,
+                circuit_breaker: None,
+                traffic_split: None,
+                service_discovery: Some(ServiceDiscoveryPolicy {
+                    mode: ServiceDiscoveryMode::ActiveHealth,
+                    service_host: None,
+                    service_port: None,
+                    scheme: None,
+                    base_path: None,
+                    health_check_path: Some("/health".to_string()),
+                    refresh_interval_secs: Some(5),
+                    health_timeout_ms: Some(1000),
+                }),
+                upstreams: vec![
+                    UpstreamTarget {
+                        url: format!("http://{unhealthy_addr}"),
+                        weight: 1,
+                    },
+                    UpstreamTarget {
+                        url: format!("http://{healthy_addr}"),
+                        weight: 1,
+                    },
+                ],
+            },
+        );
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "9".repeat(64)),
+            generated_at: "2026-12-16T23:40:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![split_route, discovery_route],
+            applications: HashMap::new(),
+        };
+
+        let runtime = GatewayRuntimeState::from_snapshot(snapshot).expect("runtime");
+        let shared = new_shared_state(runtime);
+        let proxy = GatewayProxy::new(Arc::clone(&shared));
+        // Run one immediate active health check refresh on the discovery registry
+        proxy.discovery_registry().refresh_all(&shared).await;
+        let discovered = proxy
+            .discovery_registry()
+            .get_discovered_upstreams("rt_discovery")
+            .expect("discovered pool");
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].url, format!("http://{healthy_addr}"));
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("proxy addr");
+        let app = Arc::new(http_proxy(&Arc::new(ServerConf::default()), proxy));
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            use pingora::apps::HttpServerApp;
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => break,
+                    accept_res = proxy_listener.accept() => {
+                        let Ok((stream, _)) = accept_res else { break; };
+                        let app_clone = Arc::clone(&app);
+                        let rx_clone = shutdown_rx.clone();
+                        tokio::spawn(async move {
+                            let l4 = L4Stream::from(stream);
+                            let mut session = ServerSession::new_http1(Box::new(l4));
+                            session.set_keepalive(None);
+                            let _ = app_clone.process_new_http(session, &rx_clone).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        async fn send_raw_bytes(addr: SocketAddr, raw_req: &str) -> (u16, String, String) {
+            let mut stream = tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("connect to proxy");
+            stream
+                .write_all(raw_req.as_bytes())
+                .await
+                .expect("write request");
+            let mut raw_resp = Vec::new();
+            stream
+                .read_to_end(&mut raw_resp)
+                .await
+                .expect("read response");
+            let resp_str = String::from_utf8_lossy(&raw_resp).into_owned();
+            let (head, body) = resp_str.split_once("\r\n\r\n").expect("http separator");
+            let status_code = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status");
+            (status_code, head.to_string(), body.to_string())
+        }
+
+        // 1) Sticky Traffic Split emits X-Traffic-Split header and pins same key to same version
+        let split_req = "GET /v1/split HTTP/1.1\r\nHost: localhost\r\nX-Canary-Key: tenant-sticky-1\r\nConnection: close\r\n\r\n";
+        let (s1, h1, b1) = send_raw_bytes(proxy_addr, split_req).await;
+        assert_eq!(s1, 200);
+        let lower_h1 = h1.to_ascii_lowercase();
+        assert!(
+            lower_h1.contains("x-traffic-split: v1") || lower_h1.contains("x-traffic-split: v2")
+        );
+        let (s2, _h2, b2) = send_raw_bytes(proxy_addr, split_req).await;
+        assert_eq!(s2, 200);
+        assert_eq!(b1, b2);
+
+        // 2) Active Service Discovery routes 100% of calls to healthy_addr (skipping 503 unhealthy_addr)
+        for _ in 0..4 {
+            let (sd, _, bd) = send_http_request(proxy_addr, "GET", "/v1/discovered").await;
+            assert_eq!(sd, 200);
+            assert_eq!(bd, "healthy-node");
+        }
 
         let _ = shutdown_tx.send(true);
     }

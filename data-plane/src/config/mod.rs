@@ -772,6 +772,67 @@ impl CircuitBreakerPolicy {
     }
 }
 
+/// Stickiness key selector for Stage 5 Weighted Traffic Splitting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StickyKeyBy {
+    #[default]
+    #[serde(rename = "NONE")]
+    None,
+    #[serde(rename = "HEADER")]
+    Header,
+    #[serde(rename = "CONSUMER")]
+    Consumer,
+    #[serde(rename = "IP")]
+    Ip,
+}
+
+/// One named version/variant target inside Stage 5 `routing.traffic_split`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficSplitVariant {
+    pub name: String,
+    pub weight: u32,
+    pub upstreams: Vec<UpstreamTarget>,
+}
+
+/// Stage 5 multi-version weighted Traffic Splitting configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficSplitPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_by: Option<StickyKeyBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_header: Option<String>,
+    pub splits: Vec<TrafficSplitVariant>,
+}
+
+/// Mode for Stage 5 active Service Discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServiceDiscoveryMode {
+    #[serde(rename = "DNS_A")]
+    DnsA,
+    #[serde(rename = "ACTIVE_HEALTH")]
+    ActiveHealth,
+}
+
+/// Stage 5 Service Discovery & Active HTTP Health Check configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceDiscoveryPolicy {
+    pub mode: ServiceDiscoveryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_check_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_timeout_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingPolicy {
     pub strategy: RoutingStrategy,
@@ -789,6 +850,10 @@ pub struct RoutingPolicy {
     pub retry: Option<RetryPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breaker: Option<CircuitBreakerPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_split: Option<TrafficSplitPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_discovery: Option<ServiceDiscoveryPolicy>,
     pub upstreams: Vec<UpstreamTarget>,
 }
 
@@ -805,6 +870,8 @@ impl Default for RoutingPolicy {
             outbound_auth: None,
             retry: None,
             circuit_breaker: None,
+            traffic_split: None,
+            service_discovery: None,
             upstreams: Vec::new(),
         }
     }
@@ -915,6 +982,59 @@ impl RoutingPolicy {
                 if half_open < 1 {
                     return Err(ConfigError::Validation(format!(
                         "route '{route_id}' routing.circuit_breaker.half_open_max_requests must be >= 1"
+                    )));
+                }
+            }
+        }
+        if let Some(split) = &self.traffic_split {
+            if split.splits.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' routing.traffic_split.splits must not be empty"
+                )));
+            }
+            for (idx, variant) in split.splits.iter().enumerate() {
+                if variant.name.trim().is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.traffic_split.splits[{idx}].name must not be empty"
+                    )));
+                }
+                if variant.weight < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.traffic_split.splits[{idx}].weight must be >= 1"
+                    )));
+                }
+                if variant.upstreams.is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.traffic_split.splits[{idx}].upstreams must not be empty"
+                    )));
+                }
+                for upstream in &variant.upstreams {
+                    validate_upstream_target(route_id, upstream)?;
+                }
+            }
+        }
+        if let Some(sd) = &self.service_discovery {
+            if sd.mode == ServiceDiscoveryMode::DnsA
+                && sd
+                    .service_host
+                    .as_deref()
+                    .is_none_or(|h| h.trim().is_empty())
+            {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' routing.service_discovery.service_host is required for DNS_A mode"
+                )));
+            }
+            if let Some(interval) = sd.refresh_interval_secs {
+                if interval < 1 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.service_discovery.refresh_interval_secs must be >= 1"
+                    )));
+                }
+            }
+            if let Some(timeout) = sd.health_timeout_ms {
+                if timeout < 100 {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' routing.service_discovery.health_timeout_ms must be >= 100"
                     )));
                 }
             }

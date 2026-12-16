@@ -1,5 +1,6 @@
 use gateway_data_plane::config::state::load_initial_state;
 use gateway_data_plane::config::sync::{ConfigSyncConfig, ConfigSyncService};
+use gateway_data_plane::pipeline::resilience::ServiceDiscoveryService;
 use gateway_data_plane::pipeline::GatewayProxy;
 use gateway_data_plane::telemetry::metrics::{
     admin_addr_from_env, AdminMetricsService, GatewayMetrics,
@@ -80,6 +81,11 @@ fn main() {
         redis_url,
         "gw",
     );
+
+    server.add_service(background_service(
+        "service-discovery",
+        ServiceDiscoveryService::new(Arc::clone(&shared_state), proxy.discovery_registry()),
+    ));
 
     server.add_service(background_service(
         "admin-metrics",

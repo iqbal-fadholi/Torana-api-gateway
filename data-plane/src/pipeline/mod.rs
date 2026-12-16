@@ -19,13 +19,16 @@ use crate::pipeline::request_transform::{
     apply_query_processing, apply_request_processing, build_mock_response, send_mock_response,
     validate_json_body_fields, validate_request_parameters,
 };
-use crate::pipeline::resilience::{can_retry_request, is_retryable_error, CircuitBreakerRegistry};
+use crate::pipeline::resilience::{
+    can_retry_request, is_retryable_error, CircuitBreakerRegistry, InFlightGuard,
+    ServiceDiscoveryRegistry, UpstreamConnectionTracker,
+};
 use crate::pipeline::response_transform::{
     apply_response_processing_with_ctx, build_cors_preflight_response,
     collect_response_mask_fields, mask_json_response_bytes, send_cors_preflight_response,
 };
 use crate::pipeline::routing::{
-    apply_outbound_auth, build_http_peer_resilient, is_websocket_upgrade,
+    apply_outbound_auth, build_http_peer_resilient_full, is_websocket_upgrade,
     prepare_websocket_upstream_headers, rewrite_upstream_path_full, UpstreamEndpoint,
 };
 use crate::pipeline::threat_guard::{
@@ -88,6 +91,8 @@ pub struct RequestCtx {
     pub final_status: u16,
     pub selected_upstream: Option<UpstreamTarget>,
     pub selected_endpoint: Option<UpstreamEndpoint>,
+    pub traffic_split_variant: Option<String>,
+    pub in_flight_guard: Option<InFlightGuard>,
     pub retry_attempt: u32,
     pub failed_upstreams: Vec<String>,
     pub attempt_recorded_cb: bool,
@@ -102,6 +107,8 @@ pub struct GatewayProxy {
     redis: Arc<RedisTrafficClient>,
     redis_key_prefix: String,
     circuit_breaker: Arc<CircuitBreakerRegistry>,
+    conn_tracker: Arc<UpstreamConnectionTracker>,
+    discovery: Arc<ServiceDiscoveryRegistry>,
 }
 
 impl GatewayProxy {
@@ -144,6 +151,8 @@ impl GatewayProxy {
             redis: Arc::new(RedisTrafficClient::new(redis_url)),
             redis_key_prefix: redis_key_prefix.into(),
             circuit_breaker: Arc::new(CircuitBreakerRegistry::default()),
+            conn_tracker: Arc::new(UpstreamConnectionTracker::default()),
+            discovery: Arc::new(ServiceDiscoveryRegistry::default()),
         }
     }
 
@@ -160,6 +169,16 @@ impl GatewayProxy {
     /// Returns a handle to the shared lock-free circuit breaker registry.
     pub fn circuit_breaker(&self) -> Arc<CircuitBreakerRegistry> {
         Arc::clone(&self.circuit_breaker)
+    }
+
+    /// Returns a handle to the shared lock-free in-flight connection tracker.
+    pub fn conn_tracker(&self) -> Arc<UpstreamConnectionTracker> {
+        Arc::clone(&self.conn_tracker)
+    }
+
+    /// Returns a handle to the shared lock-free service discovery registry.
+    pub fn discovery_registry(&self) -> Arc<ServiceDiscoveryRegistry> {
+        Arc::clone(&self.discovery)
     }
 
     fn handle_attempt_failure(&self, session: &Session, ctx: &mut RequestCtx, err: &mut Error) {
@@ -231,6 +250,8 @@ impl ProxyHttp for GatewayProxy {
             final_status: 500,
             selected_upstream: None,
             selected_endpoint: None,
+            traffic_split_variant: None,
+            in_flight_guard: None,
             retry_attempt: 0,
             failed_upstreams: Vec::new(),
             attempt_recorded_cb: false,
@@ -799,8 +820,10 @@ impl ProxyHttp for GatewayProxy {
         })?;
 
         ctx.attempt_recorded_cb = false;
+        // Release any previous attempt's in-flight slot before choosing the next peer.
+        ctx.in_flight_guard = None;
         let sequence = ctx.runtime.next_lb_sequence(&route.route_id);
-        let (peer, target, endpoint) = {
+        let (peer, target, endpoint, split_variant) = {
             let req_header = session.req_header();
             let var_ctx = VariableContext::new(
                 &ctx.request_id,
@@ -810,18 +833,22 @@ impl ProxyHttp for GatewayProxy {
                 &ctx.path_params,
                 ctx.auth_identity.as_ref(),
             );
-            build_http_peer_resilient(
+            build_http_peer_resilient_full(
                 route,
                 sequence,
                 Some(&var_ctx),
                 &self.circuit_breaker,
+                Some(&self.conn_tracker),
+                Some(&self.discovery),
                 &ctx.failed_upstreams,
                 ctx.retry_attempt,
             )
             .await?
         };
+        ctx.in_flight_guard = Some(self.conn_tracker.acquire(&target.url));
         ctx.selected_upstream = Some(target);
         ctx.selected_endpoint = Some(endpoint);
+        ctx.traffic_split_variant = split_variant;
         Ok(peer)
     }
 
@@ -1039,6 +1066,9 @@ impl ProxyHttp for GatewayProxy {
         if let Some(delay) = ctx.throttle_delay_ms.filter(|&d| d > 0) {
             upstream_response.insert_header("X-Throttle-Delay-Ms", delay.to_string())?;
         }
+        if let Some(variant) = ctx.traffic_split_variant.as_deref() {
+            upstream_response.insert_header("X-Traffic-Split", variant)?;
+        }
 
         ctx.final_status = status;
 
@@ -1119,6 +1149,7 @@ impl ProxyHttp for GatewayProxy {
     }
 
     async fn logging(&self, session: &mut Session, e: Option<&Error>, ctx: &mut Self::CTX) {
+        ctx.in_flight_guard = None;
         self.metrics
             .record_request(ctx.final_status, ctx.started_at.elapsed());
 

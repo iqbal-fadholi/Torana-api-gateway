@@ -983,5 +983,67 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
         respect_cache_control: true,
       });
     });
+
+    it("compiles Stage 5 weighted traffic_split and service_discovery (M12-03)", () => {
+      const compiled = compileSnapshotFromInputs({
+        version: 46,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          {
+            id: "pol_rt_m12_03",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: {
+              strategy: "LOAD_BALANCER",
+              algorithm: "LEAST_CONN",
+              connect_timeout_ms: 1000,
+              read_timeout_ms: 2000,
+              upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }],
+              traffic_split: {
+                sticky_by: "HEADER",
+                sticky_header: "X-Canary-Key",
+                splits: [
+                  { name: "v1", weight: 80, upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }] },
+                  { name: "v2", weight: 20, upstreams: [{ url: "http://127.0.0.1:9002", weight: 1 }] },
+                ],
+              },
+              service_discovery: {
+                mode: "ACTIVE_HEALTH",
+                health_check_path: "/health",
+                refresh_interval_secs: 5,
+                health_timeout_ms: 1000,
+              },
+            },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        applications: [],
+        aliases: [
+          { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" },
+        ],
+      });
+
+      const rt = compiled.routes[0].effective_policy.routing;
+      expect(rt.algorithm).toBe("LEAST_CONN");
+      expect(rt.traffic_split).toEqual({
+        sticky_by: "HEADER",
+        sticky_header: "X-Canary-Key",
+        splits: [
+          { name: "v1", weight: 80, upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }] },
+          { name: "v2", weight: 20, upstreams: [{ url: "http://127.0.0.1:9002", weight: 1 }] },
+        ],
+      });
+      expect(rt.service_discovery).toEqual({
+        mode: "ACTIVE_HEALTH",
+        health_check_path: "/health",
+        refresh_interval_secs: 5,
+        health_timeout_ms: 1000,
+      });
+    });
   });
 });
