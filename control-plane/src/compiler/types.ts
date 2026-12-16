@@ -167,7 +167,19 @@ export interface RouteSpec {
     };
     traffic_monitoring?: {
       rate_limits?: Array<{ key_by: "APPLICATION" | "IP" | "GLOBAL"; limit: number; window_secs: number }>;
-      cache?: { enabled: boolean; ttl_secs: number };
+      throttling?: {
+        key_by: "APPLICATION" | "IP" | "GLOBAL";
+        soft_limit: number;
+        window_secs: number;
+        delay_ms: number;
+        max_delay_ms?: number;
+      };
+      cache?: {
+        enabled: boolean;
+        ttl_secs: number;
+        vary_headers?: string[];
+        respect_cache_control?: boolean;
+      };
       log_invocation?: { enabled: boolean; mask_fields?: string[] };
     };
     response_processing?: {

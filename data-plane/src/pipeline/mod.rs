@@ -32,8 +32,9 @@ use crate::pipeline::threat_guard::{
     check_request_headers, is_json_content_type, JsonDepthScanner,
 };
 use crate::pipeline::traffic::{
-    build_cache_key, enforce_global_rps_limit, enforce_rate_limits, send_cached_response,
-    AnalyticsEvent, CachedHttpResponse, RedisTrafficClient,
+    build_cache_key_with_vary, enforce_global_rps_limit, enforce_rate_limits, evaluate_throttling,
+    parse_request_cache_control, response_forbids_cache, send_cached_response, AnalyticsEvent,
+    CachedHttpResponse, RedisTrafficClient,
 };
 use crate::pipeline::transport::{enforce_transport_with_problem, https_required_problem};
 use crate::telemetry::metrics::GatewayMetrics;
@@ -74,7 +75,9 @@ pub struct RequestCtx {
     pub path_params: HashMap<String, String>,
     pub auth_identity: Option<AuthIdentity>,
     pub rate_limit_remaining: Option<u64>,
+    pub throttle_delay_ms: Option<u64>,
     pub cache_write_key: Option<(String, u64)>,
+    pub cache_respect_control: bool,
     pub pending_cache_status: Option<u16>,
     pub pending_cache_headers: Vec<(String, String)>,
     pub pending_cache_body: Vec<u8>,
@@ -215,7 +218,9 @@ impl ProxyHttp for GatewayProxy {
             path_params: HashMap::new(),
             auth_identity: None,
             rate_limit_remaining: None,
+            throttle_delay_ms: None,
             cache_write_key: None,
+            cache_respect_control: false,
             pending_cache_status: None,
             pending_cache_headers: Vec::new(),
             pending_cache_body: Vec::new(),
@@ -602,6 +607,28 @@ impl ProxyHttp for GatewayProxy {
             }
         }
 
+        // Stage 6 (Pre-Upstream): Adaptive Throttling (slow heavy callers down non-blockingly)
+        if let Some(throttle_cfg) = route
+            .effective_policy
+            .traffic_monitoring
+            .as_ref()
+            .and_then(|tm| tm.throttling.as_ref())
+        {
+            let delay_ms = evaluate_throttling(
+                &self.redis,
+                &self.redis_key_prefix,
+                &route.route_id,
+                throttle_cfg,
+                ctx.auth_identity.as_ref(),
+                ctx.client_ip,
+            )
+            .await;
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                ctx.throttle_delay_ms = Some(delay_ms);
+            }
+        }
+
         // Stage 4 (Short-Circuit): API Mocking
         if route.mock.enabled {
             let (mut header, mut body_bytes) = {
@@ -649,6 +676,9 @@ impl ProxyHttp for GatewayProxy {
                     }
                 }
             }
+            if let Some(delay) = ctx.throttle_delay_ms.filter(|&d| d > 0) {
+                header.insert_header("X-Throttle-Delay-Ms", delay.to_string())?;
+            }
             ctx.final_status = header.status.as_u16();
             send_mock_response(session, header, body_bytes).await?;
             return Ok(true);
@@ -667,21 +697,35 @@ impl ProxyHttp for GatewayProxy {
                 .and_then(|tm| tm.cache.as_ref())
             {
                 if cache_cfg.enabled && cache_cfg.ttl_secs > 0 {
-                    let cache_key =
-                        build_cache_key(&self.redis_key_prefix, &route.route_id, &path_and_query);
-                    if let Some(cached) = self.redis.get_cached_response(&cache_key).await {
-                        ctx.final_status = cached.status;
-                        self.metrics.record_cache_hit();
-                        send_cached_response(
-                            session,
-                            &cached,
-                            &ctx.request_id,
-                            ctx.rate_limit_remaining,
-                        )
-                        .await?;
-                        return Ok(true);
+                    let respect_cc = cache_cfg.respect_cache_control.unwrap_or(false);
+                    let (bypass_lookup, forbid_store) =
+                        parse_request_cache_control(&session.req_header().headers, respect_cc);
+                    let cache_key = build_cache_key_with_vary(
+                        &self.redis_key_prefix,
+                        &route.route_id,
+                        &path_and_query,
+                        &session.req_header().headers,
+                        cache_cfg.vary_headers.as_deref(),
+                    );
+                    if !bypass_lookup {
+                        if let Some(cached) = self.redis.get_cached_response(&cache_key).await {
+                            ctx.final_status = cached.status;
+                            self.metrics.record_cache_hit();
+                            send_cached_response(
+                                session,
+                                &cached,
+                                &ctx.request_id,
+                                ctx.rate_limit_remaining,
+                                ctx.throttle_delay_ms,
+                            )
+                            .await?;
+                            return Ok(true);
+                        }
                     }
-                    ctx.cache_write_key = Some((cache_key, cache_cfg.ttl_secs));
+                    if !forbid_store {
+                        ctx.cache_write_key = Some((cache_key, cache_cfg.ttl_secs));
+                        ctx.cache_respect_control = respect_cc;
+                    }
                 }
             }
         }
@@ -992,12 +1036,17 @@ impl ProxyHttp for GatewayProxy {
         if let Some(remaining) = ctx.rate_limit_remaining {
             upstream_response.insert_header("X-RateLimit-Remaining", remaining.to_string())?;
         }
+        if let Some(delay) = ctx.throttle_delay_ms.filter(|&d| d > 0) {
+            upstream_response.insert_header("X-Throttle-Delay-Ms", delay.to_string())?;
+        }
 
         ctx.final_status = status;
 
         if ctx.cache_write_key.is_some() {
             upstream_response.insert_header("X-Cache", "MISS")?;
-            if (200..=299).contains(&status) {
+            let resp_forbids =
+                response_forbids_cache(&upstream_response.headers, ctx.cache_respect_control);
+            if (200..=299).contains(&status) && !resp_forbids {
                 let captured_headers = upstream_response
                     .headers
                     .iter()

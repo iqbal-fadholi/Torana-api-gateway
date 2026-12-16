@@ -674,6 +674,7 @@ mod tests {
                     },
                     traffic_monitoring: Some(TrafficMonitoringPolicy {
                         rate_limits: None,
+                        throttling: None,
                         cache: None,
                         log_invocation: Some(LogInvocationPolicy {
                             enabled: true,

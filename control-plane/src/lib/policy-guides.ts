@@ -541,6 +541,13 @@ export const FIELD_HELP_TOOLTIPS: Record<string, FieldHelpTooltip> = {
       "Validates required headers, query parameters, path/header/query types/regex/enums, allowed Content-Types, and required JSON body fields before hitting upstream (HTTP 400 RFC 7807 on failure).",
     example: "required_headers: [\"X-Tenant-Id\"], body_required_fields: [\"amount\", \"customer.email\"]",
   },
+  throttling: {
+    key: "throttling",
+    title: "Adaptive Throttling",
+    summary:
+      "Slows heavy callers down progressively (non-blocking async delay + X-Throttle-Delay-Ms header) once requests exceed soft_limit in window_secs, before hard 429 rate limits kick in.",
+    example: "soft_limit: 60, delay_ms: 100, max_delay_ms: 2000",
+  },
 };
 
 export function getStageGuide(stage: number): StagePolicyGuide {

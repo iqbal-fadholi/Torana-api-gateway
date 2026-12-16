@@ -915,5 +915,73 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
         body_required_fields: ["amount", "customer.email"],
       });
     });
+
+    it("compiles Stage 6 adaptive throttling and cache vary/cache-control (M12-02)", () => {
+      const compiled = compileSnapshotFromInputs({
+        version: 45,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          {
+            id: "pol_tm_m12_02",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 6,
+            policyType: "TRAFFIC_MONITORING",
+            configJson: {
+              throttling: {
+                key_by: "IP",
+                soft_limit: 20,
+                window_secs: 60,
+                delay_ms: 50,
+                max_delay_ms: 500,
+              },
+              cache: {
+                enabled: true,
+                ttl_secs: 45,
+                vary_headers: ["Accept-Language", "Accept-Encoding"],
+                respect_cache_control: true,
+              },
+            },
+            enabled: true,
+            priority: 0,
+          },
+          {
+            id: "pol_rt",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: {
+              strategy: "STRAIGHT_THROUGH",
+              connect_timeout_ms: 1000,
+              read_timeout_ms: 2000,
+              upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }],
+            },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        applications: [],
+        aliases: [
+          { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" },
+        ],
+      });
+
+      expect(compiled.routes[0].effective_policy.traffic_monitoring?.throttling).toEqual({
+        key_by: "IP",
+        soft_limit: 20,
+        window_secs: 60,
+        delay_ms: 50,
+        max_delay_ms: 500,
+      });
+      expect(compiled.routes[0].effective_policy.traffic_monitoring?.cache).toEqual({
+        enabled: true,
+        ttl_secs: 45,
+        vary_headers: ["Accept-Language", "Accept-Encoding"],
+        respect_cache_control: true,
+      });
+    });
   });
 });

@@ -1,6 +1,9 @@
-use crate::config::{ApplicationConfig, RateLimitKeyBy, RateLimitRule, TrafficMonitoringPolicy};
+use crate::config::{
+    ApplicationConfig, RateLimitKeyBy, RateLimitRule, ThrottlingPolicy, TrafficMonitoringPolicy,
+};
 use crate::pipeline::auth::AuthIdentity;
 use bytes::Bytes;
+use http::HeaderMap;
 use pingora::http::ResponseHeader;
 use pingora::proxy::Session;
 use pingora::Result;
@@ -61,6 +64,24 @@ redis.call('PEXPIRE', key, ttl_ms)
 
 return { allowed, math.floor(tokens), retry_after }
 "#;
+
+/// Atomic Redis Lua fixed-window counter for Stage 6 Adaptive Throttling.
+///
+/// KEYS[1]: throttle counter key
+/// ARGV[1]: window_secs
+///
+/// Returns current request count in the active window.
+const THROTTLE_COUNTER_LUA: &str = r#"
+local key = KEYS[1]
+local window_secs = tonumber(ARGV[1])
+local count = redis.call('INCR', key)
+if count == 1 then
+  redis.call('EXPIRE', key, window_secs)
+end
+return count
+"#;
+
+const DEFAULT_MAX_THROTTLE_DELAY_MS: u64 = 5_000;
 
 /// Atomic Redis monthly quota increment script.
 ///
@@ -214,6 +235,33 @@ impl RedisTrafficClient {
             remaining: u64::try_from(remaining.max(0)).unwrap_or(0),
             retry_after_secs: u64::try_from(retry_after.max(0)).unwrap_or(60),
         })
+    }
+
+    /// Increments an atomic Redis throttling counter for `window_secs` and returns
+    /// the current count in the window.
+    pub async fn increment_throttle_counter(
+        &self,
+        key: &str,
+        window_secs: u64,
+    ) -> std::result::Result<u64, String> {
+        let mut conn = self
+            .get_connection()
+            .await
+            .map_err(|err| format!("Redis connection error: {err}"))?;
+        let script = Script::new(THROTTLE_COUNTER_LUA);
+        let result: redis::RedisResult<i64> = script
+            .key(key)
+            .arg(window_secs)
+            .invoke_async(&mut conn)
+            .await;
+
+        match result {
+            Ok(count) => Ok(u64::try_from(count.max(0)).unwrap_or(0)),
+            Err(err) => {
+                self.invalidate_connection().await;
+                Err(format!("Redis throttle script error: {err}"))
+            }
+        }
     }
 
     /// Fetches a cached response payload from Redis by `cache_key`.
@@ -428,6 +476,73 @@ pub async fn enforce_rate_limits(
     Ok(min_remaining)
 }
 
+/// Computes the progressive delay (in milliseconds) for a caller's current
+/// window request count under [`ThrottlingPolicy`].
+pub fn compute_throttle_delay_ms(count: u64, policy: &ThrottlingPolicy) -> u64 {
+    if count <= policy.soft_limit {
+        return 0;
+    }
+    let excess = count.saturating_sub(policy.soft_limit);
+    let max_delay = policy
+        .max_delay_ms
+        .unwrap_or(DEFAULT_MAX_THROTTLE_DELAY_MS)
+        .max(policy.delay_ms);
+    excess.saturating_mul(policy.delay_ms).min(max_delay)
+}
+
+/// Evaluates Stage 6 Adaptive Throttling in Redis and returns the non-blocking
+/// delay in milliseconds to apply before forwarding to upstream (0 = no delay).
+///
+/// Fails open (returns `0`) on transient Redis errors so availability is preserved.
+pub async fn evaluate_throttling(
+    redis: &RedisTrafficClient,
+    key_prefix: &str,
+    route_id: &str,
+    policy: &ThrottlingPolicy,
+    auth_identity: Option<&AuthIdentity>,
+    client_ip: Option<IpAddr>,
+) -> u64 {
+    let key = build_key_by(
+        key_prefix,
+        "throttle",
+        route_id,
+        policy.key_by,
+        auth_identity,
+        client_ip,
+    );
+    match redis
+        .increment_throttle_counter(&key, policy.window_secs)
+        .await
+    {
+        Ok(count) => compute_throttle_delay_ms(count, policy),
+        Err(err) => {
+            warn!(error = %err, key = %key, "Redis throttling check failed; failing open");
+            0
+        }
+    }
+}
+
+fn build_key_by(
+    prefix: &str,
+    namespace: &str,
+    route_id: &str,
+    key_by: RateLimitKeyBy,
+    auth_identity: Option<&AuthIdentity>,
+    client_ip: Option<IpAddr>,
+) -> String {
+    match key_by {
+        RateLimitKeyBy::Application => {
+            let app = auth_identity.map_or("anonymous", |id| id.application_id.as_str());
+            format!("{prefix}:{namespace}:{route_id}:app:{app}")
+        }
+        RateLimitKeyBy::Ip => {
+            let ip_str = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+            format!("{prefix}:{namespace}:{route_id}:ip:{ip_str}")
+        }
+        RateLimitKeyBy::Global => format!("{prefix}:{namespace}:{route_id}:global"),
+    }
+}
+
 fn build_rate_limit_key(
     prefix: &str,
     route_id: &str,
@@ -435,17 +550,14 @@ fn build_rate_limit_key(
     auth_identity: Option<&AuthIdentity>,
     client_ip: Option<IpAddr>,
 ) -> String {
-    match rule.key_by {
-        RateLimitKeyBy::Application => {
-            let app = auth_identity.map_or("anonymous", |id| id.application_id.as_str());
-            format!("{prefix}:rl:{route_id}:app:{app}")
-        }
-        RateLimitKeyBy::Ip => {
-            let ip_str = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
-            format!("{prefix}:rl:{route_id}:ip:{ip_str}")
-        }
-        RateLimitKeyBy::Global => format!("{prefix}:rl:{route_id}:global"),
-    }
+    build_key_by(
+        prefix,
+        "rl",
+        route_id,
+        rule.key_by,
+        auth_identity,
+        client_ip,
+    )
 }
 
 /// Builds a deterministic Redis cache key for GET requests.
@@ -453,15 +565,101 @@ pub fn build_cache_key(prefix: &str, route_id: &str, path_and_query: &str) -> St
     format!("{prefix}:cache:{route_id}:{path_and_query}")
 }
 
+/// Builds a deterministic Redis cache key incorporating optional `vary_headers`.
+pub fn build_cache_key_with_vary(
+    prefix: &str,
+    route_id: &str,
+    path_and_query: &str,
+    req_headers: &HeaderMap,
+    vary_headers: Option<&[String]>,
+) -> String {
+    let base = build_cache_key(prefix, route_id, path_and_query);
+    let Some(headers) = vary_headers else {
+        return base;
+    };
+    let mut normalized: Vec<String> = headers
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if normalized.is_empty() {
+        return base;
+    }
+    normalized.sort();
+    normalized.dedup();
+
+    let mut suffix = String::new();
+    for name in normalized {
+        let val = req_headers
+            .get(name.as_str())
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("");
+        suffix.push('|');
+        suffix.push_str(&name);
+        suffix.push('=');
+        suffix.push_str(val);
+    }
+    format!("{base}:vary{suffix}")
+}
+
+/// Returns `(bypass_lookup, forbid_store)` based on request `Cache-Control`
+/// directives (`no-cache`, `no-store`) when `respect_cache_control` is enabled.
+pub fn parse_request_cache_control(
+    req_headers: &HeaderMap,
+    respect_cache_control: bool,
+) -> (bool, bool) {
+    if !respect_cache_control {
+        return (false, false);
+    }
+    let Some(raw) = req_headers
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return (false, false);
+    };
+    let mut bypass = false;
+    let mut no_store = false;
+    for directive in raw.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+        if directive == "no-cache" || directive == "max-age=0" {
+            bypass = true;
+        } else if directive == "no-store" {
+            bypass = true;
+            no_store = true;
+        }
+    }
+    (bypass, no_store)
+}
+
+/// Returns `true` if upstream response `Cache-Control` forbids shared caching
+/// (`no-store`, `no-cache`, or `private`) when `respect_cache_control` is enabled.
+pub fn response_forbids_cache(resp_headers: &HeaderMap, respect_cache_control: bool) -> bool {
+    if !respect_cache_control {
+        return false;
+    }
+    let Some(raw) = resp_headers
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    raw.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .any(|d| d == "no-store" || d == "no-cache" || d == "private")
+}
+
 /// Writes a cached HTTP response directly to `session`, adding `X-Cache: HIT`,
-/// `X-Request-ID`, and optional `X-RateLimit-Remaining`.
+/// `X-Request-ID`, optional `X-RateLimit-Remaining`, and optional `X-Throttle-Delay-Ms`.
 pub async fn send_cached_response(
     session: &mut Session,
     cached: &CachedHttpResponse,
     request_id: &str,
     rate_limit_remaining: Option<u64>,
+    throttle_delay_ms: Option<u64>,
 ) -> Result<()> {
-    let extra_headers = 3 + usize::from(rate_limit_remaining.is_some());
+    let extra_headers = 3
+        + usize::from(rate_limit_remaining.is_some())
+        + usize::from(throttle_delay_ms.is_some_and(|d| d > 0));
     let mut header =
         ResponseHeader::build(cached.status, Some(cached.headers.len() + extra_headers))?;
     for (name, value) in &cached.headers {
@@ -471,6 +669,7 @@ pub async fn send_cached_response(
             || name.eq_ignore_ascii_case("x-powered-by")
             || name.eq_ignore_ascii_case("x-request-id")
             || name.eq_ignore_ascii_case("x-cache")
+            || name.eq_ignore_ascii_case("x-throttle-delay-ms")
         {
             continue;
         }
@@ -482,6 +681,9 @@ pub async fn send_cached_response(
     header.insert_header("X-Cache", "HIT")?;
     if let Some(rem) = rate_limit_remaining {
         header.insert_header("X-RateLimit-Remaining", rem.to_string())?;
+    }
+    if let Some(delay) = throttle_delay_ms.filter(|&d| d > 0) {
+        header.insert_header("X-Throttle-Delay-Ms", delay.to_string())?;
     }
 
     session
@@ -686,6 +888,7 @@ mod tests {
                             limit: 3,
                             window_secs: 60,
                         }]),
+                        throttling: None,
                         cache: None,
                         log_invocation: None,
                     }),
@@ -780,9 +983,11 @@ mod tests {
                     },
                     traffic_monitoring: Some(TrafficMonitoringPolicy {
                         rate_limits: None,
+                        throttling: None,
                         cache: Some(CachePolicy {
                             enabled: true,
                             ttl_secs: 30,
+                            ..Default::default()
                         }),
                         log_invocation: None,
                     }),
@@ -826,6 +1031,164 @@ mod tests {
         assert!(h3.to_ascii_lowercase().contains("x-cache: miss"));
         assert_eq!(b3, r#"{"upstream_hit":2}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[test]
+    fn throttling_and_cache_vary_computes_progressive_delay_and_vary_keys() {
+        let policy = ThrottlingPolicy {
+            key_by: RateLimitKeyBy::Ip,
+            soft_limit: 2,
+            window_secs: 60,
+            delay_ms: 40,
+            max_delay_ms: Some(100),
+        };
+        assert_eq!(compute_throttle_delay_ms(1, &policy), 0);
+        assert_eq!(compute_throttle_delay_ms(2, &policy), 0);
+        assert_eq!(compute_throttle_delay_ms(3, &policy), 40);
+        assert_eq!(compute_throttle_delay_ms(4, &policy), 80);
+        assert_eq!(compute_throttle_delay_ms(10, &policy), 100);
+
+        let mut h_en = HeaderMap::new();
+        h_en.insert("accept-language", "en-US".parse().expect("hdr"));
+        let mut h_id = HeaderMap::new();
+        h_id.insert("accept-language", "id-ID".parse().expect("hdr"));
+        let vary = vec!["Accept-Language".to_string()];
+        let k_en = build_cache_key_with_vary("gw", "rt_1", "/items", &h_en, Some(&vary));
+        let k_id = build_cache_key_with_vary("gw", "rt_1", "/items", &h_id, Some(&vary));
+        assert_ne!(k_en, k_id);
+        assert!(k_en.contains("accept-language=en-US"));
+
+        let mut h_nc = HeaderMap::new();
+        h_nc.insert("cache-control", "no-cache".parse().expect("hdr"));
+        assert_eq!(parse_request_cache_control(&h_nc, true), (true, false));
+        assert_eq!(parse_request_cache_control(&h_nc, false), (false, false));
+
+        let mut h_ns = HeaderMap::new();
+        h_ns.insert("cache-control", "private, no-store".parse().expect("hdr"));
+        assert!(response_forbids_cache(&h_ns, true));
+        assert!(!response_forbids_cache(&h_ns, false));
+    }
+
+    #[tokio::test]
+    async fn throttling_and_cache_vary_enforces_delay_and_cache_control_end_to_end() {
+        let redis_url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+        let (upstream_addr, hits) = spawn_counting_upstream().await;
+        let test_prefix = format!("test-m12-02-{}", Uuid::new_v4());
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "7".repeat(64)),
+            generated_at: "2026-12-16T23:35:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![RouteSpec {
+                route_id: "rt_throttle_vary".to_string(),
+                api_id: "api_catalog_v1".to_string(),
+                protocol: None,
+                method: HttpMethod::Get,
+                path_pattern: "/v1/feed".to_string(),
+                mock: MockConfig {
+                    enabled: false,
+                    status_code: None,
+                    headers: None,
+                    body: None,
+                    rules: None,
+                },
+                effective_policy: EffectivePolicy {
+                    threat_protection: None,
+                    transport: TransportPolicy {
+                        require_https: false,
+                        on_plain_http: None,
+                    },
+                    identify_and_authorize: None,
+                    request_processing: None,
+                    routing: RoutingPolicy {
+                        strategy: RoutingStrategy::StraightThrough,
+                        algorithm: None,
+                        connect_timeout_ms: 1000,
+                        read_timeout_ms: 2000,
+                        strip_prefix: None,
+                        path_rewrite: None,
+                        conditions: None,
+                        outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{upstream_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                    traffic_monitoring: Some(TrafficMonitoringPolicy {
+                        rate_limits: None,
+                        throttling: Some(ThrottlingPolicy {
+                            key_by: RateLimitKeyBy::Ip,
+                            soft_limit: 2,
+                            window_secs: 60,
+                            delay_ms: 35,
+                            max_delay_ms: Some(80),
+                        }),
+                        cache: Some(CachePolicy {
+                            enabled: true,
+                            ttl_secs: 30,
+                            vary_headers: Some(vec!["Accept-Language".to_string()]),
+                            respect_cache_control: Some(true),
+                        }),
+                        log_invocation: None,
+                    }),
+                    response_processing: None,
+                    error_handling: ErrorHandlingPolicy {
+                        format: ErrorFormat::Rfc7807,
+                        hide_upstream_details: true,
+                        custom_responses: None,
+                    },
+                },
+            }],
+            applications: HashMap::new(),
+        };
+
+        let (proxy_addr, shutdown_tx) =
+            spawn_proxy_with_prefix(snapshot, &redis_url, test_prefix).await;
+
+        // 1) Request 1 (en-US): within soft_limit=2 -> no throttle header, cache MISS
+        let req_en = "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\nAccept-Language: en-US\r\nConnection: close\r\n\r\n";
+        let (s1, h1, b1) = send_raw(proxy_addr, req_en).await;
+        assert_eq!(s1, 200);
+        assert!(h1.to_ascii_lowercase().contains("x-cache: miss"));
+        assert!(!h1.to_ascii_lowercase().contains("x-throttle-delay-ms:"));
+        assert_eq!(b1, r#"{"upstream_hit":1}"#);
+
+        // 2) Request 2 (id-ID): different Accept-Language -> separate vary cache MISS, still within soft_limit=2
+        let req_id = "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\nAccept-Language: id-ID\r\nConnection: close\r\n\r\n";
+        let (s2, h2, b2) = send_raw(proxy_addr, req_id).await;
+        assert_eq!(s2, 200);
+        assert!(h2.to_ascii_lowercase().contains("x-cache: miss"));
+        assert!(!h2.to_ascii_lowercase().contains("x-throttle-delay-ms:"));
+        assert_eq!(b2, r#"{"upstream_hit":2}"#);
+
+        // 3) Request 3 (en-US): exceeds soft_limit=2 -> slowed by 35ms (X-Throttle-Delay-Ms: 35) & cache HIT!
+        let started = std::time::Instant::now();
+        let (s3, h3, b3) = send_raw(proxy_addr, req_en).await;
+        let elapsed_ms = started.elapsed().as_millis();
+        assert_eq!(s3, 200);
+        assert!(h3.to_ascii_lowercase().contains("x-cache: hit"));
+        assert!(h3.to_ascii_lowercase().contains("x-throttle-delay-ms: 35"));
+        assert!(
+            elapsed_ms >= 30,
+            "expected >=30ms throttle delay, got {elapsed_ms}ms"
+        );
+        assert_eq!(b3, r#"{"upstream_hit":1}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // 4) Request 4 (en-US + Cache-Control: no-cache): bypasses cache -> upstream hit #3 & slowed by 70ms
+        let req_nocache = "GET /v1/feed HTTP/1.1\r\nHost: localhost\r\nAccept-Language: en-US\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        let (s4, h4, b4) = send_raw(proxy_addr, req_nocache).await;
+        assert_eq!(s4, 200);
+        assert!(h4.to_ascii_lowercase().contains("x-cache: miss"));
+        assert!(h4.to_ascii_lowercase().contains("x-throttle-delay-ms: 70"));
+        assert_eq!(b4, r#"{"upstream_hit":3}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
 
         let _ = shutdown_tx.send(true);
     }

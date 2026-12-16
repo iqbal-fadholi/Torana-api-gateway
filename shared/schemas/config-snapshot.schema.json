@@ -250,12 +250,25 @@
                       }
                     }
                   },
+                  "throttling": {
+                    "type": "object",
+                    "required": ["key_by", "soft_limit", "window_secs", "delay_ms"],
+                    "properties": {
+                      "key_by": { "type": "string", "enum": ["APPLICATION", "IP", "GLOBAL"] },
+                      "soft_limit": { "type": "integer", "minimum": 1 },
+                      "window_secs": { "type": "integer", "minimum": 1 },
+                      "delay_ms": { "type": "integer", "minimum": 1 },
+                      "max_delay_ms": { "type": "integer", "minimum": 1 }
+                    }
+                  },
                   "cache": {
                     "type": "object",
                     "required": ["enabled", "ttl_secs"],
                     "properties": {
                       "enabled": { "type": "boolean" },
-                      "ttl_secs": { "type": "integer", "minimum": 0 }
+                      "ttl_secs": { "type": "integer", "minimum": 0 },
+                      "vary_headers": { "type": "array", "items": { "type": "string" } },
+                      "respect_cache_control": { "type": "boolean" }
                     }
                   },
                   "log_invocation": {

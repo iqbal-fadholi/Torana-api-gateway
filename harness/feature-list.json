@@ -631,9 +631,9 @@
         "Skema JSON, Rust Data Plane, Control Plane Policy Compiler, dan Policy Designer UI tersinkronisasi penuh"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml throttling_and_cache_vary",
-      "status": "in_progress",
-      "verified_at": null,
-      "notes": "Added from API Gateway reference infographics (DesignGurus Throttling & Caching)."
+      "status": "verified",
+      "verified_at": "2026-12-16T23:36:00+07:00",
+      "notes": "Implemented Stage 6 Adaptive Throttling (atomic Redis Lua THROTTLE_COUNTER_LUA + non-blocking progressive delay + X-Throttle-Delay-Ms header) and Cache vary_headers & respect_cache_control (no-cache/no-store/private). Synced JSON Schema, Rust Data Plane, Control Plane Compiler, and Policy Designer UI. Verified via cargo test throttling_and_cache_vary (2/2) and ./harness/verify.sh M12 (61 Rust tests + 68 Control Plane tests)."
     },
     {
       "id": "M12-03",
@@ -649,7 +649,7 @@
         "Stage 5 mendukung routing.service_discovery (DNS A/AAAA & active HTTP health check pool) via lock-free ArcSwap ServiceDiscoveryRegistry di background tanpa blocking hot path"
       ],
       "verification_command": "cargo test --manifest-path data-plane/Cargo.toml traffic_split_least_conn_and_discovery",
-      "status": "pending",
+      "status": "in_progress",
       "verified_at": null,
       "notes": "Added from API Gateway reference infographics (DesignGurus Traffic Splitting & Load Balancing, ByteByteGo Service Discovery)."
     },

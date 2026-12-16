@@ -944,10 +944,15 @@ pub struct UpstreamTarget {
     pub weight: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficMonitoringPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits: Option<Vec<RateLimitRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttling: Option<ThrottlingPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CachePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_invocation: Option<LogInvocationPolicy>,
 }
 
@@ -967,6 +972,31 @@ impl TrafficMonitoringPolicy {
                 }
             }
         }
+        if let Some(throttle) = &self.throttling {
+            if throttle.soft_limit < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' throttling.soft_limit must be >= 1"
+                )));
+            }
+            if throttle.window_secs < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' throttling.window_secs must be >= 1"
+                )));
+            }
+            if throttle.delay_ms < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' throttling.delay_ms must be >= 1"
+                )));
+            }
+            if let Some(max_delay) = throttle.max_delay_ms {
+                if max_delay < throttle.delay_ms {
+                    return Err(ConfigError::Validation(format!(
+                        "route '{route_id}' throttling.max_delay_ms ({max_delay}) must be >= delay_ms ({})",
+                        throttle.delay_ms
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -978,10 +1008,26 @@ pub struct RateLimitRule {
     pub window_secs: u64,
 }
 
+/// Stage 6 Adaptive Throttling policy that progressively delays heavy callers
+/// rather than immediately rejecting them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThrottlingPolicy {
+    pub key_by: RateLimitKeyBy,
+    pub soft_limit: u64,
+    pub window_secs: u64,
+    pub delay_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_delay_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachePolicy {
     pub enabled: bool,
     pub ttl_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vary_headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub respect_cache_control: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

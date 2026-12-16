@@ -929,8 +929,54 @@ export function compileSnapshotFromInputs(params: {
         if (Array.isArray(cfg.rate_limits)) {
           tm.rate_limits = cfg.rate_limits as NonNullable<typeof tm.rate_limits>;
         }
+        if (
+          cfg.throttling !== undefined &&
+          cfg.throttling !== null &&
+          typeof cfg.throttling === "object"
+        ) {
+          const th = cfg.throttling as Record<string, unknown>;
+          const keyBy =
+            th.key_by === "APPLICATION" || th.key_by === "IP" || th.key_by === "GLOBAL"
+              ? th.key_by
+              : "IP";
+          const softLimit = typeof th.soft_limit === "number" ? th.soft_limit : 0;
+          const windowSecs = typeof th.window_secs === "number" ? th.window_secs : 0;
+          const delayMs = typeof th.delay_ms === "number" ? th.delay_ms : 0;
+          const maxDelayMs =
+            typeof th.max_delay_ms === "number" ? th.max_delay_ms : undefined;
+          if (softLimit < 1 || windowSecs < 1 || delayMs < 1) {
+            errors.push(
+              `Route '${route.id}' traffic_monitoring.throttling requires soft_limit >= 1, window_secs >= 1, and delay_ms >= 1`
+            );
+          } else if (maxDelayMs !== undefined && maxDelayMs < delayMs) {
+            errors.push(
+              `Route '${route.id}' traffic_monitoring.throttling.max_delay_ms (${maxDelayMs}) must be >= delay_ms (${delayMs})`
+            );
+          } else {
+            tm.throttling = {
+              key_by: keyBy,
+              soft_limit: softLimit,
+              window_secs: windowSecs,
+              delay_ms: delayMs,
+              ...(maxDelayMs !== undefined ? { max_delay_ms: maxDelayMs } : {}),
+            };
+          }
+        }
         if (cfg.cache !== undefined && cfg.cache !== null && typeof cfg.cache === "object") {
-          tm.cache = cfg.cache as NonNullable<typeof tm.cache>;
+          const rawCache = cfg.cache as Record<string, unknown>;
+          const varyHeaders = Array.isArray(rawCache.vary_headers)
+            ? rawCache.vary_headers.filter(
+                (v): v is string => typeof v === "string" && v.trim().length > 0
+              )
+            : undefined;
+          tm.cache = {
+            enabled: Boolean(rawCache.enabled),
+            ttl_secs: typeof rawCache.ttl_secs === "number" ? rawCache.ttl_secs : 0,
+            ...(varyHeaders && varyHeaders.length > 0 ? { vary_headers: varyHeaders } : {}),
+            ...(typeof rawCache.respect_cache_control === "boolean"
+              ? { respect_cache_control: rawCache.respect_cache_control }
+              : {}),
+          };
         }
         if (
           cfg.log_invocation !== undefined &&

@@ -1065,8 +1065,23 @@ export function StageStructuredForm({
     const primaryLimit = rateLimits[0] ?? { key_by: "APPLICATION", limit: 120, window_secs: 60 };
     const cacheCfg =
       config.cache && typeof config.cache === "object"
-        ? (config.cache as { enabled?: boolean; ttl_secs?: number })
+        ? (config.cache as {
+            enabled?: boolean;
+            ttl_secs?: number;
+            vary_headers?: string[];
+            respect_cache_control?: boolean;
+          })
         : { enabled: false, ttl_secs: 30 };
+    const throttleCfg =
+      config.throttling && typeof config.throttling === "object"
+        ? (config.throttling as {
+            key_by?: string;
+            soft_limit?: number;
+            window_secs?: number;
+            delay_ms?: number;
+            max_delay_ms?: number;
+          })
+        : null;
     const logCfg =
       config.log_invocation && typeof config.log_invocation === "object"
         ? (config.log_invocation as { enabled?: boolean; mask_fields?: string[] })
@@ -1126,6 +1141,109 @@ export function StageStructuredForm({
           </div>
         </div>
 
+        <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/20 p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span>Adaptive Throttling (Slow Heavy Users)</span>
+              <HelpTooltip fieldKey="throttling" guidedMode={guidedMode} />
+            </div>
+            <Switch
+              checked={Boolean(throttleCfg)}
+              onCheckedChange={(checked) =>
+                onUpdate({
+                  throttling: checked
+                    ? {
+                        key_by: "IP",
+                        soft_limit: 60,
+                        window_secs: 60,
+                        delay_ms: 100,
+                        max_delay_ms: 2000,
+                      }
+                    : undefined,
+                })
+              }
+            />
+          </div>
+          {throttleCfg && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              <div className="grid gap-1">
+                <Label className="text-[11px]">Key By</Label>
+                <Select
+                  value={String(throttleCfg.key_by ?? "IP")}
+                  onValueChange={(v) =>
+                    onUpdate({ throttling: { ...throttleCfg, key_by: v } })
+                  }
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="APPLICATION">APPLICATION</SelectItem>
+                    <SelectItem value="IP">IP</SelectItem>
+                    <SelectItem value="GLOBAL">GLOBAL</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1">
+                <Label className="text-[11px]">Soft Limit</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  className="font-mono text-xs"
+                  value={Number(throttleCfg.soft_limit ?? 60)}
+                  onChange={(e) =>
+                    onUpdate({
+                      throttling: { ...throttleCfg, soft_limit: Number(e.target.value) },
+                    })
+                  }
+                />
+              </div>
+              <div className="grid gap-1">
+                <Label className="text-[11px]">Window (s)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  className="font-mono text-xs"
+                  value={Number(throttleCfg.window_secs ?? 60)}
+                  onChange={(e) =>
+                    onUpdate({
+                      throttling: { ...throttleCfg, window_secs: Number(e.target.value) },
+                    })
+                  }
+                />
+              </div>
+              <div className="grid gap-1">
+                <Label className="text-[11px]">Step Delay (ms)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  className="font-mono text-xs"
+                  value={Number(throttleCfg.delay_ms ?? 100)}
+                  onChange={(e) =>
+                    onUpdate({
+                      throttling: { ...throttleCfg, delay_ms: Number(e.target.value) },
+                    })
+                  }
+                />
+              </div>
+              <div className="grid gap-1">
+                <Label className="text-[11px]">Max Delay (ms)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  className="font-mono text-xs"
+                  value={Number(throttleCfg.max_delay_ms ?? 2000)}
+                  onChange={(e) =>
+                    onUpdate({
+                      throttling: { ...throttleCfg, max_delay_ms: Number(e.target.value) },
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <span>Service Result Cache (GET)</span>
@@ -1140,16 +1258,48 @@ export function StageStructuredForm({
         </div>
 
         {cacheCfg.enabled && (
-          <div className="grid gap-1.5">
-            <Label>Cache TTL (seconds)</Label>
-            <Input
-              type="number"
-              className="font-mono"
-              value={Number(cacheCfg.ttl_secs ?? 30)}
-              onChange={(e) =>
-                onUpdate({ cache: { ...cacheCfg, ttl_secs: Number(e.target.value) } })
-              }
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label>Cache TTL (seconds)</Label>
+              <Input
+                type="number"
+                className="font-mono"
+                value={Number(cacheCfg.ttl_secs ?? 30)}
+                onChange={(e) =>
+                  onUpdate({ cache: { ...cacheCfg, ttl_secs: Number(e.target.value) } })
+                }
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label>Vary Headers (comma-separated)</Label>
+              <Input
+                className="font-mono text-xs"
+                placeholder="Accept-Language, Accept-Encoding"
+                value={Array.isArray(cacheCfg.vary_headers) ? cacheCfg.vary_headers.join(", ") : ""}
+                onChange={(e) =>
+                  onUpdate({
+                    cache: {
+                      ...cacheCfg,
+                      vary_headers: e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2 sm:col-span-2">
+              <span className="text-xs text-foreground">
+                Respect Cache-Control (bypass on no-cache / no-store)
+              </span>
+              <Switch
+                checked={Boolean(cacheCfg.respect_cache_control)}
+                onCheckedChange={(checked) =>
+                  onUpdate({ cache: { ...cacheCfg, respect_cache_control: checked } })
+                }
+              />
+            </div>
           </div>
         )}
 
