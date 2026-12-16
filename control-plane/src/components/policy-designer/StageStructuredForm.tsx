@@ -602,6 +602,9 @@ export function StageStructuredForm({
     const denylist = Array.isArray(config.ip_denylist)
       ? config.ip_denylist.map(String).join(", ")
       : "";
+    const allowlist = Array.isArray(config.ip_allowlist)
+      ? config.ip_allowlist.map(String).join(", ")
+      : "";
     return (
       <div className="flex flex-col gap-3.5">
         <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5">
@@ -666,6 +669,26 @@ export function StageStructuredForm({
             onChange={(e) =>
               onUpdate({
                 ip_denylist: e.target.value
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label>
+            <span>IP Whitelist / Allowlist (optional CIDR / IP — empty allows all)</span>
+            <HelpTooltip fieldKey="ip_allowlist" guidedMode={guidedMode} />
+          </Label>
+          <Input
+            className="font-mono text-xs"
+            placeholder="10.0.0.0/8, 192.168.1.50"
+            value={allowlist}
+            onChange={(e) =>
+              onUpdate({
+                ip_allowlist: e.target.value
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean),
@@ -816,6 +839,76 @@ export function StageStructuredForm({
               })
             }
           />
+        </div>
+
+        <div className="flex flex-col gap-2.5 rounded-lg border bg-muted/20 p-3">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <span>Parameter &amp; Payload Validation</span>
+            <HelpTooltip fieldKey="request_validation" guidedMode={guidedMode} />
+          </div>
+          {(() => {
+            const valObj =
+              config.validation && typeof config.validation === "object" && !Array.isArray(config.validation)
+                ? (config.validation as Record<string, unknown>)
+                : {};
+            const updateValidation = (patch: Record<string, unknown>) => {
+              const next = { ...valObj, ...patch };
+              const hasAny = Object.values(next).some((v) =>
+                Array.isArray(v) ? v.length > 0 : v && typeof v === "object" ? Object.keys(v).length > 0 : Boolean(v)
+              );
+              onUpdate({ validation: hasAny ? next : undefined });
+            };
+            const toCsv = (v: unknown) => (Array.isArray(v) ? v.map(String).join(", ") : "");
+            const fromCsv = (raw: string) =>
+              raw
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
+            return (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="grid gap-1">
+                  <Label className="text-[11px]">Required Headers</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="X-Tenant-Id, X-Idempotency-Key"
+                    value={toCsv(valObj.required_headers)}
+                    onChange={(e) => updateValidation({ required_headers: fromCsv(e.target.value) })}
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label className="text-[11px]">Required Query Params</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="limit, page"
+                    value={toCsv(valObj.required_query)}
+                    onChange={(e) => updateValidation({ required_query: fromCsv(e.target.value) })}
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label className="text-[11px]">Allowed Content-Types</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="application/json"
+                    value={toCsv(valObj.body_allowed_content_types)}
+                    onChange={(e) =>
+                      updateValidation({ body_allowed_content_types: fromCsv(e.target.value) })
+                    }
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <Label className="text-[11px]">Required JSON Body Fields</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="amount, customer.email"
+                    value={toCsv(valObj.body_required_fields)}
+                    onChange={(e) =>
+                      updateValidation({ body_required_fields: fromCsv(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

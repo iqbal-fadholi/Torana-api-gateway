@@ -598,6 +598,78 @@
       "status": "verified",
       "verified_at": "2026-12-07T22:53:30+07:00",
       "notes": "Implemented 4-step DB-aware dismissible OnboardingChecklist (register API, apply security preset, publish snapshot, test in playground), 4 compilable Recipe Playbooks with inline SVG flow diagrams & 1-click Terapkan Recipe in PlaybooksView, and searchable QuickGlossaryModal (Cmd+K / Help button covering JWT, JWKS, CIDR, CORS Preflight, RFC 7807, Hot Reload, Alias, Token Bucket). Verified via onboarding-recipes-glossary.test.ts (3/3) and ./harness/verify.sh M11."
+    },
+    {
+      "id": "M12-01",
+      "milestone": "M12",
+      "title": "Stage 1 IP Whitelist Verification & Stage 4 Parameter/Payload Validation",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M11-03"
+      ],
+      "acceptance_criteria": [
+        "Stage 1 Threat Protection mendukung ip_allowlist (CIDR/IP whitelist verification) sebelum auth dan menolak IP di luar allowlist dengan RFC 7807 HTTP 403",
+        "Stage 4 Request Processing mendukung validation (required_headers, required_query, tipe/regex/enum/min/max untuk query/path/header, serta body_allowed_content_types dan body_required_fields JSON) dan menolak input tidak valid dengan RFC 7807 HTTP 400",
+        "Skema JSON, Rust Data Plane, Control Plane Policy Compiler, dan Policy Designer UI tersinkronisasi penuh dengan backward compatibility (#[serde(default)])"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml parameter_validation_and_whitelist",
+      "status": "verified",
+      "verified_at": "2026-12-16T23:31:00+07:00",
+      "notes": "Implemented Stage 1 ip_allowlist (CIDR/IP whitelist verification -> 403 ip-not-allowed, denylist wins) and Stage 4 request_processing.validation (required_headers, required_query, header/query/path ParameterRule type/regex/enum/min/max, body_allowed_content_types, and buffered JSON body_required_fields -> 400 parameter-validation-failed). Synced JSON Schema, Rust Data Plane, Control Plane Compiler, and Policy Designer UI. Verified via cargo test parameter_validation_and_whitelist (2/2) and ./harness/verify.sh M12 (59 Rust tests + 67 Control Plane tests)."
+    },
+    {
+      "id": "M12-02",
+      "milestone": "M12",
+      "title": "Stage 6 Adaptive Throttling (Slow Heavy Users) & Cache Vary/Cache-Control",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M12-01"
+      ],
+      "acceptance_criteria": [
+        "Stage 6 mendukung traffic_monitoring.throttling (key_by, soft_limit, window_secs, delay_ms, max_delay_ms) via Redis Lua atomik yang memperlambat heavy caller secara non-blocking dan menyisipkan header X-Throttle-Delay-Ms",
+        "Stage 6 Service Result Cache mendukung vary_headers dalam cache key dan respect_cache_control (bypass cache untuk Cache-Control: no-store/no-cache)",
+        "Skema JSON, Rust Data Plane, Control Plane Policy Compiler, dan Policy Designer UI tersinkronisasi penuh"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml throttling_and_cache_vary",
+      "status": "in_progress",
+      "verified_at": null,
+      "notes": "Added from API Gateway reference infographics (DesignGurus Throttling & Caching)."
+    },
+    {
+      "id": "M12-03",
+      "milestone": "M12",
+      "title": "Stage 5 Weighted Traffic Splitting (Sticky), True Least-Connections LB & Active Service Discovery",
+      "owner_layer": "data-plane",
+      "dependencies": [
+        "M12-02"
+      ],
+      "acceptance_criteria": [
+        "Stage 5 mendukung routing.traffic_split (multi-version weighted splits dengan sticky_by HEADER/CONSUMER/IP deterministik dan header respons X-Traffic-Split)",
+        "LoadBalancerAlgorithm::LeastConn melacak koneksi in-flight secara lock-free atomic per upstream dan memilih target dengan beban aktif terendah",
+        "Stage 5 mendukung routing.service_discovery (DNS A/AAAA & active HTTP health check pool) via lock-free ArcSwap ServiceDiscoveryRegistry di background tanpa blocking hot path"
+      ],
+      "verification_command": "cargo test --manifest-path data-plane/Cargo.toml traffic_split_least_conn_and_discovery",
+      "status": "pending",
+      "verified_at": null,
+      "notes": "Added from API Gateway reference infographics (DesignGurus Traffic Splitting & Load Balancing, ByteByteGo Service Discovery)."
+    },
+    {
+      "id": "M12-04",
+      "milestone": "M12",
+      "title": "OAuth2 Token Introspection, Built-in Client Credentials IDP/JWKS & Reference Documentation",
+      "owner_layer": "control-plane",
+      "dependencies": [
+        "M12-03"
+      ],
+      "acceptance_criteria": [
+        "Stage 3 mendukung OAuth2 RFC 7662 Token Introspection (dengan in-memory TTL cache lock-free) serta konfigurasi invalid_token_status (401 atau 403)",
+        "Control Plane menyediakan built-in OAuth2 client_credentials endpoint (POST /api/v1/oauth/token) dan public key endpoint (GET /.well-known/jwks.json) untuk pengujian alur JWT Authorization end-to-end",
+        "Policy Designer UI, Glossary/Playbooks, dan dokumentasi Markdown (README.md, docs/architecture.md, docs/api-reference.md) diperbarui dan seluruh gate ./harness/verify.sh all lulus bersih"
+      ],
+      "verification_command": "./harness/verify.sh all",
+      "status": "pending",
+      "verified_at": null,
+      "notes": "Added from API Gateway reference infographics (ByteByteGo Securing Backend with API Gateways JWT/OAuth2 client_credentials flow)."
     }
   ],
   "phase_2_plan": "docs/phase-2-enhancement-plan.md"

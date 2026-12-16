@@ -838,5 +838,82 @@ describe("M5-02 Policy Compiler (4-level precedence, conflicts, alias resolver &
         "504": { title: "Upstream Slow" },
       });
     });
+
+    it("compiles Stage 1 ip_allowlist and Stage 4 request_processing.validation (M12-01)", () => {
+      const compiled = compileSnapshotFromInputs({
+        version: 44,
+        env: "DEV",
+        apis: [testApi],
+        routes: [testRoute],
+        policies: [
+          {
+            id: "pol_tp_wl",
+            scopeType: "GLOBAL",
+            scopeId: null,
+            stage: 1,
+            policyType: "THREAT_PROTECTION",
+            configJson: {
+              trust_x_forwarded_for: true,
+              ip_allowlist: ["10.0.0.0/8", "192.168.1.5"],
+            },
+            enabled: true,
+            priority: 0,
+          },
+          {
+            id: "pol_val",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 4,
+            policyType: "REQUEST_PROCESSING",
+            configJson: {
+              validation: {
+                required_headers: ["X-Tenant-Id"],
+                required_query: ["limit"],
+                query_params: {
+                  limit: { param_type: "integer", min: 1, max: 100 },
+                },
+                body_allowed_content_types: ["application/json"],
+                body_required_fields: ["amount", "customer.email"],
+              },
+            },
+            enabled: true,
+            priority: 0,
+          },
+          {
+            id: "pol_rt",
+            scopeType: "API",
+            scopeId: testApi.id,
+            stage: 5,
+            policyType: "ROUTING",
+            configJson: {
+              strategy: "STRAIGHT_THROUGH",
+              connect_timeout_ms: 1000,
+              read_timeout_ms: 2000,
+              upstreams: [{ url: "${alias.ORDERS_BACKEND_URL}", weight: 1 }],
+            },
+            enabled: true,
+            priority: 0,
+          },
+        ],
+        applications: [],
+        aliases: [
+          { env: "DEV", name: "ORDERS_BACKEND_URL", value: "http://127.0.0.1:9000" },
+        ],
+      });
+
+      expect(compiled.global_threat_protection.ip_allowlist).toEqual([
+        "10.0.0.0/8",
+        "192.168.1.5",
+      ]);
+      expect(compiled.routes[0].effective_policy.request_processing?.validation).toEqual({
+        required_headers: ["X-Tenant-Id"],
+        required_query: ["limit"],
+        query_params: {
+          limit: { param_type: "integer", min: 1, max: 100 },
+        },
+        body_allowed_content_types: ["application/json"],
+        body_required_fields: ["amount", "customer.email"],
+      });
+    });
   });
 });

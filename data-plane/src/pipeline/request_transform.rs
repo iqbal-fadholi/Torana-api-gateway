@@ -1,12 +1,324 @@
-use crate::config::{MockConfig, RequestProcessingPolicy};
+use crate::config::{
+    MockConfig, ParamType, ParameterRule, RequestProcessingPolicy, RequestValidationConfig,
+};
+use crate::pipeline::error_handler::ProblemSpec;
 use crate::pipeline::routing::evaluate_predicate;
 use crate::variables::{resolve_template, VariableContext};
 use bytes::Bytes;
 use pingora::http::{RequestHeader, ResponseHeader};
 use pingora::proxy::Session;
 use pingora::Result;
+use regex::Regex;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// Validation failure raised by Stage 4 Parameter & Payload Validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterValidationError {
+    pub message: String,
+}
+
+impl ParameterValidationError {
+    pub fn problem_spec(&self) -> ProblemSpec {
+        ProblemSpec {
+            status: 400,
+            problem_type: Cow::Borrowed(
+                "https://custom-api-gateway.internal/errors/parameter-validation-failed",
+            ),
+            title: Cow::Borrowed("Bad Request"),
+            detail: Cow::Owned(self.message.clone()),
+        }
+    }
+}
+
+/// Validates request headers, query parameters, path parameters, and Content-Type
+/// against Stage 4 `request_processing.validation`.
+pub fn validate_request_parameters(
+    req: &RequestHeader,
+    path_params: &HashMap<String, String>,
+    validation: &RequestValidationConfig,
+) -> std::result::Result<(), ParameterValidationError> {
+    let query_map = parse_decoded_query_map(req.uri.query());
+
+    if let Some(required_headers) = &validation.required_headers {
+        for name in required_headers {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let val = get_header_case_insensitive(req, trimmed);
+            if val.is_none_or(|v| v.trim().is_empty()) {
+                return Err(ParameterValidationError {
+                    message: format!("Missing required header '{trimmed}'"),
+                });
+            }
+        }
+    }
+
+    if let Some(required_query) = &validation.required_query {
+        for name in required_query {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let val = query_map.get(trimmed);
+            if val.is_none_or(|v| v.trim().is_empty()) {
+                return Err(ParameterValidationError {
+                    message: format!("Missing required query parameter '{trimmed}'"),
+                });
+            }
+        }
+    }
+
+    if let Some(header_rules) = &validation.header_params {
+        let mut keys: Vec<&String> = header_rules.keys().collect();
+        keys.sort();
+        for name in keys {
+            if let Some(rule) = header_rules.get(name) {
+                if let Some(val) = get_header_case_insensitive(req, name) {
+                    validate_single_param("header", name, val, rule)?;
+                }
+            }
+        }
+    }
+
+    if let Some(query_rules) = &validation.query_params {
+        let mut keys: Vec<&String> = query_rules.keys().collect();
+        keys.sort();
+        for name in keys {
+            if let Some(rule) = query_rules.get(name) {
+                if let Some(val) = query_map.get(name) {
+                    validate_single_param("query parameter", name, val, rule)?;
+                }
+            }
+        }
+    }
+
+    if let Some(path_rules) = &validation.path_params {
+        let mut keys: Vec<&String> = path_rules.keys().collect();
+        keys.sort();
+        for name in keys {
+            if let Some(rule) = path_rules.get(name) {
+                if let Some(val) = path_params.get(name) {
+                    validate_single_param("path parameter", name, val, rule)?;
+                }
+            }
+        }
+    }
+
+    if let Some(allowed_cts) = &validation.body_allowed_content_types {
+        if !allowed_cts.is_empty() {
+            let has_body_method = matches!(
+                req.method,
+                http::Method::POST | http::Method::PUT | http::Method::PATCH
+            );
+            let raw_ct = get_header_case_insensitive(req, "content-type");
+            if has_body_method || raw_ct.is_some() {
+                let media_type = raw_ct
+                    .and_then(|v| v.split(';').next())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let matched = allowed_cts.iter().any(|allowed| {
+                    let candidate = allowed.split(';').next().unwrap_or("").trim();
+                    !candidate.is_empty() && media_type.eq_ignore_ascii_case(candidate)
+                });
+                if !matched {
+                    return Err(ParameterValidationError {
+                        message: format!(
+                            "Unsupported Content-Type '{}'; allowed: {}",
+                            if media_type.is_empty() {
+                                "<missing>"
+                            } else {
+                                media_type
+                            },
+                            allowed_cts.join(", ")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates that a JSON request payload is a valid JSON object containing all
+/// configured `body_required_fields` (supporting dot-separated paths like `customer.email`).
+pub fn validate_json_body_fields(
+    body: &[u8],
+    required_fields: &[String],
+) -> std::result::Result<(), ParameterValidationError> {
+    if required_fields.is_empty() {
+        return Ok(());
+    }
+    if body.is_empty() {
+        return Err(ParameterValidationError {
+            message: format!(
+                "Request JSON body is required (missing fields: {})",
+                required_fields.join(", ")
+            ),
+        });
+    }
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| ParameterValidationError {
+        message: "Request body must be valid JSON".to_string(),
+    })?;
+    if !parsed.is_object() {
+        return Err(ParameterValidationError {
+            message: "Request JSON body must be a JSON object".to_string(),
+        });
+    }
+
+    for field in required_fields {
+        let trimmed = field.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut cursor = &parsed;
+        let mut found = true;
+        for segment in trimmed.split('.') {
+            match cursor.as_object().and_then(|obj| obj.get(segment)) {
+                Some(next) if !next.is_null() => {
+                    cursor = next;
+                }
+                _ => {
+                    found = false;
+                    break;
+                }
+            }
+        }
+        if !found {
+            return Err(ParameterValidationError {
+                message: format!("Missing required JSON body field '{trimmed}'"),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn get_header_case_insensitive<'a>(req: &'a RequestHeader, target: &str) -> Option<&'a str> {
+    req.headers.iter().find_map(|(name, value)| {
+        if name.as_str().eq_ignore_ascii_case(target) {
+            value.to_str().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn parse_decoded_query_map(raw_query: Option<&str>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(raw) = raw_query else {
+        return map;
+    };
+    for segment in raw.split('&') {
+        if segment.is_empty() {
+            continue;
+        }
+        let (k, v) = match segment.split_once('=') {
+            Some((k, v)) => (percent_decode_query(k), percent_decode_query(v)),
+            None => (percent_decode_query(segment), String::new()),
+        };
+        map.entry(k).or_insert(v);
+    }
+    map
+}
+
+fn validate_single_param(
+    scope: &str,
+    name: &str,
+    value: &str,
+    rule: &ParameterRule,
+) -> std::result::Result<(), ParameterValidationError> {
+    let mut parsed_num: Option<f64> = None;
+
+    if let Some(param_type) = rule.param_type {
+        match param_type {
+            ParamType::String => {}
+            ParamType::Integer => {
+                let parsed = value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': expected integer"),
+                    })?;
+                parsed_num = Some(parsed as f64);
+            }
+            ParamType::Number => {
+                let parsed = value
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': expected number"),
+                    })?;
+                if !parsed.is_finite() {
+                    return Err(ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': expected finite number"),
+                    });
+                }
+                parsed_num = Some(parsed);
+            }
+            ParamType::Boolean => {
+                if !matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "false") {
+                    return Err(ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': expected boolean"),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(enum_values) = &rule.enum_values {
+        if !enum_values.is_empty() && !enum_values.iter().any(|allowed| allowed == value) {
+            return Err(ParameterValidationError {
+                message: format!(
+                    "Invalid {scope} '{name}': must be one of [{}]",
+                    enum_values.join(", ")
+                ),
+            });
+        }
+    }
+
+    if let Some(pattern) = rule.pattern.as_deref() {
+        if !pattern.is_empty() {
+            if let Ok(re) = Regex::new(pattern) {
+                if !re.is_match(value) {
+                    return Err(ParameterValidationError {
+                        message: format!(
+                            "Invalid {scope} '{name}': does not match required pattern"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    if rule.min.is_some() || rule.max.is_some() {
+        let metric = match rule.param_type {
+            Some(ParamType::Integer | ParamType::Number) => parsed_num,
+            _ => Some(value.chars().count() as f64),
+        };
+        if let Some(val) = metric {
+            if let Some(min) = rule.min {
+                if val < min {
+                    return Err(ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': below minimum {min}"),
+                    });
+                }
+            }
+            if let Some(max) = rule.max {
+                if val > max {
+                    return Err(ParameterValidationError {
+                        message: format!("Invalid {scope} '{name}': exceeds maximum {max}"),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
 
 /// Builds the mocked response header and body bytes synchronously using `ctx`
 /// so no immutable borrow of `session` crosses an `.await` point.
@@ -387,6 +699,7 @@ mod tests {
                 max_json_depth: 16,
                 global_rps_limit: 5000,
                 ip_denylist: vec![],
+                ip_allowlist: Vec::new(),
             },
             routes: vec![RouteSpec {
                 route_id: "rt_orders".to_string(),
@@ -592,6 +905,7 @@ mod tests {
             strip_headers: None,
             set_query: Some(set_query),
             strip_query: Some(vec!["debug".to_string()]),
+            validation: None,
         };
 
         let rewritten = apply_query_processing(req_hdr.uri.query(), &policy, &var_ctx)
@@ -733,6 +1047,178 @@ mod tests {
         assert_eq!(j3["status"], "ok");
 
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn parameter_validation_and_whitelist_validates_headers_query_path_and_json_body() {
+        let (upstream_addr, hits) = spawn_header_echo_upstream().await;
+
+        let mut query_params = HashMap::new();
+        query_params.insert(
+            "limit".to_string(),
+            ParameterRule {
+                param_type: Some(ParamType::Integer),
+                min: Some(1.0),
+                max: Some(100.0),
+                ..Default::default()
+            },
+        );
+        query_params.insert(
+            "env".to_string(),
+            ParameterRule {
+                param_type: Some(ParamType::String),
+                enum_values: Some(vec!["dev".to_string(), "prod".to_string()]),
+                ..Default::default()
+            },
+        );
+
+        let mut path_params = HashMap::new();
+        path_params.insert(
+            "order_id".to_string(),
+            ParameterRule {
+                param_type: Some(ParamType::String),
+                pattern: Some("^ord-[0-9]+$".to_string()),
+                ..Default::default()
+            },
+        );
+
+        let validation = RequestValidationConfig {
+            required_headers: Some(vec!["X-Tenant-Id".to_string()]),
+            required_query: Some(vec!["limit".to_string()]),
+            header_params: None,
+            query_params: Some(query_params),
+            path_params: Some(path_params),
+            body_allowed_content_types: Some(vec!["application/json".to_string()]),
+            body_required_fields: Some(vec!["amount".to_string(), "customer.email".to_string()]),
+        };
+
+        let snapshot = ConfigSnapshot {
+            version: 1,
+            checksum: format!("sha256:{}", "d".repeat(64)),
+            generated_at: "2026-12-16T23:30:00Z".to_string(),
+            global_threat_protection: GlobalThreatProtection::default(),
+            routes: vec![RouteSpec {
+                route_id: "rt_validated_order".to_string(),
+                api_id: "api_orders_v1".to_string(),
+                protocol: None,
+                method: HttpMethod::Post,
+                path_pattern: "/v1/orders/{order_id}".to_string(),
+                mock: MockConfig {
+                    enabled: false,
+                    status_code: None,
+                    headers: None,
+                    body: None,
+                    rules: None,
+                },
+                effective_policy: EffectivePolicy {
+                    threat_protection: None,
+                    transport: TransportPolicy {
+                        require_https: false,
+                        on_plain_http: None,
+                    },
+                    identify_and_authorize: None,
+                    request_processing: Some(RequestProcessingPolicy {
+                        validation: Some(validation),
+                        ..Default::default()
+                    }),
+                    routing: RoutingPolicy {
+                        strategy: RoutingStrategy::StraightThrough,
+                        algorithm: None,
+                        connect_timeout_ms: 1000,
+                        read_timeout_ms: 2000,
+                        strip_prefix: None,
+                        path_rewrite: None,
+                        conditions: None,
+                        outbound_auth: None,
+                        retry: None,
+                        circuit_breaker: None,
+                        upstreams: vec![UpstreamTarget {
+                            url: format!("http://{upstream_addr}"),
+                            weight: 1,
+                        }],
+                    },
+                    traffic_monitoring: None,
+                    response_processing: None,
+                    error_handling: ErrorHandlingPolicy {
+                        format: ErrorFormat::Rfc7807,
+                        hide_upstream_details: true,
+                        custom_responses: None,
+                    },
+                },
+            }],
+            applications: HashMap::new(),
+        };
+
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        // 1) Missing required header X-Tenant-Id -> 400 RFC 7807
+        let (s1, h1, b1) = send_raw(
+            proxy_addr,
+            "POST /v1/orders/ord-12?limit=10 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .await;
+        assert_eq!(s1, 400);
+        assert!(h1
+            .to_ascii_lowercase()
+            .contains("content-type: application/problem+json"));
+        assert!(b1.contains("parameter-validation-failed"));
+        assert!(b1.contains("X-Tenant-Id"));
+
+        // 2) Invalid path regex (order_id must match ^ord-[0-9]+$) -> 400
+        let (s2, _, b2) = send_raw(
+            proxy_addr,
+            "POST /v1/orders/bad-id?limit=10 HTTP/1.1\r\nHost: localhost\r\nX-Tenant-Id: acme\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .await;
+        assert_eq!(s2, 400);
+        assert!(b2.contains("order_id"));
+
+        // 3) Query param exceeds max (limit=500 > 100) -> 400
+        let (s3, _, b3) = send_raw(
+            proxy_addr,
+            "POST /v1/orders/ord-12?limit=500 HTTP/1.1\r\nHost: localhost\r\nX-Tenant-Id: acme\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        )
+        .await;
+        assert_eq!(s3, 400);
+        assert!(b3.contains("limit"));
+
+        // 4) Wrong Content-Type -> 400 (all 4 header/query/path/CT failures short-circuit before upstream)
+        let (s4, _, b4) = send_raw(
+            proxy_addr,
+            "POST /v1/orders/ord-12?limit=10 HTTP/1.1\r\nHost: localhost\r\nX-Tenant-Id: acme\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi",
+        )
+        .await;
+        assert_eq!(s4, 400);
+        assert!(b4.contains("Content-Type"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 5) Missing required JSON body nested field customer.email -> 400 RFC 7807
+        let bad_json = r#"{"amount":42}"#;
+        let req5 = format!(
+            "POST /v1/orders/ord-12?limit=10&env=prod HTTP/1.1\r\nHost: localhost\r\nX-Tenant-Id: acme\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            bad_json.len(),
+            bad_json
+        );
+        let (s5, h5, b5) = send_raw(proxy_addr, &req5).await;
+        assert_eq!(s5, 400);
+        assert!(h5
+            .to_ascii_lowercase()
+            .contains("content-type: application/problem+json"));
+        assert!(b5.contains("parameter-validation-failed"));
+        assert!(b5.contains("customer.email"));
+
+        // 6) Valid request passes all checks and reaches upstream -> 200 OK
+        let good_json = r#"{"amount":42,"customer":{"email":"a@b.com"}}"#;
+        let req6 = format!(
+            "POST /v1/orders/ord-12?limit=10&env=prod HTTP/1.1\r\nHost: localhost\r\nX-Tenant-Id: acme\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            good_json.len(),
+            good_json
+        );
+        let (s6, _, _b6) = send_raw(proxy_addr, &req6).await;
+        assert_eq!(s6, 200);
+        assert!(hits.load(Ordering::SeqCst) >= 1);
+
         let _ = shutdown_tx.send(true);
     }
 }

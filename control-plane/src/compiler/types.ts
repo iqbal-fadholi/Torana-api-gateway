@@ -66,12 +66,31 @@ export interface CustomErrorTemplate {
   detail?: string;
 }
 
+export interface ParameterRule {
+  param_type?: "string" | "integer" | "number" | "boolean";
+  pattern?: string;
+  enum_values?: string[];
+  min?: number;
+  max?: number;
+}
+
+export interface RequestValidationConfig {
+  required_headers?: string[];
+  required_query?: string[];
+  header_params?: Record<string, ParameterRule>;
+  query_params?: Record<string, ParameterRule>;
+  path_params?: Record<string, ParameterRule>;
+  body_allowed_content_types?: string[];
+  body_required_fields?: string[];
+}
+
 export interface ThreatProtectionConfig {
   trust_x_forwarded_for: boolean;
   max_body_bytes: number;
   max_json_depth: number;
   global_rps_limit: number;
   ip_denylist: string[];
+  ip_allowlist?: string[];
 }
 
 export interface ConfigSnapshot {
@@ -131,6 +150,7 @@ export interface RouteSpec {
       strip_headers?: string[];
       set_query?: Record<string, string>;
       strip_query?: string[];
+      validation?: RequestValidationConfig;
     };
     routing: {
       strategy: "STRAIGHT_THROUGH" | "LOAD_BALANCER" | "CONDITIONAL" | "DYNAMIC";

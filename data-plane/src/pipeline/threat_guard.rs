@@ -7,6 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreatViolation {
     DeniedIp { client_ip: IpAddr },
+    IpNotWhitelisted { client_ip: Option<IpAddr> },
     InvalidContentLength,
     PayloadTooLarge { size_bytes: usize, max_bytes: usize },
     JsonDepthExceeded { max_depth: usize },
@@ -23,6 +24,14 @@ impl ThreatViolation {
                 detail: Cow::Borrowed(
                     "Client IP address is denied by gateway threat protection policy",
                 ),
+            },
+            Self::IpNotWhitelisted { .. } => ProblemSpec {
+                status: 403,
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/ip-not-allowed",
+                ),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Client IP address is not in the gateway IP allowlist"),
             },
             Self::InvalidContentLength => ProblemSpec {
                 status: 400,
@@ -200,6 +209,12 @@ pub fn check_request_headers(
     if let Some(ip) = client_ip {
         if is_ip_denied(ip, &policy.ip_denylist) {
             return Err(ThreatViolation::DeniedIp { client_ip: ip });
+        }
+    }
+    if !policy.ip_allowlist.is_empty() {
+        let allowed = client_ip.is_some_and(|ip| is_ip_in_cidrs(ip, &policy.ip_allowlist));
+        if !allowed {
+            return Err(ThreatViolation::IpNotWhitelisted { client_ip });
         }
     }
 
@@ -483,6 +498,7 @@ mod tests {
             max_json_depth: 4,
             global_rps_limit: 5000,
             ip_denylist: vec!["203.0.113.45".to_string()],
+            ip_allowlist: Vec::new(),
         };
         let snapshot = make_snapshot_with_threat_policy(policy, &format!("http://{upstream_addr}"));
         let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
@@ -517,6 +533,7 @@ mod tests {
             max_json_depth: 2,
             global_rps_limit: 5000,
             ip_denylist: vec!["203.0.113.45".to_string()],
+            ip_allowlist: Vec::new(),
         };
         let snapshot = make_snapshot_with_threat_policy(policy, &format!("http://{upstream_addr}"));
         let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
@@ -560,6 +577,47 @@ mod tests {
             .to_ascii_lowercase()
             .contains("content-type: application/problem+json"));
         assert!(body_depth.contains(r#""status":400"#));
+
+        let _ = shutdown_tx.send(true);
+    }
+
+    #[tokio::test]
+    async fn parameter_validation_and_whitelist_enforces_stage1_ip_allowlist() {
+        let (upstream_addr, hits) = spawn_echo_upstream().await;
+        let policy = GlobalThreatProtection {
+            trust_x_forwarded_for: true,
+            max_body_bytes: 2048,
+            max_json_depth: 4,
+            global_rps_limit: 5000,
+            ip_denylist: vec!["10.0.0.99".to_string()],
+            ip_allowlist: vec!["10.0.0.0/24".to_string(), "192.168.1.5".to_string()],
+        };
+        let snapshot = make_snapshot_with_threat_policy(policy, &format!("http://{upstream_addr}"));
+        let (proxy_addr, shutdown_tx) = spawn_proxy(snapshot).await;
+
+        // 1) IP outside allowlist -> 403 RFC 7807 ip-not-allowed
+        let outside_req = "POST /v1/ingest HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.10\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (s1, h1, b1) = send_raw(proxy_addr, outside_req).await;
+        assert_eq!(s1, 403);
+        assert!(h1
+            .to_ascii_lowercase()
+            .contains("content-type: application/problem+json"));
+        assert!(b1.contains("ip-not-allowed"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 2) IP inside allowlist AND in denylist -> denylist wins (403 ip-denied)
+        let denied_req = "POST /v1/ingest HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 10.0.0.99\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (s2, _, b2) = send_raw(proxy_addr, denied_req).await;
+        assert_eq!(s2, 403);
+        assert!(b2.contains("ip-denied"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 3) IP inside allowlist CIDR -> 200 OK
+        let allowed_req = "POST /v1/ingest HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 10.0.0.42\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let (s3, _, b3) = send_raw(proxy_addr, allowed_req).await;
+        assert_eq!(s3, 200);
+        assert!(b3.contains(r#""accepted":true"#));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         let _ = shutdown_tx.send(true);
     }

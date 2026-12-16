@@ -281,6 +281,16 @@ export function compileSnapshotFromInputs(params: {
         (v): v is string => typeof v === "string"
       );
     }
+    if (Array.isArray(cfg.ip_allowlist)) {
+      const allowlist = cfg.ip_allowlist.filter(
+        (v): v is string => typeof v === "string" && v.trim().length > 0
+      );
+      if (allowlist.length > 0) {
+        threatProtection.ip_allowlist = allowlist;
+      } else {
+        delete threatProtection.ip_allowlist;
+      }
+    }
   }
 
   threatProtection = substituteAliasesInValue(
@@ -346,6 +356,9 @@ export function compileSnapshotFromInputs(params: {
         max_json_depth: threatProtection.max_json_depth,
         global_rps_limit: threatProtection.global_rps_limit,
         ip_denylist: [...threatProtection.ip_denylist],
+        ...(threatProtection.ip_allowlist && threatProtection.ip_allowlist.length > 0
+          ? { ip_allowlist: [...threatProtection.ip_allowlist] }
+          : {}),
       };
       for (const tp of routeThreatPolicies) {
         const cfg = tp.configJson;
@@ -365,6 +378,16 @@ export function compileSnapshotFromInputs(params: {
           mergedTp.ip_denylist = cfg.ip_denylist.filter(
             (v): v is string => typeof v === "string"
           );
+        }
+        if (Array.isArray(cfg.ip_allowlist)) {
+          const allowlist = cfg.ip_allowlist.filter(
+            (v): v is string => typeof v === "string" && v.trim().length > 0
+          );
+          if (allowlist.length > 0) {
+            mergedTp.ip_allowlist = allowlist;
+          } else {
+            delete mergedTp.ip_allowlist;
+          }
         }
       }
       routeThreatProtection = mergedTp;
@@ -488,6 +511,7 @@ export function compileSnapshotFromInputs(params: {
       const mergedStripHeaders = new Set<string>();
       const mergedSetQuery: Record<string, string> = {};
       const mergedStripQuery = new Set<string>();
+      let mergedValidation: NonNullable<RouteSpec["effective_policy"]["request_processing"]>["validation"];
       for (const rp of reqProcPolicies) {
         if (
           rp.configJson.set_headers !== null &&
@@ -519,6 +543,120 @@ export function compileSnapshotFromInputs(params: {
             if (typeof q === "string") mergedStripQuery.add(q);
           }
         }
+        if (
+          rp.configJson.validation !== null &&
+          typeof rp.configJson.validation === "object" &&
+          !Array.isArray(rp.configJson.validation)
+        ) {
+          const rawVal = rp.configJson.validation as Record<string, unknown>;
+          const nextVal: NonNullable<
+            NonNullable<RouteSpec["effective_policy"]["request_processing"]>["validation"]
+          > = { ...(mergedValidation ?? {}) };
+          if (Array.isArray(rawVal.required_headers)) {
+            const list = rawVal.required_headers.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0
+            );
+            if (list.length > 0) nextVal.required_headers = list;
+            else delete nextVal.required_headers;
+          }
+          if (Array.isArray(rawVal.required_query)) {
+            const list = rawVal.required_query.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0
+            );
+            if (list.length > 0) nextVal.required_query = list;
+            else delete nextVal.required_query;
+          }
+          if (Array.isArray(rawVal.body_allowed_content_types)) {
+            const list = rawVal.body_allowed_content_types.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0
+            );
+            if (list.length > 0) nextVal.body_allowed_content_types = list;
+            else delete nextVal.body_allowed_content_types;
+          }
+          if (Array.isArray(rawVal.body_required_fields)) {
+            const list = rawVal.body_required_fields.filter(
+              (v): v is string => typeof v === "string" && v.trim().length > 0
+            );
+            if (list.length > 0) nextVal.body_required_fields = list;
+            else delete nextVal.body_required_fields;
+          }
+          for (const paramKey of ["header_params", "query_params", "path_params"] as const) {
+            const rawParams = rawVal[paramKey];
+            if (rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)) {
+              const parsedParams: Record<
+                string,
+                {
+                  param_type?: "string" | "integer" | "number" | "boolean";
+                  pattern?: string;
+                  enum_values?: string[];
+                  min?: number;
+                  max?: number;
+                }
+              > = { ...(nextVal[paramKey] ?? {}) };
+              for (const [pName, pRuleRaw] of Object.entries(
+                rawParams as Record<string, unknown>
+              )) {
+                if (!pRuleRaw || typeof pRuleRaw !== "object" || Array.isArray(pRuleRaw)) {
+                  continue;
+                }
+                const pr = pRuleRaw as Record<string, unknown>;
+                const rule: {
+                  param_type?: "string" | "integer" | "number" | "boolean";
+                  pattern?: string;
+                  enum_values?: string[];
+                  min?: number;
+                  max?: number;
+                } = {};
+                if (
+                  pr.param_type === "string" ||
+                  pr.param_type === "integer" ||
+                  pr.param_type === "number" ||
+                  pr.param_type === "boolean"
+                ) {
+                  rule.param_type = pr.param_type;
+                }
+                if (typeof pr.pattern === "string" && pr.pattern.trim()) {
+                  try {
+                    new RegExp(pr.pattern);
+                    rule.pattern = pr.pattern;
+                  } catch {
+                    errors.push(
+                      `Route '${route.id}' validation.${paramKey}.${pName} has invalid regex '${pr.pattern}'`
+                    );
+                  }
+                }
+                if (Array.isArray(pr.enum_values)) {
+                  const vals = pr.enum_values.filter(
+                    (v): v is string => typeof v === "string" && v.length > 0
+                  );
+                  if (vals.length > 0) rule.enum_values = vals;
+                }
+                if (typeof pr.min === "number" && Number.isFinite(pr.min)) {
+                  rule.min = pr.min;
+                }
+                if (typeof pr.max === "number" && Number.isFinite(pr.max)) {
+                  rule.max = pr.max;
+                }
+                if (
+                  rule.min !== undefined &&
+                  rule.max !== undefined &&
+                  rule.min > rule.max
+                ) {
+                  errors.push(
+                    `Route '${route.id}' validation.${paramKey}.${pName} has min (${rule.min}) > max (${rule.max})`
+                  );
+                }
+                parsedParams[pName] = rule;
+              }
+              if (Object.keys(parsedParams).length > 0) {
+                nextVal[paramKey] = parsedParams;
+              }
+            }
+          }
+          if (Object.keys(nextVal).length > 0) {
+            mergedValidation = nextVal;
+          }
+        }
       }
       requestProcessing = {
         set_headers:
@@ -531,6 +669,7 @@ export function compileSnapshotFromInputs(params: {
           Object.keys(mergedSetQuery).length > 0 ? mergedSetQuery : undefined,
         strip_query:
           mergedStripQuery.size > 0 ? Array.from(mergedStripQuery) : undefined,
+        ...(mergedValidation ? { validation: mergedValidation } : {}),
       };
     }
 

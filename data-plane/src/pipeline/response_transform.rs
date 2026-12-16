@@ -506,6 +506,7 @@ mod tests {
                 max_json_depth: 64,
                 global_rps_limit: 1000,
                 ip_denylist: Vec::new(),
+                ip_allowlist: Vec::new(),
             },
             routes: vec![RouteSpec {
                 route_id: "rt_cors_secure".to_string(),
@@ -628,6 +629,7 @@ mod tests {
                 max_json_depth: 64,
                 global_rps_limit: 1000,
                 ip_denylist: Vec::new(),
+                ip_allowlist: Vec::new(),
             },
             routes: vec![RouteSpec {
                 route_id: "rt_deep_transform".to_string(),
@@ -660,6 +662,7 @@ mod tests {
                         strip_headers: None,
                         set_query: Some(set_query),
                         strip_query: Some(vec!["debug".to_string()]),
+                        validation: None,
                     }),
                     routing: RoutingPolicy {
                         strategy: RoutingStrategy::StraightThrough,

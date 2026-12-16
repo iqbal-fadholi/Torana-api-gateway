@@ -252,7 +252,7 @@ impl CircuitBreakerRegistry {
 fn try_acquire_half_open_slot(entry: &UpstreamCircuitState, max_probes: u32) -> bool {
     entry
         .half_open_in_flight
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             if current < max_probes {
                 Some(current + 1)
             } else {
@@ -263,7 +263,7 @@ fn try_acquire_half_open_slot(entry: &UpstreamCircuitState, max_probes: u32) -> 
 }
 
 fn saturating_dec(counter: &AtomicU32) {
-    let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
         Some(current.saturating_sub(1))
     });
 }

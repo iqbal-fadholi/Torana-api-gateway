@@ -17,6 +17,7 @@ use crate::pipeline::error_handler::{
 };
 use crate::pipeline::request_transform::{
     apply_query_processing, apply_request_processing, build_mock_response, send_mock_response,
+    validate_json_body_fields, validate_request_parameters,
 };
 use crate::pipeline::resilience::{can_retry_request, is_retryable_error, CircuitBreakerRegistry};
 use crate::pipeline::response_transform::{
@@ -66,6 +67,9 @@ pub struct RequestCtx {
     pub json_depth_scanner: Option<JsonDepthScanner>,
     pub req_body_sample: Vec<u8>,
     pub capture_body_sample: bool,
+    pub body_validation_fields: Vec<String>,
+    pub validation_body_buf: Vec<u8>,
+    pub custom_problem_override: Option<ProblemSpec>,
     pub matched_route: Option<RouteSpec>,
     pub path_params: HashMap<String, String>,
     pub auth_identity: Option<AuthIdentity>,
@@ -204,6 +208,9 @@ impl ProxyHttp for GatewayProxy {
             json_depth_scanner: None,
             req_body_sample: Vec::new(),
             capture_body_sample: false,
+            body_validation_fields: Vec::new(),
+            validation_body_buf: Vec::new(),
+            custom_problem_override: None,
             matched_route: None,
             path_params: HashMap::new(),
             auth_identity: None,
@@ -503,6 +510,43 @@ impl ProxyHttp for GatewayProxy {
         ctx.matched_route = Some(route.clone());
         ctx.path_params = path_params;
 
+        // Stage 4 (Pre-Upstream): Parameter & Payload Validation
+        if let Some(validation) = route
+            .effective_policy
+            .request_processing
+            .as_ref()
+            .and_then(|rp| rp.validation.as_ref())
+        {
+            if let Err(err) =
+                validate_request_parameters(session.req_header(), &ctx.path_params, validation)
+            {
+                let spec = {
+                    let req_header = session.req_header();
+                    let var_ctx = VariableContext::new(
+                        &ctx.request_id,
+                        ctx.client_ip,
+                        &req_header.headers,
+                        req_header.uri.query(),
+                        &ctx.path_params,
+                        ctx.auth_identity.as_ref(),
+                    );
+                    err.problem_spec().with_error_policy(
+                        Some(&route.effective_policy.error_handling),
+                        Some(&var_ctx),
+                    )
+                };
+                ctx.final_status = spec.status;
+                session.set_keepalive(None);
+                write_problem_response(session, spec, &path, &ctx.request_id).await?;
+                return Ok(true);
+            }
+            if let Some(required_fields) = &validation.body_required_fields {
+                if !required_fields.is_empty() {
+                    ctx.body_validation_fields = required_fields.clone();
+                }
+            }
+        }
+
         // Stage 6 (Pre-Upstream): Rate Limiting & Plan Quota via Redis Lua Token Bucket
         let app_config = ctx
             .auth_identity
@@ -649,34 +693,50 @@ impl ProxyHttp for GatewayProxy {
         &self,
         _session: &mut Session,
         body: &mut Option<Bytes>,
-        _end_of_stream: bool,
+        end_of_stream: bool,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
-        let Some(chunk) = body.as_ref() else {
-            return Ok(());
-        };
-
-        ctx.body_bytes_received = ctx.body_bytes_received.saturating_add(chunk.len());
-        if ctx.body_bytes_received > ctx.max_body_bytes {
-            return Err(Error::explain(
-                ErrorType::HTTPStatus(413),
-                "request body exceeds max_body_bytes",
-            ));
-        }
-
-        if let Some(scanner) = &mut ctx.json_depth_scanner {
-            if scanner.feed(chunk).is_err() {
+        if let Some(chunk) = body.as_ref() {
+            ctx.body_bytes_received = ctx.body_bytes_received.saturating_add(chunk.len());
+            if ctx.body_bytes_received > ctx.max_body_bytes {
                 return Err(Error::explain(
-                    ErrorType::HTTPStatus(400),
-                    "JSON nesting depth exceeds max_json_depth",
+                    ErrorType::HTTPStatus(413),
+                    "request body exceeds max_body_bytes",
                 ));
+            }
+
+            if let Some(scanner) = &mut ctx.json_depth_scanner {
+                if scanner.feed(chunk).is_err() {
+                    return Err(Error::explain(
+                        ErrorType::HTTPStatus(400),
+                        "JSON nesting depth exceeds max_json_depth",
+                    ));
+                }
+            }
+
+            if ctx.capture_body_sample && ctx.req_body_sample.len() < MAX_LOG_BODY_SAMPLE_BYTES {
+                let remaining = MAX_LOG_BODY_SAMPLE_BYTES - ctx.req_body_sample.len();
+                let take = remaining.min(chunk.len());
+                ctx.req_body_sample.extend_from_slice(&chunk[..take]);
             }
         }
 
-        if ctx.capture_body_sample && ctx.req_body_sample.len() < MAX_LOG_BODY_SAMPLE_BYTES {
-            let remaining = MAX_LOG_BODY_SAMPLE_BYTES - ctx.req_body_sample.len();
-            let take = remaining.min(chunk.len());
-            ctx.req_body_sample.extend_from_slice(&chunk[..take]);
+        if !ctx.body_validation_fields.is_empty() {
+            if let Some(chunk) = body.take() {
+                ctx.validation_body_buf.extend_from_slice(&chunk);
+            }
+            if end_of_stream {
+                if let Err(err) =
+                    validate_json_body_fields(&ctx.validation_body_buf, &ctx.body_validation_fields)
+                {
+                    ctx.custom_problem_override = Some(err.problem_spec());
+                    return Err(Error::explain(ErrorType::HTTPStatus(400), err.message));
+                }
+                let validated = std::mem::take(&mut ctx.validation_body_buf);
+                if !validated.is_empty() {
+                    *body = Some(Bytes::from(validated));
+                }
+            }
         }
 
         Ok(())
@@ -1123,6 +1183,28 @@ impl ProxyHttp for GatewayProxy {
             .matched_route
             .as_ref()
             .map(|r| &r.effective_policy.error_handling);
+        if let Some(custom_spec) = ctx.custom_problem_override.take() {
+            let path = session.req_header().uri.path().to_string();
+            let spec = {
+                let req_header = session.req_header();
+                let var_ctx = VariableContext::new(
+                    &ctx.request_id,
+                    ctx.client_ip,
+                    &req_header.headers,
+                    req_header.uri.query(),
+                    &ctx.path_params,
+                    ctx.auth_identity.as_ref(),
+                );
+                custom_spec.with_error_policy(error_handling, Some(&var_ctx))
+            };
+            let status = spec.status;
+            ctx.final_status = status;
+            let _ = write_problem_response(session, spec, &path, &ctx.request_id).await;
+            return FailToProxy {
+                error_code: status,
+                can_reuse_downstream: false,
+            };
+        }
         let res = handle_fail_to_proxy_with_policy(
             session,
             e,

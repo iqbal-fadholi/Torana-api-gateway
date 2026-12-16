@@ -18,7 +18,8 @@
         "max_body_bytes": { "type": "integer", "minimum": 1024 },
         "max_json_depth": { "type": "integer", "minimum": 1 },
         "global_rps_limit": { "type": "integer", "minimum": 1 },
-        "ip_denylist": { "type": "array", "items": { "type": "string" } }
+        "ip_denylist": { "type": "array", "items": { "type": "string" } },
+        "ip_allowlist": { "type": "array", "items": { "type": "string" } }
       }
     },
     "routes": {
@@ -75,7 +76,8 @@
                   "max_body_bytes": { "type": "integer", "minimum": 1024 },
                   "max_json_depth": { "type": "integer", "minimum": 1 },
                   "global_rps_limit": { "type": "integer", "minimum": 1 },
-                  "ip_denylist": { "type": "array", "items": { "type": "string" } }
+                  "ip_denylist": { "type": "array", "items": { "type": "string" } },
+                  "ip_allowlist": { "type": "array", "items": { "type": "string" } }
                 }
               },
               "transport": {
@@ -114,7 +116,28 @@
                   "set_headers": { "type": "object", "additionalProperties": { "type": "string" } },
                   "strip_headers": { "type": "array", "items": { "type": "string" } },
                   "set_query": { "type": "object", "additionalProperties": { "type": "string" } },
-                  "strip_query": { "type": "array", "items": { "type": "string" } }
+                  "strip_query": { "type": "array", "items": { "type": "string" } },
+                  "validation": {
+                    "type": "object",
+                    "properties": {
+                      "required_headers": { "type": "array", "items": { "type": "string" } },
+                      "required_query": { "type": "array", "items": { "type": "string" } },
+                      "header_params": {
+                        "type": "object",
+                        "additionalProperties": { "$ref": "#/$defs/parameterRule" }
+                      },
+                      "query_params": {
+                        "type": "object",
+                        "additionalProperties": { "$ref": "#/$defs/parameterRule" }
+                      },
+                      "path_params": {
+                        "type": "object",
+                        "additionalProperties": { "$ref": "#/$defs/parameterRule" }
+                      },
+                      "body_allowed_content_types": { "type": "array", "items": { "type": "string" } },
+                      "body_required_fields": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
                 }
               },
               "routing": {
@@ -308,6 +331,18 @@
           "plan_rate_limit_rpm": { "type": "integer", "minimum": 1 },
           "plan_monthly_quota": { "type": "integer", "minimum": 1 }
         }
+      }
+    }
+  },
+  "$defs": {
+    "parameterRule": {
+      "type": "object",
+      "properties": {
+        "param_type": { "type": "string", "enum": ["string", "integer", "number", "boolean"] },
+        "pattern": { "type": "string" },
+        "enum_values": { "type": "array", "items": { "type": "string" } },
+        "min": { "type": "number" },
+        "max": { "type": "number" }
       }
     }
   }

@@ -570,6 +570,7 @@ mod tests {
                 max_json_depth: 8,
                 global_rps_limit: 5000,
                 ip_denylist: vec!["203.0.113.99".to_string()],
+                ip_allowlist: Vec::new(),
             },
             routes: vec![
                 make_route(

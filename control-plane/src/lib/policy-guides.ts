@@ -526,6 +526,21 @@ export const FIELD_HELP_TOOLTIPS: Record<string, FieldHelpTooltip> = {
     title: "Plan Monthly Quota",
     summary: "Total monthly request allowance tracked in Redis per subscribed application.",
   },
+  ip_allowlist: {
+    key: "ip_allowlist",
+    title: "IP Whitelist / Allowlist",
+    summary:
+      "When non-empty, only client IPs matching these exact IPs or CIDR ranges are allowed through Stage 1 (others receive RFC 7807 HTTP 403).",
+    pitfall: "IP Denylist still takes precedence if an IP appears in both lists.",
+    example: "10.0.0.0/8, 192.168.1.50",
+  },
+  request_validation: {
+    key: "request_validation",
+    title: "Parameter & Payload Validation",
+    summary:
+      "Validates required headers, query parameters, path/header/query types/regex/enums, allowed Content-Types, and required JSON body fields before hitting upstream (HTTP 400 RFC 7807 on failure).",
+    example: "required_headers: [\"X-Tenant-Id\"], body_required_fields: [\"amount\", \"customer.email\"]",
+  },
 };
 
 export function getStageGuide(stage: number): StagePolicyGuide {

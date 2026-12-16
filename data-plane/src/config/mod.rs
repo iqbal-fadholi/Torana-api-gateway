@@ -274,6 +274,8 @@ pub struct GlobalThreatProtection {
     pub max_json_depth: usize,
     pub global_rps_limit: u64,
     pub ip_denylist: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_allowlist: Vec<String>,
 }
 
 impl GlobalThreatProtection {
@@ -305,6 +307,7 @@ impl Default for GlobalThreatProtection {
             max_json_depth: 16,
             global_rps_limit: 5000,
             ip_denylist: Vec::new(),
+            ip_allowlist: Vec::new(),
         }
     }
 }
@@ -421,6 +424,9 @@ impl EffectivePolicy {
                 ConfigError::Validation(format!("route '{route_id}' threat_protection: {err}"))
             })?;
         }
+        if let Some(rp) = &self.request_processing {
+            rp.validate(route_id)?;
+        }
         self.routing.validate(route_id)?;
         if let Some(tm) = &self.traffic_monitoring {
             tm.validate(route_id)?;
@@ -479,7 +485,94 @@ pub struct IdentifyAndAuthorizePolicy {
     pub required_claims: Option<HashMap<String, serde_json::Value>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Allowed primitive value types for Stage 4 Parameter Validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamType {
+    String,
+    Integer,
+    Number,
+    Boolean,
+}
+
+/// Validation constraint applied to a header, query, or path parameter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParameterRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_type: Option<ParamType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+impl ParameterRule {
+    fn validate(&self, route_id: &str, scope: &str, name: &str) -> Result<(), ConfigError> {
+        if let Some(pattern) = self.pattern.as_deref() {
+            if !pattern.is_empty() {
+                regex::Regex::new(pattern).map_err(|err| {
+                    ConfigError::Validation(format!(
+                        "route '{route_id}' request_processing.validation.{scope}.{name} invalid regex '{pattern}': {err}"
+                    ))
+                })?;
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min, self.max) {
+            if min > max {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' request_processing.validation.{scope}.{name} has min ({min}) > max ({max})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Stage 4 Parameter & Payload Validation configuration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequestValidationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_query: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_params: Option<HashMap<String, ParameterRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_params: Option<HashMap<String, ParameterRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_params: Option<HashMap<String, ParameterRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_allowed_content_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_required_fields: Option<Vec<String>>,
+}
+
+impl RequestValidationConfig {
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if let Some(map) = &self.header_params {
+            for (name, rule) in map {
+                rule.validate(route_id, "header_params", name)?;
+            }
+        }
+        if let Some(map) = &self.query_params {
+            for (name, rule) in map {
+                rule.validate(route_id, "query_params", name)?;
+            }
+        }
+        if let Some(map) = &self.path_params {
+            for (name, rule) in map {
+                rule.validate(route_id, "path_params", name)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequestProcessingPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_headers: Option<HashMap<String, String>>,
@@ -489,6 +582,8 @@ pub struct RequestProcessingPolicy {
     pub set_query: Option<HashMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_query: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<RequestValidationConfig>,
 }
 
 impl RequestProcessingPolicy {
@@ -496,6 +591,13 @@ impl RequestProcessingPolicy {
     pub fn has_query_rules(&self) -> bool {
         self.set_query.as_ref().is_some_and(|m| !m.is_empty())
             || self.strip_query.as_ref().is_some_and(|v| !v.is_empty())
+    }
+
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if let Some(validation) = &self.validation {
+            validation.validate(route_id)?;
+        }
+        Ok(())
     }
 }
 

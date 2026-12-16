@@ -232,6 +232,7 @@ mod transport_and_global_rps {
                 max_json_depth: 16,
                 global_rps_limit,
                 ip_denylist: vec![],
+                ip_allowlist: Vec::new(),
             },
             routes: vec![RouteSpec {
                 route_id: "rt_secure".to_string(),

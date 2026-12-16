@@ -20,16 +20,24 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
 
   const createdAppIds: string[] = [];
   const restrictedTeamId = "team_m10_02_viewer";
+  const envAdminActorId = "m10_02_env_admin";
 
   beforeAll(async () => {
     await ensureDatabaseSchema();
     const db = getDb();
+    await db.delete(teamMembers).where(eq(teamMembers.actorId, envAdminActorId));
     await db.delete(teamMembers).where(eq(teamMembers.teamId, restrictedTeamId));
     await db.delete(teams).where(eq(teams.id, restrictedTeamId));
     await db.insert(teams).values({
       id: restrictedTeamId,
       name: "M10-02 ReadOnly Viewers",
       privileges: ["VIEW_ANALYTICS"],
+    });
+    await db.insert(teamMembers).values({
+      id: "tm_m10_02_admin",
+      teamId: "team_platform_admin",
+      actorId: envAdminActorId,
+      role: "ADMIN",
     });
     await db.insert(teamMembers).values({
       id: "tm_m10_02_bob",
@@ -55,6 +63,7 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
     for (const id of createdAppIds) {
       await db.delete(applications).where(eq(applications.id, id));
     }
+    await db.delete(teamMembers).where(eq(teamMembers.actorId, envAdminActorId));
     await db.delete(teamMembers).where(eq(teamMembers.teamId, restrictedTeamId));
     await db.delete(teams).where(eq(teams.id, restrictedTeamId));
   });
@@ -68,7 +77,7 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
       new Request("http://localhost/api/v1/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actorId: "admin", password: "wrong-password" }),
+        body: JSON.stringify({ actorId: envAdminActorId, password: "wrong-password" }),
       })
     );
     expect(badLogin.status).toBe(401);
@@ -78,7 +87,7 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
       new Request("http://localhost/api/v1/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ actorId: "admin", password: "super-secret-admin-pass" }),
+        body: JSON.stringify({ actorId: envAdminActorId, password: "super-secret-admin-pass" }),
       })
     );
     expect(goodLogin.status).toBe(200);
@@ -89,7 +98,7 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
       privileges: string[];
     };
     expect(loginJson.authenticated).toBe(true);
-    expect(loginJson.actor).toBe("admin");
+    expect(loginJson.actor).toBe(envAdminActorId);
     expect(loginJson.token).toMatch(/^gw_sess_v1\./);
     expect(loginJson.privileges).toContain("MANAGE_APIS");
     const setCookieHeader = goodLogin.headers.get("set-cookie") ?? "";
@@ -144,7 +153,7 @@ describe("M10-02 Control Plane Session Auth & Multi-Key Rotation with Grace Peri
     };
     expect(sessAuthJson.authenticated).toBe(true);
     expect(sessAuthJson.mode).toBe("session");
-    expect(sessAuthJson.actor).toBe("admin");
+    expect(sessAuthJson.actor).toBe(envAdminActorId);
 
     // Viewer RBAC enforcement even with valid session token
     const viewerLogin = await loginSession(
