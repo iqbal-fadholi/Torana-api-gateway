@@ -387,6 +387,63 @@ function Stage3IdentifyAuthorizeForm({
               <span>Add Required Claim</span>
             </Button>
           </div>
+
+          <div className="grid grid-cols-1 gap-2.5 border-t pt-2.5 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <Label className="text-[11px]">
+                <span>OAuth2 Introspection URI (RFC 7662, optional)</span>
+                <HelpTooltip fieldKey="introspection_uri" guidedMode={guidedMode} />
+              </Label>
+              <Input
+                className="font-mono text-xs"
+                placeholder="https://idp.internal/oauth2/introspect"
+                value={String(config.introspection_uri ?? "")}
+                onChange={(e) =>
+                  onUpdate({ introspection_uri: e.target.value.trim() || undefined })
+                }
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label className="text-[11px]">Introspection Authorization Header</Label>
+              <Input
+                className="font-mono text-xs"
+                placeholder="Basic ${alias.IDP_INTROSPECT_BASIC}"
+                value={String(config.introspection_auth_header ?? "")}
+                onChange={(e) =>
+                  onUpdate({ introspection_auth_header: e.target.value.trim() || undefined })
+                }
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label className="text-[11px]">Invalid Token HTTP Status</Label>
+              <Select
+                value={String(config.invalid_token_status ?? 401)}
+                onValueChange={(v) => onUpdate({ invalid_token_status: Number(v) })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="401">401 Unauthorized (Default)</SelectItem>
+                  <SelectItem value="403">403 Forbidden (Strict)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1">
+              <Label className="text-[11px]">Introspection Cache TTL (secs)</Label>
+              <Input
+                type="number"
+                min={1}
+                className="font-mono text-xs"
+                value={Number(config.introspection_cache_ttl_secs ?? 30)}
+                onChange={(e) =>
+                  onUpdate({
+                    introspection_cache_ttl_secs: Number(e.target.value) || undefined,
+                  })
+                }
+              />
+            </div>
+          </div>
         </div>
       )}
 

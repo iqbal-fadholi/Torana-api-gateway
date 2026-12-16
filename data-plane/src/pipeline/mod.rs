@@ -513,10 +513,12 @@ impl ProxyHttp for GatewayProxy {
                             &path_params,
                             None,
                         );
-                        auth_err.problem_spec().with_error_policy(
-                            Some(&route.effective_policy.error_handling),
-                            Some(&var_ctx),
-                        )
+                        auth_err
+                            .problem_spec_for_policy(auth_policy)
+                            .with_error_policy(
+                                Some(&route.effective_policy.error_handling),
+                                Some(&var_ctx),
+                            )
                     };
                     ctx.final_status = spec.status;
                     session.set_keepalive(None);

@@ -59,6 +59,8 @@ Control Plane browser sessions authenticate via **per-user PostgreSQL accounts (
 | `/api/v1/system/dashboard` | `GET` | Aggregates Rust Data Plane `GET /admin/status` (`ONLINE`/`OFFLINE`), snapshot `IN_SYNC`/`OUT_OF_SYNC`, Redis & PostgreSQL ping latencies, server CPU/RAM, active routes, upstream health, 24h traffic summary & recent audit logs | Any valid team privilege |
 | `/api/v1/system/health` | `GET` | Alias returning the system health & resource probe snapshot | Any valid team privilege |
 | `/api/v1/audit-logs` | `GET` | Returns latest 100 `audit_logs` entries ordered descending by `createdAt` | Any valid team privilege |
+| `/api/v1/oauth/token` | `POST` | Built-in OAuth2 `client_credentials` token endpoint (form-urlencoded, JSON, or HTTP Basic using consumer `client_id` & API key secret) issuing RS256 Bearer JWTs | Public (Consumer credentials) |
+| `/.well-known/jwks.json` | `GET` | Public RS256 JWKS keyset for verifying built-in OAuth2 access tokens in Data Plane Stage 3 | Public |
 | `/internal/config/snapshot` | `GET` | Data Plane pull endpoint (`?version=N`), guarded by `INTERNAL_CONFIG_TOKEN` (`X-Internal-Token`) when configured; returns `404` if none published | `X-Internal-Token` *(optional)* |
 | `/api/health` | `GET` | Health probe for Control Plane availability | Public |
 
@@ -104,7 +106,7 @@ All Data Plane error responses (`400`, `401`, `403`, `404`, `413`, `429`, `502`,
 
 | Status | `type` URI Suffix | Trigger |
 | --- | --- | --- |
-| `400` | `bad-request`, `invalid-content-length`, `json-depth-exceeded` | Malformed `Content-Length` or JSON nesting > `max_json_depth` |
+| `400` | `bad-request`, `invalid-content-length`, `json-depth-exceeded`, `parameter-validation-failed` | Malformed `Content-Length`, JSON nesting > `max_json_depth`, or Stage 4 parameter/payload validation failure |
 | `401` | `unauthorized`, `invalid-credentials` | Missing, invalid, or expired API Key / JWT |
 | `403` | `forbidden`, `ip-denied`, `ip-not-allowed`, `https-required`, `forbidden-application`, `insufficient-scope` | IP in `ip_denylist` or outside `allowed_ips`, plain HTTP when `require_https=true` (`REJECT_403`), app not in `allowed_app_ids`, or JWT lacks `required_scopes`/`required_claims` |
 | `404` | `not-found` | No matching method + path in `matchit` radix router |

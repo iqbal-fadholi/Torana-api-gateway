@@ -667,9 +667,9 @@
         "Policy Designer UI, Glossary/Playbooks, dan dokumentasi Markdown (README.md, docs/architecture.md, docs/api-reference.md) diperbarui dan seluruh gate ./harness/verify.sh all lulus bersih"
       ],
       "verification_command": "./harness/verify.sh all",
-      "status": "in_progress",
-      "verified_at": null,
-      "notes": "Added from API Gateway reference infographics (ByteByteGo Securing Backend with API Gateways JWT/OAuth2 client_credentials flow)."
+      "status": "verified",
+      "verified_at": "2026-12-16T23:47:30+07:00",
+      "notes": "Implemented Stage 3 OAuth2 RFC 7662 Token Introspection with lock-free ArcSwap TTL cache and configurable invalid_token_status (401/403), built-in Control Plane OAuth2 client_credentials token endpoint (POST /api/v1/oauth/token) + RS256 public JWKS endpoint (GET /.well-known/jwks.json), Stage 3 Policy Designer UI controls, Quick Glossary entries, and synced README.md, docs/architecture.md, and docs/api-reference.md. Verified cleanly via ./harness/verify.sh all (64 Rust tests + 71 Control Plane tests across 22 files)."
     }
   ],
   "phase_2_plan": "docs/phase-2-enhancement-plan.md"

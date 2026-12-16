@@ -560,6 +560,12 @@ export const FIELD_HELP_TOOLTIPS: Record<string, FieldHelpTooltip> = {
     summary:
       "Dynamically discovers upstream endpoints via DNS A/AAAA resolution or actively probes HTTP health endpoints in a background loop without blocking the hot path.",
   },
+  introspection_uri: {
+    key: "introspection_uri",
+    title: "OAuth2 Token Introspection (RFC 7662)",
+    summary:
+      "Validates opaque OAuth2 Bearer tokens against an Identity Provider introspection endpoint with a lock-free in-memory TTL cache. Built-in Control Plane JWKS is also available at /.well-known/jwks.json.",
+  },
 };
 
 export function getStageGuide(stage: number): StagePolicyGuide {

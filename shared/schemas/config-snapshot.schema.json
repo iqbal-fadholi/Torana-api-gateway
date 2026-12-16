@@ -100,6 +100,10 @@
                   "jwks_uri": { "type": "string" },
                   "jwt_issuer": { "type": "string" },
                   "jwt_audience": { "type": "string" },
+                  "introspection_uri": { "type": "string" },
+                  "introspection_auth_header": { "type": "string" },
+                  "introspection_cache_ttl_secs": { "type": "integer", "minimum": 1 },
+                  "invalid_token_status": { "type": "integer", "enum": [401, 403] },
                   "allowed_app_ids": { "type": "array", "items": { "type": "string" } },
                   "basic_users": {
                     "type": "object",

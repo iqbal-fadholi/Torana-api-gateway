@@ -89,6 +89,22 @@ impl AuthError {
             },
         }
     }
+
+    /// Maps this Stage 3 error to a sanitized [`ProblemSpec`], honoring
+    /// `policy.invalid_token_status` (e.g. `403` when configured for invalid tokens).
+    pub fn problem_spec_for_policy(&self, policy: &IdentifyAndAuthorizePolicy) -> ProblemSpec {
+        if matches!(self, Self::InvalidCredentials) && policy.invalid_token_status == Some(403) {
+            return ProblemSpec {
+                status: 403,
+                problem_type: Cow::Borrowed(
+                    "https://custom-api-gateway.internal/errors/invalid-credentials",
+                ),
+                title: Cow::Borrowed("Forbidden"),
+                detail: Cow::Borrowed("Provided authentication credentials are invalid or expired"),
+            };
+        }
+        self.problem_spec()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -97,10 +113,21 @@ struct CachedJwks {
     fetched_at: Instant,
 }
 
-/// Lock-free in-memory JWKS cache backed by `ArcSwap`, with single-flight
-/// refresh coordination on cache miss, expiry, or key rotation.
+#[derive(Debug, Clone)]
+struct CachedIntrospection {
+    active: bool,
+    claims: HashMap<String, serde_json::Value>,
+    expires_at: Instant,
+}
+
+const DEFAULT_INTROSPECTION_TTL_SECS: u64 = 30;
+const MAX_INTROSPECTION_CACHE_ENTRIES: usize = 2048;
+
+/// Lock-free in-memory JWKS & OAuth2 Token Introspection cache backed by `ArcSwap`,
+/// with single-flight refresh coordination on cache miss, expiry, or key rotation.
 pub struct JwksCache {
     entries: ArcSwap<HashMap<String, CachedJwks>>,
+    introspections: ArcSwap<HashMap<String, CachedIntrospection>>,
     refresh_lock: Mutex<()>,
     client: Client,
     ttl: Duration,
@@ -121,10 +148,106 @@ impl JwksCache {
             .unwrap_or_else(|_| Client::new());
         Self {
             entries: ArcSwap::from_pointee(HashMap::new()),
+            introspections: ArcSwap::from_pointee(HashMap::new()),
             refresh_lock: Mutex::new(()),
             client,
             ttl,
         }
+    }
+
+    /// Introspects an OAuth2 token against RFC 7662 `introspection_uri` with a
+    /// lock-free in-memory TTL cache.
+    pub async fn introspect_token(
+        &self,
+        introspection_uri: &str,
+        auth_header: Option<&str>,
+        token: &str,
+        cache_ttl_secs: u64,
+    ) -> Result<(bool, HashMap<String, serde_json::Value>), AuthError> {
+        let cache_key = hash_api_key(&format!("{introspection_uri}:{token}"));
+        let now = Instant::now();
+        {
+            let guard = self.introspections.load();
+            if let Some(entry) = guard.get(&cache_key) {
+                if now < entry.expires_at {
+                    return Ok((entry.active, entry.claims.clone()));
+                }
+            }
+        }
+
+        let mut req = self
+            .client
+            .post(introspection_uri)
+            .form(&[("token", token)]);
+        if let Some(hdr) = auth_header.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header("Authorization", hdr);
+        }
+
+        let response = req.send().await.map_err(|_| AuthError::JwksUnavailable)?;
+        if !response.status().is_success() {
+            return Err(AuthError::JwksUnavailable);
+        }
+
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| AuthError::JwksUnavailable)?;
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| AuthError::JwksUnavailable)?;
+        let Some(obj) = parsed.as_object() else {
+            return Err(AuthError::InvalidCredentials);
+        };
+
+        let active = obj
+            .get("active")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut claims: HashMap<String, serde_json::Value> =
+            obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+
+        // Enforce exp claim if provided by the introspection server.
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut effective_ttl = cache_ttl_secs.max(1);
+        let is_active = if active {
+            if let Some(exp) = claims.get("exp").and_then(serde_json::Value::as_u64) {
+                if exp <= now_epoch {
+                    false
+                } else {
+                    effective_ttl = effective_ttl.min(exp - now_epoch);
+                    true
+                }
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        if !is_active {
+            claims.clear();
+        }
+
+        let mut next = (**self.introspections.load()).clone();
+        if next.len() >= MAX_INTROSPECTION_CACHE_ENTRIES {
+            next.retain(|_, v| now < v.expires_at);
+            if next.len() >= MAX_INTROSPECTION_CACHE_ENTRIES {
+                next.clear();
+            }
+        }
+        next.insert(
+            cache_key,
+            CachedIntrospection {
+                active: is_active,
+                claims: claims.clone(),
+                expires_at: now + Duration::from_secs(effective_ttl),
+            },
+        );
+        self.introspections.store(Arc::new(next));
+
+        Ok((is_active, claims))
     }
 
     /// Returns cached JWKS for `jwks_uri`, fetching via HTTP when missing,
@@ -369,7 +492,27 @@ pub async fn authenticate_request_with_ip(
     }
 
     if let Some(token) = bearer_token {
-        let identity = authenticate_jwt(policy, applications, token, jwks_cache).await?;
+        let has_jwks = policy
+            .jwks_uri
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+        let has_introspection = policy
+            .introspection_uri
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+
+        let identity = if has_introspection && (!has_jwks || decode_header(token).is_err()) {
+            authenticate_oauth2_introspection(policy, applications, token, jwks_cache).await?
+        } else {
+            match authenticate_jwt(policy, applications, token, jwks_cache).await {
+                Ok(id) => id,
+                Err(_) if has_introspection => {
+                    authenticate_oauth2_introspection(policy, applications, token, jwks_cache)
+                        .await?
+                }
+                Err(err) => return Err(err),
+            }
+        };
         verify_ip_allowlist_if_present(policy, client_ip)?;
         verify_required_scopes_and_claims(policy, &identity.jwt_claims)?;
         return Ok(identity);
@@ -411,6 +554,106 @@ pub async fn authenticate_request_with_ip(
     }
 
     Err(AuthError::MissingCredentials)
+}
+
+async fn authenticate_oauth2_introspection(
+    policy: &IdentifyAndAuthorizePolicy,
+    applications: &HashMap<String, ApplicationConfig>,
+    token: &str,
+    jwks_cache: &JwksCache,
+) -> Result<AuthIdentity, AuthError> {
+    let introspection_uri = policy
+        .introspection_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or(AuthError::InvalidCredentials)?;
+
+    let ttl_secs = policy
+        .introspection_cache_ttl_secs
+        .unwrap_or(DEFAULT_INTROSPECTION_TTL_SECS);
+    let (active, claims) = jwks_cache
+        .introspect_token(
+            introspection_uri,
+            policy.introspection_auth_header.as_deref(),
+            token,
+            ttl_secs,
+        )
+        .await?;
+
+    if !active {
+        return Err(AuthError::InvalidCredentials);
+    }
+
+    if let Some(expected_iss) = policy
+        .jwt_issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_iss = claims.get("iss").and_then(serde_json::Value::as_str);
+        if actual_iss != Some(expected_iss) {
+            return Err(AuthError::InvalidCredentials);
+        }
+    }
+
+    if let Some(expected_aud) = policy
+        .jwt_audience
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let aud_ok = match claims.get("aud") {
+            Some(serde_json::Value::String(s)) => s == expected_aud,
+            Some(serde_json::Value::Array(arr)) => arr
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s == expected_aud)),
+            _ => false,
+        };
+        if !aud_ok {
+            return Err(AuthError::InvalidCredentials);
+        }
+    }
+
+    let app_id = claims
+        .get("client_id")
+        .or_else(|| claims.get("azp"))
+        .or_else(|| claims.get("sub"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("oauth2-client")
+        .to_string();
+
+    match policy.lookup_mode {
+        LookupMode::RegisteredApps => {
+            if !policy.allowed_app_ids.is_empty()
+                && !policy.allowed_app_ids.iter().any(|id| id == &app_id)
+            {
+                return Err(AuthError::ForbiddenApp);
+            }
+        }
+        LookupMode::GlobalApps => {
+            if !applications.is_empty() && !applications.contains_key(&app_id) {
+                return Err(AuthError::ForbiddenApp);
+            }
+        }
+        LookupMode::DefaultApp => {}
+    }
+
+    let consumer_name = claims
+        .get("username")
+        .or_else(|| claims.get("sub"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&app_id)
+        .to_string();
+
+    Ok(AuthIdentity {
+        application_id: app_id,
+        consumer_name,
+        method: AuthMethod::Oauth2,
+        jwt_claims: claims,
+    })
 }
 
 fn verify_ip_allowlist_if_present(
@@ -1770,5 +2013,91 @@ mod tests {
             .expect("oauth2 bearer jwt should authenticate");
         assert_eq!(identity.application_id, "app_mobile");
         assert_eq!(identity.method, AuthMethod::Oauth2);
+    }
+
+    #[tokio::test]
+    async fn oauth2_introspection_and_403_invalid_token_status() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let idp_addr = listener.local_addr().expect("addr");
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_req = Arc::clone(&hits_clone);
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    hits_req.fetch_add(1, Ordering::SeqCst);
+
+                    let has_auth = raw
+                        .to_ascii_lowercase()
+                        .contains("authorization: basic idp-secret");
+                    let body = if has_auth && raw.contains("token=opaque-good-token") {
+                        r#"{"active":true,"client_id":"app_partner","sub":"svc-billing","scope":"orders:read orders:write","iss":"https://idp.internal"}"#
+                    } else {
+                        r#"{"active":false}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let jwks_cache = JwksCache::new(Duration::from_secs(60));
+        let apps = HashMap::new();
+        let policy = IdentifyAndAuthorizePolicy {
+            methods: vec![AuthMethod::Oauth2],
+            lookup_mode: LookupMode::RegisteredApps,
+            introspection_uri: Some(format!("http://{idp_addr}/oauth2/introspect")),
+            introspection_auth_header: Some("Basic idp-secret".to_string()),
+            introspection_cache_ttl_secs: Some(60),
+            invalid_token_status: Some(403),
+            jwt_issuer: Some("https://idp.internal".to_string()),
+            allowed_app_ids: vec!["app_partner".to_string()],
+            required_scopes: Some(vec!["orders:read".to_string()]),
+            ..Default::default()
+        };
+
+        // 1) Valid opaque token authenticates via RFC 7662 introspection and caches result
+        let mut req_ok = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
+        req_ok
+            .insert_header("Authorization", "Bearer opaque-good-token")
+            .expect("hdr");
+        let id1 = authenticate_request(&policy, &apps, &req_ok, &jwks_cache)
+            .await
+            .expect("introspection should succeed");
+        assert_eq!(id1.application_id, "app_partner");
+        assert_eq!(id1.method, AuthMethod::Oauth2);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Second call uses lock-free cache -> zero extra IDP calls
+        let id2 = authenticate_request(&policy, &apps, &req_ok, &jwks_cache)
+            .await
+            .expect("cached introspection should succeed");
+        assert_eq!(id2.application_id, "app_partner");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 2) Inactive token fails and maps to configured 403 Forbidden
+        let mut req_bad = RequestHeader::build("GET", b"/v1/orders", None).expect("req");
+        req_bad
+            .insert_header("Authorization", "Bearer opaque-revoked-token")
+            .expect("hdr");
+        let err = authenticate_request(&policy, &apps, &req_bad, &jwks_cache)
+            .await
+            .expect_err("revoked token should fail");
+        assert_eq!(err, AuthError::InvalidCredentials);
+        let spec = err.problem_spec_for_policy(&policy);
+        assert_eq!(spec.status, 403);
+        assert_eq!(spec.title, "Forbidden");
     }
 }

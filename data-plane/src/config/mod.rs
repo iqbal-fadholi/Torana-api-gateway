@@ -424,6 +424,9 @@ impl EffectivePolicy {
                 ConfigError::Validation(format!("route '{route_id}' threat_protection: {err}"))
             })?;
         }
+        if let Some(auth) = &self.identify_and_authorize {
+            auth.validate(route_id)?;
+        }
         if let Some(rp) = &self.request_processing {
             rp.validate(route_id)?;
         }
@@ -473,6 +476,14 @@ pub struct IdentifyAndAuthorizePolicy {
     pub jwt_issuer: Option<String>,
     #[serde(default)]
     pub jwt_audience: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introspection_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introspection_auth_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introspection_cache_ttl_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_token_status: Option<u16>,
     #[serde(default)]
     pub allowed_app_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,6 +494,26 @@ pub struct IdentifyAndAuthorizePolicy {
     pub required_scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_claims: Option<HashMap<String, serde_json::Value>>,
+}
+
+impl IdentifyAndAuthorizePolicy {
+    fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if let Some(ttl) = self.introspection_cache_ttl_secs {
+            if ttl < 1 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' identify_and_authorize.introspection_cache_ttl_secs must be >= 1"
+                )));
+            }
+        }
+        if let Some(status) = self.invalid_token_status {
+            if status != 401 && status != 403 {
+                return Err(ConfigError::Validation(format!(
+                    "route '{route_id}' identify_and_authorize.invalid_token_status must be 401 or 403"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Allowed primitive value types for Stage 4 Parameter Validation.

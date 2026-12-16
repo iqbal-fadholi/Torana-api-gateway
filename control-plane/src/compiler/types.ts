@@ -162,6 +162,10 @@ export interface RouteSpec {
       jwks_uri?: string;
       jwt_issuer?: string;
       jwt_audience?: string;
+      introspection_uri?: string;
+      introspection_auth_header?: string;
+      introspection_cache_ttl_secs?: number;
+      invalid_token_status?: 401 | 403;
       allowed_app_ids: string[];
       basic_users?: Record<string, string>;
       allowed_ips?: string[];

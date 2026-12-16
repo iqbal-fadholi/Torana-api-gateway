@@ -417,6 +417,46 @@ export const GATEWAY_GLOSSARY: GlossaryEntry[] = [
     example: "failure_threshold: 5, open_duration_ms: 15000",
     relatedStage: "Stage 5",
   },
+  {
+    term: "Parameter Validation",
+    category: "Request Validation",
+    summary:
+      "Stage 4 edge contract check verifying required headers, query/path types, regexes, enums, Content-Types, and required JSON body fields (RFC 7807 400 on failure).",
+    example: "required_headers: [X-Tenant-Id], body_required_fields: [amount]",
+    relatedStage: "Stage 4",
+  },
+  {
+    term: "Throttling",
+    category: "Traffic Control",
+    summary:
+      "Progressive non-blocking traffic shaping that slows heavy callers down via Redis counters and X-Throttle-Delay-Ms before hard 429 rate limits trigger.",
+    example: "soft_limit: 60, delay_ms: 100, max_delay_ms: 2000",
+    relatedStage: "Stage 6",
+  },
+  {
+    term: "Traffic Splitting",
+    category: "Routing",
+    summary:
+      "Weighted multi-version routing (e.g. v1 80% / v2 20%) with optional deterministic sticky hashing by header, consumer, or IP and X-Traffic-Split response headers.",
+    example: "v1 (80%) / v2 (20%) sticky_by: HEADER",
+    relatedStage: "Stage 5",
+  },
+  {
+    term: "Service Discovery",
+    category: "Routing",
+    summary:
+      "Dynamic upstream resolution via DNS A/AAAA lookup or background active HTTP health checks updating a lock-free ArcSwap pool without blocking requests.",
+    example: "mode: ACTIVE_HEALTH, health_check_path: /health",
+    relatedStage: "Stage 5",
+  },
+  {
+    term: "OAuth2 Client Credentials",
+    category: "Authentication",
+    summary:
+      "Machine-to-machine token flow where a client exchanges client_id & client_secret at POST /api/v1/oauth/token for an RS256 JWT verified via /.well-known/jwks.json.",
+    example: "POST /api/v1/oauth/token -> Bearer JWT",
+    relatedStage: "Stage 3",
+  },
 ];
 
 export function filterGlossaryTerms(query: string): GlossaryEntry[] {

@@ -438,6 +438,22 @@ export function compileSnapshotFromInputs(params: {
       const jwksUri = hasTokenAuth ? nonEmptyString(winner.jwks_uri) : undefined;
       const jwtIssuer = hasTokenAuth ? nonEmptyString(winner.jwt_issuer) : undefined;
       const jwtAudience = hasTokenAuth ? nonEmptyString(winner.jwt_audience) : undefined;
+      const introspectionUri = hasTokenAuth
+        ? nonEmptyString(winner.introspection_uri)
+        : undefined;
+      const introspectionAuthHeader = hasTokenAuth
+        ? nonEmptyString(winner.introspection_auth_header)
+        : undefined;
+      const introspectionCacheTtlSecs =
+        hasTokenAuth &&
+        typeof winner.introspection_cache_ttl_secs === "number" &&
+        winner.introspection_cache_ttl_secs >= 1
+          ? Math.floor(winner.introspection_cache_ttl_secs)
+          : undefined;
+      const invalidTokenStatus =
+        hasTokenAuth && (winner.invalid_token_status === 401 || winner.invalid_token_status === 403)
+          ? winner.invalid_token_status
+          : undefined;
 
       const basicUsersEntries =
         hasBasic &&
@@ -486,6 +502,16 @@ export function compileSnapshotFromInputs(params: {
         ...(jwksUri ? { jwks_uri: jwksUri } : {}),
         ...(jwtIssuer ? { jwt_issuer: jwtIssuer } : {}),
         ...(jwtAudience ? { jwt_audience: jwtAudience } : {}),
+        ...(introspectionUri ? { introspection_uri: introspectionUri } : {}),
+        ...(introspectionAuthHeader
+          ? { introspection_auth_header: introspectionAuthHeader }
+          : {}),
+        ...(introspectionCacheTtlSecs !== undefined
+          ? { introspection_cache_ttl_secs: introspectionCacheTtlSecs }
+          : {}),
+        ...(invalidTokenStatus !== undefined
+          ? { invalid_token_status: invalidTokenStatus }
+          : {}),
         allowed_app_ids:
           !isIpOnly && Array.isArray(winner.allowed_app_ids)
             ? winner.allowed_app_ids.filter((id): id is string => typeof id === "string")
