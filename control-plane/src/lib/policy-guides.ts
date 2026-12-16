@@ -41,7 +41,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     whatDoesItDo:
       "Blocks abusive traffic at the edge before route matching by enforcing payload size limits, JSON depth, global RPS caps, and IP denylists.",
     whenToUse:
-      "Keep enabled globally to protect every backend from oversized requests, JSON bombs, and blocked IPs.",
+      "Keep enabled on your API to protect every backend from oversized requests, JSON bombs, and blocked IPs.",
     dataFlowSteps: [
       { label: "Client Request", detail: "IP + Payload" },
       { label: "Edge Guard", detail: "RPS, Size & Denylist" },
@@ -62,7 +62,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     },
     safeExample: {
       label: "Apply Safe Example",
-      recommendedScope: "GLOBAL",
+      recommendedScope: "API",
       configJson: {
         trust_x_forwarded_for: true,
         max_body_bytes: 1048576,
@@ -98,7 +98,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     },
     safeExample: {
       label: "Apply Safe Example",
-      recommendedScope: "GLOBAL",
+      recommendedScope: "API",
       configJson: {
         require_https: true,
         on_plain_http: "REJECT_403",
@@ -285,7 +285,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     },
     safeExample: {
       label: "Apply Safe Example",
-      recommendedScope: "GLOBAL",
+      recommendedScope: "API",
       configJson: {
         cors: { allow_origins: ["*"], allow_methods: ["GET", "POST", "OPTIONS"] },
         strip_headers: ["Server", "X-Powered-By"],
@@ -301,7 +301,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     whatDoesItDo:
       "Normalizes gateway errors (401, 403, 404, 413, 429, 502, 504) into RFC 7807 application/problem+json with X-Request-ID.",
     whenToUse:
-      "Keep enabled globally for consistent error contracts without leaking stack traces or internal IPs.",
+      "Keep enabled on your API for consistent error contracts without leaking stack traces or internal IPs.",
     dataFlowSteps: [
       { label: "Error Event", detail: "4xx / 5xx Fault" },
       { label: "RFC 7807 Mapper", detail: "Mask Stack + IPs" },
@@ -321,7 +321,7 @@ export const POLICY_STAGE_GUIDES: StagePolicyGuide[] = [
     },
     safeExample: {
       label: "Apply Safe Example",
-      recommendedScope: "GLOBAL",
+      recommendedScope: "API",
       configJson: {
         format: "RFC7807",
         hide_upstream_details: true,
@@ -491,7 +491,7 @@ export const FIELD_HELP_TOOLTIPS: Record<string, FieldHelpTooltip> = {
   scope_precedence: {
     key: "scope_precedence",
     title: "Scope Precedence Waterfall",
-    summary: "When multiple policies match a route, conflicts resolve in strict order: GLOBAL > METHOD > RESOURCE > API.",
+    summary: "Each API defines its own default policy flow, and individual routes can override specific stages (Route Override > API Default).",
   },
   api_base_path: {
     key: "api_base_path",

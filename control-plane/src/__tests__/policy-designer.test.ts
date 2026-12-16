@@ -231,12 +231,12 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(diff.removed).toBeGreaterThan(0);
   });
 
-  it("renders PolicyDesigner with 8 stages, Lucide SVGs, scope pills, Settings|Effective JSON|Diff tabs, Presets & Quick Fix", () => {
+  it("renders PolicyDesigner with 8 stages, Lucide SVGs, per-API scope pills, unified Save Policy Flow, Presets & Quick Fix", () => {
     const policies: PolicyRecord[] = [
       {
-        id: "pol_global_tp",
-        scopeType: "GLOBAL",
-        scopeId: null,
+        id: "pol_api_tp",
+        scopeType: "API",
+        scopeId: sampleApi.id,
         stage: 1,
         policyType: "THREAT_PROTECTION",
         configJson: { max_body_bytes: 1048576 },
@@ -290,13 +290,16 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
       })
     );
 
-    // 8 pipeline stages + Lucide SVGs + scope pills
+    // 8 pipeline stages + Lucide SVGs + per-API/route scope pills (no Global concept)
     expect(html).toContain("1. Threat Protection");
     expect(html).toContain("8. Error Handling");
     expect(html).toContain("lucide-shield-alert");
     expect(html).toContain("lucide-lock");
-    expect(html).toContain("Method Override");
-    expect(html).toContain("Global");
+    expect(html).toContain("Route Override");
+    expect(html).toContain("API Default");
+    expect(html).toContain("Save Policy Flow");
+    expect(html).not.toContain("GLOBAL SCOPE");
+    expect(html).not.toContain("Save to Scope:");
 
     // Horizontal pipeline endpoints (Input -> 8 stages -> Output), active vs bypass flow & metric chips
     expect(html).toContain("INPUT");
@@ -352,6 +355,56 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(validHtml).toContain('data-stage-status="bypass"');
     expect(validHtml).toContain("Direct · 5s");
 
+    // Per-API Stage 1 Threat Protection compiles onto route.effective_policy.threat_protection
+    const compiledWithPerApiTp = compileSnapshotFromInputs({
+      version: 1,
+      env: "DEV",
+      apis: [sampleApi],
+      routes: [sampleRoute],
+      policies: [
+        {
+          id: "pol_api_tp",
+          scopeType: "API",
+          scopeId: sampleApi.id,
+          stage: 1,
+          policyType: "THREAT_PROTECTION",
+          configJson: {
+            trust_x_forwarded_for: true,
+            max_body_bytes: 2097152,
+            max_json_depth: 12,
+            global_rps_limit: 1200,
+            ip_denylist: ["203.0.113.9"],
+          },
+          enabled: true,
+          priority: 0,
+        },
+        {
+          id: "pol_api_rt",
+          scopeType: "API",
+          scopeId: sampleApi.id,
+          stage: 5,
+          policyType: "ROUTING",
+          configJson: {
+            strategy: "STRAIGHT_THROUGH",
+            connect_timeout_ms: 2000,
+            read_timeout_ms: 5000,
+            upstreams: [{ url: "http://127.0.0.1:9000", weight: 1 }],
+          },
+          enabled: true,
+          priority: 0,
+        },
+      ],
+      applications: [],
+      aliases: [],
+    });
+    expect(compiledWithPerApiTp.routes[0]?.effective_policy.threat_protection).toEqual({
+      trust_x_forwarded_for: true,
+      max_body_bytes: 2097152,
+      max_json_depth: 12,
+      global_rps_limit: 1200,
+      ip_denylist: ["203.0.113.9"],
+    });
+
     // Metric formatter produces concise per-stage summaries for active & bypassed states
     expect(formatStageMetricSummary(1, { max_body_bytes: 2097152, global_rps_limit: 2500 }, true)).toBe(
       "2 MB · 2500 rps"
@@ -380,7 +433,7 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(html).toContain(`Quick Fix: Enable Stage 3 Auth on ${sampleRoute.id}`);
   });
 
-  it("computes and renders 3-level override statuses across Global, API, and Route/Method targets", () => {
+  it("computes and renders 2-level per-API override statuses across API Default and Route Override targets", () => {
     const secondRoute: RouteRecord = {
       id: "rt_orders_create",
       apiId: sampleApi.id,
@@ -391,17 +444,7 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     };
 
     const layeredPolicies: PolicyRecord[] = [
-      // Stage 2: Global + API + Route (all 3 levels configured)
-      {
-        id: "pol_s2_global",
-        scopeType: "GLOBAL",
-        scopeId: null,
-        stage: 2,
-        policyType: "TRANSPORT",
-        configJson: { require_https: true },
-        enabled: true,
-        priority: 0,
-      },
+      // Stage 2: API + Route
       {
         id: "pol_s2_api",
         scopeType: "API",
@@ -443,7 +486,7 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
         enabled: true,
         priority: 0,
       },
-      // Stage 6: Only Route configured (higher levels unconfigured) + disabled child on second route
+      // Stage 6: Only Route configured (API unconfigured) + disabled child on second route
       {
         id: "pol_s6_route",
         scopeType: "METHOD",
@@ -468,29 +511,7 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
 
     const routes = [sampleRoute, secondRoute];
 
-    // 1. GLOBAL level checks
-    const globalS2 = computeStageOverrideStatus({
-      stage: 2,
-      target: { kind: "GLOBAL" },
-      policies: layeredPolicies,
-      apis: [sampleApi],
-      routes,
-    });
-    expect(globalS2.hasActiveSettingOverriddenByChildren).toBe(true);
-    expect(globalS2.overriddenByChildrenLabel).toBe("Overridden (1 API, 1 route)");
-    expect(globalS2.childOverrides).toHaveLength(2);
-
-    const globalS6 = computeStageOverrideStatus({
-      stage: 6,
-      target: { kind: "GLOBAL" },
-      policies: layeredPolicies,
-      apis: [sampleApi],
-      routes,
-    });
-    expect(globalS6.hasActiveSettingOverriddenByChildren).toBe(false);
-    expect(globalS6.overriddenByChildrenLabel).toBe("Custom (1 route)");
-
-    // 2. API level checks
+    // 1. API level checks
     const apiS2 = computeStageOverrideStatus({
       stage: 2,
       target: { kind: "API", apiId: sampleApi.id },
@@ -498,9 +519,8 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
       apis: [sampleApi],
       routes,
     });
-    expect(apiS2.overridesHigher).toBe(true);
-    expect(apiS2.overridesHigherLabel).toBe("Overrides Global");
-    expect(apiS2.globalTakesPrecedence).toBe(true);
+    expect(apiS2.overridesHigher).toBe(false);
+    expect(apiS2.hasActiveSettingOverriddenByChildren).toBe(true);
     expect(apiS2.overriddenByChildrenLabel).toBe("Overridden by 1 route");
 
     const apiS3 = computeStageOverrideStatus({
@@ -514,7 +534,17 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     expect(apiS3.hasActiveSettingOverriddenByChildren).toBe(true);
     expect(apiS3.overriddenByChildrenLabel).toBe("Overridden by 1 route");
 
-    // 3. ROUTE level checks (overriding route vs inherited sibling route)
+    const apiS6 = computeStageOverrideStatus({
+      stage: 6,
+      target: { kind: "API", apiId: sampleApi.id },
+      policies: layeredPolicies,
+      apis: [sampleApi],
+      routes,
+    });
+    expect(apiS6.hasActiveSettingOverriddenByChildren).toBe(false);
+    expect(apiS6.overriddenByChildrenLabel).toBe("Custom (1 route)");
+
+    // 2. ROUTE level checks (overriding route vs inherited sibling route)
     const routeS2 = computeStageOverrideStatus({
       stage: 2,
       target: { kind: "ROUTE", routeId: sampleRoute.id },
@@ -522,8 +552,8 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
       apis: [sampleApi],
       routes,
     });
-    expect(routeS2.overridesHigherLabel).toBe("Overrides API & Global");
-    expect(routeS2.globalTakesPrecedence).toBe(true);
+    expect(routeS2.overridesHigher).toBe(true);
+    expect(routeS2.overridesHigherLabel).toBe("Overrides API");
 
     const routeS3 = computeStageOverrideStatus({
       stage: 3,
@@ -534,7 +564,6 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
     });
     expect(routeS3.overridesHigher).toBe(true);
     expect(routeS3.overridesHigherLabel).toBe("Overrides API");
-    expect(routeS3.globalTakesPrecedence).toBe(false);
 
     const inheritedSiblingS3 = computeStageOverrideStatus({
       stage: 3,
@@ -553,34 +582,11 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
       apis: [sampleApi],
       routes,
     });
-    expect(apiSummary.overridesHigherStages).toBe(1);
+    expect(apiSummary.overridesHigherStages).toBe(0);
     expect(apiSummary.overriddenByChildrenStages).toBe(2);
     expect(apiSummary.customChildrenOnlyStages).toBe(1);
 
-    // SSR rendering across Global, API, and Route views
-    const globalHtml = renderToStaticMarkup(
-      React.createElement(PolicyDesigner, {
-        env: "DEV",
-        apis: [sampleApi],
-        routes,
-        policies: layeredPolicies,
-        apps: [],
-        target: { kind: "GLOBAL" },
-        focusStage: { stage: 2, token: 1 },
-        preview: { valid: true, errors: [] },
-        busy: false,
-        onSavePolicy: async () => {},
-        onTogglePolicy: async () => {},
-        onDeletePolicy: async () => {},
-        onRefreshPreview: async () => {},
-        onChangeTarget: () => {},
-      })
-    );
-    expect(globalHtml).toContain("Overridden (1 API, 1 route)");
-    expect(globalHtml).toContain("1 stage overridden below");
-    expect(globalHtml).toContain("Overridden in inner level(s):");
-    expect(globalHtml).toContain("API · Orders API");
-
+    // SSR rendering across API Default and Route Override views
     const apiHtml = renderToStaticMarkup(
       React.createElement(PolicyDesigner, {
         env: "DEV",
@@ -599,10 +605,11 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
         onChangeTarget: () => {},
       })
     );
-    expect(apiHtml).toContain("Overrides Global");
+    expect(apiHtml).toContain("API DEFAULT");
     expect(apiHtml).toContain("Overridden by 1 route");
-    expect(apiHtml).toContain("2 stages overridden below");
+    expect(apiHtml).toContain("2 stages overridden by routes");
     expect(apiHtml).toContain("GET /v1/orders");
+    expect(apiHtml).not.toContain("Global Gateway Defaults");
 
     const routeHtml = renderToStaticMarkup(
       React.createElement(PolicyDesigner, {
@@ -622,9 +629,9 @@ describe("M9-01 Hybrid Policy Designer (Lucide Icons, Tabs, Presets, Diff & Quic
         onChangeTarget: () => {},
       })
     );
-    expect(routeHtml).toContain("Overrides API &amp; Global");
+    expect(routeHtml).toContain("ROUTE OVERRIDE");
     expect(routeHtml).toContain("Overrides API");
-    expect(routeHtml).toContain("2 stages override higher level");
+    expect(routeHtml).toContain("2 stages override API default");
     expect(routeHtml).toContain("View API · Orders API");
   });
 

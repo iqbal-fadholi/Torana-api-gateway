@@ -182,12 +182,10 @@ describe("Global Search Anything (Index, Ranking, Deep-Links, Security & UI)", (
     expect(routeItem?.method).toBe("POST");
     expect(routeItem?.action).toEqual({ kind: "route", routeId: "rt_orders_create" });
 
+    // Legacy GLOBAL policies are excluded from the per-API Policy Flow search index
     const globalPolicyItem = index.find((item) => item.id === "policy:pol_global_threat");
-    expect(globalPolicyItem?.action).toEqual({
-      kind: "policy",
-      target: { kind: "GLOBAL" },
-      stage: 1,
-    });
+    expect(globalPolicyItem).toBeUndefined();
+    expect(index.find((item) => item.id === "page:policies")).toBeUndefined();
 
     const apiPolicyItem = index.find((item) => item.id === "policy:pol_orders_auth");
     expect(apiPolicyItem?.action).toEqual({

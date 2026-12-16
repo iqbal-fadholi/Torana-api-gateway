@@ -196,9 +196,7 @@ export function InspectorPanel({
             )}
             <p className="text-xs leading-relaxed text-muted-foreground">
               Env: <strong className="text-foreground">{env}</strong> · Precedence:{" "}
-              <code className="font-mono text-[11px] text-foreground">
-                Global &gt; Method &gt; Resource &gt; API
-              </code>
+              <code className="font-mono text-[11px] text-foreground">Route Override &gt; API Default</code>
             </p>
             <div className="w-full overflow-x-auto rounded-lg border bg-zinc-950">
               <pre className="p-3.5 font-mono text-[11px] leading-relaxed text-zinc-100">

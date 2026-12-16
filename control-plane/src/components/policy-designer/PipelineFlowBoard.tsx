@@ -19,6 +19,9 @@ export interface PipelineStageNodeItem {
   activeRec: PolicyRecord | null;
   anyRec: PolicyRecord | null;
   liveConfig: Record<string, unknown> | null;
+  isEnabledInDraft: boolean;
+  isModified: boolean;
+  isPendingDelete: boolean;
   overrideStatus?: StageOverrideStatus;
   hasConflict: boolean;
 }
@@ -26,7 +29,6 @@ export interface PipelineStageNodeItem {
 interface PipelineFlowBoardProps {
   stages: PipelineStageNodeItem[];
   selectedStage: number;
-  isDirty: boolean;
   onSelectStage: (stage: number) => void;
 }
 
@@ -62,17 +64,20 @@ function FlowConnector({ active }: { active: boolean }) {
 export function PipelineFlowBoard({
   stages,
   selectedStage,
-  isDirty,
   onSelectStage,
 }: PipelineFlowBoardProps) {
   const activeCount = stages.filter(
-    (s) => Boolean(s.activeRec) || s.def.stage === 7 || s.def.stage === 8
+    (s) =>
+      (!s.isPendingDelete && s.isEnabledInDraft) ||
+      ((!s.anyRec || s.isPendingDelete) &&
+        (s.def.stage === 1 || s.def.stage === 7 || s.def.stage === 8))
   ).length;
   const bypassCount = stages.length - activeCount;
   const overrideCount = stages.filter(
     (s) =>
       s.overrideStatus?.overridesHigher || s.overrideStatus?.hasActiveSettingOverriddenByChildren
   ).length;
+  const modifiedCount = stages.filter((s) => s.isModified).length;
 
   return (
     <section
@@ -105,6 +110,11 @@ export function PipelineFlowBoard({
               className="border-amber-200 bg-amber-50 font-mono text-[11px] font-medium text-amber-800"
             >
               {overrideCount} {overrideCount === 1 ? "Override" : "Overrides"}
+            </Badge>
+          )}
+          {modifiedCount > 0 && (
+            <Badge variant="warning" className="font-mono text-[11px] font-medium">
+              {modifiedCount} Unsaved
             </Badge>
           )}
         </div>
@@ -141,26 +151,51 @@ export function PipelineFlowBoard({
           </div>
 
           {stages.map((item) => {
-            const { def, activeRec, anyRec, liveConfig, overrideStatus, hasConflict } = item;
-            const isDefaultOnly = !activeRec && (def.stage === 7 || def.stage === 8);
-            const isOn = Boolean(activeRec) || isDefaultOnly;
+            const {
+              def,
+              activeRec,
+              anyRec,
+              liveConfig,
+              isEnabledInDraft,
+              isModified,
+              isPendingDelete,
+              overrideStatus,
+              hasConflict,
+            } = item;
+            const hasBuiltInDefault = def.stage === 1 || def.stage === 7 || def.stage === 8;
+            const hasEffectiveConfig = !isPendingDelete && isEnabledInDraft;
+            const isDefaultOnly = !hasEffectiveConfig && hasBuiltInDefault && (!anyRec || isPendingDelete);
+            const isOn = hasEffectiveConfig || isDefaultOnly;
             const isSelected = selectedStage === def.stage;
-            const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
+            const displayedScope =
+              isPendingDelete
+                ? null
+                : activeRec?.scopeType ?? anyRec?.scopeType ?? null;
             const metricSummary = formatStageMetricSummary(
               def.stage,
               liveConfig ?? activeRec?.configJson ?? def.defaultConfig,
               isOn
             );
 
-            const statusLabel = isDefaultOnly ? "Default" : isOn ? "Active" : "Bypass";
+            const statusLabel = isPendingDelete
+              ? "Removing"
+              : isDefaultOnly
+                ? "Default"
+                : isOn
+                  ? "Active"
+                  : "Bypass";
             const topStripClass = hasConflict
               ? "bg-red-500"
-              : !isOn
-                ? "bg-zinc-200"
-                : overrideStatus?.overridesHigher ||
-                    overrideStatus?.hasActiveSettingOverriddenByChildren
+              : isPendingDelete
+                ? "bg-red-400"
+                : isModified
                   ? "bg-amber-400"
-                  : "bg-emerald-500";
+                  : !isOn
+                    ? "bg-zinc-200"
+                    : overrideStatus?.overridesHigher ||
+                        overrideStatus?.hasActiveSettingOverriddenByChildren
+                      ? "bg-amber-400"
+                      : "bg-emerald-500";
 
             return (
               <div key={def.stage} className="flex min-w-0 flex-1 items-stretch">
@@ -252,8 +287,8 @@ export function PipelineFlowBoard({
                       >
                         {displayedScope
                           ? scopeLabel(displayedScope)
-                          : def.stage === 7 || def.stage === 8
-                            ? "Global"
+                          : hasBuiltInDefault
+                            ? "Default"
                             : "Unconfigured"}
                       </Badge>
 
@@ -261,21 +296,14 @@ export function PipelineFlowBoard({
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <span
-                              className={cn(
-                                "inline-flex max-w-full items-center gap-0.5 truncate rounded border px-1 py-0 text-[9px] font-semibold",
-                                overrideStatus.globalTakesPrecedence
-                                  ? "border-violet-200 bg-violet-50 text-violet-800"
-                                  : "border-amber-200 bg-amber-50 text-amber-800"
-                              )}
+                              className="inline-flex max-w-full items-center gap-0.5 truncate rounded border border-amber-200 bg-amber-50 px-1 py-0 text-[9px] font-semibold text-amber-800"
                             >
                               <ArrowUpRight className="size-2.5 shrink-0" aria-hidden="true" />
                               <span className="truncate">{overrideStatus.overridesHigherLabel}</span>
                             </span>
                           </TooltipTrigger>
                           <TooltipContent className="max-w-xs">
-                            {overrideStatus.globalTakesPrecedence
-                              ? "Custom override defined alongside an active Global policy (Global > Method > Resource > API)."
-                              : "Overrides the parent API policy for this route."}
+                            Overrides the parent API default policy for this route.
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -303,9 +331,12 @@ export function PipelineFlowBoard({
                         </Tooltip>
                       )}
 
-                      {isSelected && isDirty && (
-                        <Badge variant="warning" className="h-4 px-1.5 py-0 text-[9px]">
-                          Unsaved
+                      {isModified && (
+                        <Badge
+                          variant={isPendingDelete ? "destructive" : "warning"}
+                          className="h-4 px-1.5 py-0 text-[9px]"
+                        >
+                          {isPendingDelete ? "Removing" : "Modified"}
                         </Badge>
                       )}
                     </div>

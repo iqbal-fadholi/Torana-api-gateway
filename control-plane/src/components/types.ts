@@ -9,7 +9,6 @@ export const DEFAULT_UPSTREAM_URL = (
 export type NavSection =
   | "dashboard"
   | "apis"
-  | "policies"
   | "playbooks"
   | "templates"
   | "aliases"
@@ -282,7 +281,6 @@ export interface SystemHealthState {
 }
 
 export type DesignerTarget =
-  | { kind: "GLOBAL" }
   | { kind: "API"; apiId: string }
   | { kind: "ROUTE"; routeId: string };
 
@@ -307,7 +305,7 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
     name: "Threat Protection",
     description: "Protect incoming traffic against oversized payloads, deep JSON, and denied IPs.",
     policyType: "THREAT_PROTECTION",
-    defaultScope: "GLOBAL",
+    defaultScope: "API",
     defaultConfig: {
       trust_x_forwarded_for: true,
       max_body_bytes: 1048576,
@@ -321,7 +319,7 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
     name: "Transport",
     description: "Enforce TLS transport security requirements for incoming client requests.",
     policyType: "TRANSPORT",
-    defaultScope: "GLOBAL",
+    defaultScope: "API",
     defaultConfig: {
       require_https: false,
       on_plain_http: "REJECT_403",
@@ -384,7 +382,7 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
     name: "Response Processing",
     description: "Apply CORS policies and strip sensitive internal upstream headers.",
     policyType: "RESPONSE_PROCESSING",
-    defaultScope: "GLOBAL",
+    defaultScope: "API",
     defaultConfig: {
       cors: { allow_origins: ["*"], allow_methods: ["GET", "POST", "PUT", "DELETE"] },
       strip_headers: ["Server", "X-Powered-By"],
@@ -395,7 +393,7 @@ export const STAGE_DEFINITIONS: StageDefinition[] = [
     name: "Error Handling",
     description: "Normalize gateway errors into RFC 7807 Problem Details without leaking internals.",
     policyType: "ERROR_HANDLING",
-    defaultScope: "GLOBAL",
+    defaultScope: "API",
     defaultConfig: {
       format: "RFC7807",
       hide_upstream_details: true,

@@ -66,17 +66,19 @@ export interface CustomErrorTemplate {
   detail?: string;
 }
 
+export interface ThreatProtectionConfig {
+  trust_x_forwarded_for: boolean;
+  max_body_bytes: number;
+  max_json_depth: number;
+  global_rps_limit: number;
+  ip_denylist: string[];
+}
+
 export interface ConfigSnapshot {
   version: number;
   checksum: string;
   generated_at: string;
-  global_threat_protection: {
-    trust_x_forwarded_for: boolean;
-    max_body_bytes: number;
-    max_json_depth: number;
-    global_rps_limit: number;
-    ip_denylist: string[];
-  };
+  global_threat_protection: ThreatProtectionConfig;
   routes: RouteSpec[];
   applications: Record<
     string,
@@ -106,6 +108,7 @@ export interface RouteSpec {
     rules?: MockRule[];
   };
   effective_policy: {
+    threat_protection?: ThreatProtectionConfig;
     transport: {
       require_https: boolean;
       on_plain_http?: PlainHttpAction;

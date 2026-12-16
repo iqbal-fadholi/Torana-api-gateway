@@ -247,6 +247,7 @@ mod transport_and_global_rps {
                     rules: None,
                 },
                 effective_policy: EffectivePolicy {
+                    threat_protection: None,
                     transport,
                     identify_and_authorize: None,
                     request_processing: None,

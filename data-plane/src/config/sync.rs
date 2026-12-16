@@ -485,6 +485,7 @@ mod tests {
                     rules: None,
                 },
                 effective_policy: EffectivePolicy {
+                    threat_protection: None,
                     transport: TransportPolicy {
                         require_https: false,
                         on_plain_http: None,

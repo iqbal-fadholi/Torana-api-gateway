@@ -331,6 +331,45 @@ export function compileSnapshotFromInputs(params: {
       );
     }
 
+    // Stage 1: Per-API / Route Threat Protection (inherits safe defaults; merges API -> RESOURCE -> METHOD -> GLOBAL)
+    const routeThreatPolicies = matching.filter(
+      (p) => p.stage === 1 || p.policyType === "THREAT_PROTECTION"
+    );
+    const hasRouteScopedThreatPolicy = routeThreatPolicies.some(
+      (p) => p.scopeType !== "GLOBAL"
+    );
+    let routeThreatProtection: RouteSpec["effective_policy"]["threat_protection"];
+    if (hasRouteScopedThreatPolicy) {
+      const mergedTp: NonNullable<RouteSpec["effective_policy"]["threat_protection"]> = {
+        trust_x_forwarded_for: threatProtection.trust_x_forwarded_for,
+        max_body_bytes: threatProtection.max_body_bytes,
+        max_json_depth: threatProtection.max_json_depth,
+        global_rps_limit: threatProtection.global_rps_limit,
+        ip_denylist: [...threatProtection.ip_denylist],
+      };
+      for (const tp of routeThreatPolicies) {
+        const cfg = tp.configJson;
+        if (typeof cfg.trust_x_forwarded_for === "boolean") {
+          mergedTp.trust_x_forwarded_for = cfg.trust_x_forwarded_for;
+        }
+        if (typeof cfg.max_body_bytes === "number") {
+          mergedTp.max_body_bytes = cfg.max_body_bytes;
+        }
+        if (typeof cfg.max_json_depth === "number") {
+          mergedTp.max_json_depth = cfg.max_json_depth;
+        }
+        if (typeof cfg.global_rps_limit === "number") {
+          mergedTp.global_rps_limit = cfg.global_rps_limit;
+        }
+        if (Array.isArray(cfg.ip_denylist)) {
+          mergedTp.ip_denylist = cfg.ip_denylist.filter(
+            (v): v is string => typeof v === "string"
+          );
+        }
+      }
+      routeThreatProtection = mergedTp;
+    }
+
     // Stage 2: Transport (GLOBAL > METHOD > RESOURCE > API)
     const transportPolicies = matching.filter(
       (p) => p.stage === 2 || p.policyType === "TRANSPORT"
@@ -868,6 +907,7 @@ export function compileSnapshotFromInputs(params: {
 
     const effectivePolicy = substituteAliasesInValue(
       {
+        ...(routeThreatProtection ? { threat_protection: routeThreatProtection } : {}),
         transport,
         ...(identifyAndAuthorize
           ? { identify_and_authorize: identifyAndAuthorize }

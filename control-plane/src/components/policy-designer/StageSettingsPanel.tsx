@@ -6,21 +6,14 @@ import {
   ArrowRight,
   ArrowUpRight,
   GitBranch,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ConfirmAlertDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -51,12 +44,12 @@ interface StageSettingsPanelProps {
   target: DesignerTarget;
   activeRec: PolicyRecord | null;
   anyRec: PolicyRecord | null;
+  hasOwnPolicy: boolean;
   overrideStatus?: StageOverrideStatus;
   onJumpToTarget?: (target: DesignerTarget) => void;
-  isDirty: boolean;
-  pendingSwitchTarget: number | null;
-  editPolicyId: string | undefined;
-  editScopeType: PolicyScopeType;
+  isModified: boolean;
+  isPendingDelete: boolean;
+  targetScopeType: PolicyScopeType;
   editEnabled: boolean;
   editPriority: number;
   rawJsonMode: boolean;
@@ -69,18 +62,14 @@ interface StageSettingsPanelProps {
   guidedMode: boolean;
   busy: boolean;
   onSelectStage: (stage: number) => void;
-  onCancelPendingSwitch: () => void;
-  onConfirmDiscardAndSwitch: () => void;
-  onScopeSwitch: (scope: PolicyScopeType) => void;
   onToggleRawJson: () => void;
   onRawJsonChange: (text: string) => void;
   onPriorityChange: (priority: number) => void;
   onUpdateDraft: (patch: Record<string, unknown>) => void;
   onReplaceDraft: (nextConfig: Record<string, unknown>) => void;
   onEditEnabledChange: (enabled: boolean) => void;
-  onDeletePolicy: (policyId: string) => Promise<void>;
-  onCancelInspector: () => void;
-  onSaveInspector: (e: React.FormEvent) => Promise<void>;
+  onResetStage: () => void;
+  onToggleMarkDelete: () => void;
 }
 
 export function StageSettingsPanel({
@@ -88,12 +77,12 @@ export function StageSettingsPanel({
   target,
   activeRec,
   anyRec,
+  hasOwnPolicy,
   overrideStatus,
   onJumpToTarget,
-  isDirty,
-  pendingSwitchTarget,
-  editPolicyId,
-  editScopeType,
+  isModified,
+  isPendingDelete,
+  targetScopeType,
   editEnabled,
   editPriority,
   rawJsonMode,
@@ -106,24 +95,21 @@ export function StageSettingsPanel({
   guidedMode,
   busy,
   onSelectStage,
-  onCancelPendingSwitch,
-  onConfirmDiscardAndSwitch,
-  onScopeSwitch,
   onToggleRawJson,
   onRawJsonChange,
   onPriorityChange,
   onUpdateDraft,
   onReplaceDraft,
   onEditEnabledChange,
-  onDeletePolicy,
-  onCancelInspector,
-  onSaveInspector,
+  onResetStage,
+  onToggleMarkDelete,
 }: StageSettingsPanelProps) {
-  const isDefaultOnly = !activeRec && (def.stage === 7 || def.stage === 8);
-  const isOn = Boolean(activeRec) || isDefaultOnly;
+  const hasBuiltInDefault = def.stage === 1 || def.stage === 7 || def.stage === 8;
+  const isDefaultOnly = !editEnabled && !activeRec && hasBuiltInDefault;
+  const isOn = (!isPendingDelete && editEnabled) || isDefaultOnly;
   const displayedScope = activeRec?.scopeType ?? anyRec?.scopeType ?? null;
   const originSummary = describePolicyOrigin(target, activeRec, anyRec, def.stage, apis, routes);
-  const saveTargetPreview = describeSaveScopePreview(editScopeType, target, apis, routes);
+  const saveTargetPreview = describeSaveScopePreview(targetScopeType, target, apis, routes);
 
   return (
     <section
@@ -153,23 +139,31 @@ export function StageSettingsPanel({
                 variant="outline"
                 className={cn(
                   "text-[10px] font-medium",
-                  isOn
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-zinc-200 bg-zinc-100 text-zinc-600"
+                  isPendingDelete
+                    ? "border-red-200 bg-red-50 text-red-700"
+                    : isOn
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-zinc-200 bg-zinc-100 text-zinc-600"
                 )}
               >
-                {isDefaultOnly ? "Gateway Default" : isOn ? "Active" : "Bypassed"}
+                {isPendingDelete
+                  ? "Pending Removal"
+                  : isDefaultOnly
+                    ? "Best-Practice Default"
+                    : isOn
+                      ? "Active"
+                      : "Bypassed"}
               </Badge>
               <Badge variant={scopeBadgeVariant(displayedScope)} className="text-[10px]">
                 {displayedScope
                   ? scopeLabel(displayedScope)
-                  : def.stage === 7 || def.stage === 8
-                    ? "Global"
+                  : hasBuiltInDefault
+                    ? "Default"
                     : "Unconfigured"}
               </Badge>
-              {isDirty && (
+              {isModified && !isPendingDelete && (
                 <Badge variant="warning" className="text-[10px]">
-                  Unsaved
+                  Modified
                 </Badge>
               )}
             </div>
@@ -181,89 +175,48 @@ export function StageSettingsPanel({
           <span className="text-xs font-medium text-foreground">Stage Enabled</span>
           <Switch
             aria-label="Stage Enabled"
-            checked={editEnabled}
-            disabled={busy}
+            checked={!isPendingDelete && editEnabled}
+            disabled={busy || isPendingDelete}
             onCheckedChange={onEditEnabledChange}
           />
         </div>
       </div>
 
       {/* Form Body */}
-      <form className="flex flex-col gap-4 p-5" onSubmit={(e) => void onSaveInspector(e)}>
-        {pendingSwitchTarget !== null && (
+      <div className="flex flex-col gap-4 p-5">
+        {isPendingDelete && (
           <Alert variant="warning">
             <AlertTriangle className="size-4" aria-hidden="true" />
             <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                Stage {def.stage} ({def.name}) has unsaved changes.
+                This {target.kind === "ROUTE" ? "route override" : "API stage policy"} will be
+                removed when you click <strong>Save Policy Flow</strong>.
               </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={onCancelPendingSwitch}
-                >
-                  Stay &amp; Save
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="destructive"
-                  onClick={onConfirmDiscardAndSwitch}
-                >
-                  Discard &amp; Switch to Stage {pendingSwitchTarget}
-                </Button>
-              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-background"
+                onClick={onToggleMarkDelete}
+              >
+                Undo Remove
+              </Button>
             </AlertDescription>
           </Alert>
         )}
 
         <p className="text-xs leading-relaxed text-muted-foreground">{def.description}</p>
 
-        {/* Scope & Raw JSON Switcher */}
-        <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                <span>Save to Scope:</span>
-                <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} />
-              </span>
-              <Select
-                value={def.stage === 1 ? "GLOBAL" : editScopeType}
-                disabled={def.stage === 1}
-                onValueChange={(v) => onScopeSwitch(v as PolicyScopeType)}
-              >
-                <SelectTrigger
-                  aria-label="Policy Scope"
-                  size="sm"
-                  className="h-7 w-[235px] bg-background text-xs"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="GLOBAL">GLOBAL — All APIs &amp; routes</SelectItem>
-                  <SelectItem value="API" disabled={apis.length === 0}>
-                    API — Entire API
-                  </SelectItem>
-                  <SelectItem value="RESOURCE" disabled={routes.length === 0}>
-                    RESOURCE — All methods on path
-                  </SelectItem>
-                  <SelectItem value="METHOD" disabled={routes.length === 0}>
-                    METHOD — Single method + path
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <Button type="button" size="xs" variant="outline" onClick={onToggleRawJson}>
-              {rawJsonMode ? "Form View" : "Raw JSON"}
-            </Button>
-          </div>
-          <div className="text-[11px] text-muted-foreground">
-            Will apply to:{" "}
+        {/* Read-Only Scope Indicator & Raw JSON Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3.5 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="font-medium">Saving to:</span>
             <span className="font-medium text-foreground">{saveTargetPreview}</span>
-            {def.stage === 1 && " (Stage 1 Threat Protection is always Global)"}
+            <HelpTooltip fieldKey="scope_precedence" guidedMode={guidedMode} />
           </div>
+          <Button type="button" size="xs" variant="outline" onClick={onToggleRawJson}>
+            {rawJsonMode ? "Form View" : "Raw JSON"}
+          </Button>
         </div>
 
         {/* Override Relationship Banner */}
@@ -277,9 +230,7 @@ export function StageSettingsPanel({
                     <span>{overrideStatus.overridesHigherLabel}:</span>
                   </span>
                   <span className="text-amber-800">
-                    {overrideStatus.globalTakesPrecedence
-                      ? "Higher-level policy exists (Global takes precedence while enabled under Global > Method > Resource > API)."
-                      : "This setting replaces the parent API policy for this route."}
+                    This setting replaces the parent API default for this route.
                   </span>
                   {onJumpToTarget &&
                     overrideStatus.higherLevelPolicies.map((parent) => (
@@ -301,8 +252,8 @@ export function StageSettingsPanel({
                     <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       {overrideStatus.hasActiveSettingOverriddenByChildren
-                        ? "Overridden in inner level(s):"
-                        : "Custom inner level(s):"}
+                        ? "Overridden on route(s):"
+                        : "Custom route override(s):"}
                     </span>
                   </span>
                   {overrideStatus.childOverrides.map((child) =>
@@ -331,105 +282,107 @@ export function StageSettingsPanel({
           )}
 
         {/* Structured Form or Raw JSON */}
-        {rawJsonMode ? (
-          <div className="flex flex-col gap-3">
-            <div className="grid gap-1.5">
-              <Label>Policy Config JSON (supports {"${alias.NAME}"})</Label>
-              <Textarea
-                className="min-h-[220px] font-mono text-xs"
-                value={rawJsonText}
-                onChange={(e) => onRawJsonChange(e.target.value)}
-              />
-              {rawJsonError && <div className="text-xs text-destructive">{rawJsonError}</div>}
+        <div className={cn(isPendingDelete && "pointer-events-none opacity-50")}>
+          {rawJsonMode ? (
+            <div className="flex flex-col gap-3">
+              <div className="grid gap-1.5">
+                <Label>Policy Config JSON (supports {"${alias.NAME}"})</Label>
+                <Textarea
+                  className="min-h-[220px] font-mono text-xs"
+                  value={rawJsonText}
+                  onChange={(e) => onRawJsonChange(e.target.value)}
+                />
+                {rawJsonError && <div className="text-xs text-destructive">{rawJsonError}</div>}
+              </div>
+              <div className="grid gap-1.5">
+                <Label>Priority</Label>
+                <Input
+                  type="number"
+                  className="w-32 font-mono"
+                  value={editPriority}
+                  onChange={(e) => onPriorityChange(Number(e.target.value))}
+                />
+              </div>
             </div>
-            <div className="grid gap-1.5">
-              <Label>Priority</Label>
-              <Input
-                type="number"
-                className="w-32 font-mono"
-                value={editPriority}
-                onChange={(e) => onPriorityChange(Number(e.target.value))}
-              />
-            </div>
-          </div>
-        ) : (
-          <StageStructuredForm
-            stage={def.stage}
-            config={draftConfig}
-            apps={apps}
-            guidedMode={guidedMode}
-            onUpdate={onUpdateDraft}
-            onReplace={onReplaceDraft}
-          />
-        )}
+          ) : (
+            <StageStructuredForm
+              stage={def.stage}
+              config={draftConfig}
+              apps={apps}
+              guidedMode={guidedMode}
+              onUpdate={onUpdateDraft}
+              onReplace={onReplaceDraft}
+            />
+          )}
+        </div>
 
         <Separator />
 
-        {/* Footer: Prev/Next Stepper + Delete + Cancel / Save */}
+        {/* Footer: Prev/Next Stepper + Reset Stage / Remove Policy */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={def.stage <= 1}
-                onClick={() => onSelectStage(Math.max(1, def.stage - 1))}
-              >
-                <ArrowLeft className="size-3" aria-hidden="true" />
-                <span>Prev</span>
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={def.stage >= 8}
-                onClick={() => onSelectStage(Math.min(8, def.stage + 1))}
-              >
-                <span>Next</span>
-                <ArrowRight className="size-3" aria-hidden="true" />
-              </Button>
-            </div>
-
-            {editPolicyId && (
-              <ConfirmAlertDialog
-                trigger={
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-                    disabled={busy}
-                  >
-                    <Trash2 className="size-3" aria-hidden="true" />
-                    <span>Delete</span>
-                  </Button>
-                }
-                title={`Delete Stage ${def.stage} Policy?`}
-                description={`This will remove the ${editScopeType} override for ${def.name}. You can re-create it anytime.`}
-                confirmLabel="Delete Policy"
-                disabled={busy}
-                onConfirm={() => onDeletePolicy(editPolicyId)}
-              />
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
+          <div className="inline-flex items-center gap-1">
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="outline"
-              disabled={busy}
-              onClick={onCancelInspector}
+              disabled={def.stage <= 1}
+              onClick={() => onSelectStage(Math.max(1, def.stage - 1))}
             >
-              Cancel
+              <ArrowLeft className="size-3" aria-hidden="true" />
+              <span>Prev Stage</span>
             </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              Save Changes
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={def.stage >= 8}
+              onClick={() => onSelectStage(Math.min(8, def.stage + 1))}
+            >
+              <span>Next Stage</span>
+              <ArrowRight className="size-3" aria-hidden="true" />
             </Button>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isModified && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={onResetStage}
+              >
+                <RotateCcw className="size-3" aria-hidden="true" />
+                <span>Reset Stage</span>
+              </Button>
+            )}
+
+            {hasOwnPolicy && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className={cn(
+                  isPendingDelete
+                    ? "border-amber-300 text-amber-800 hover:bg-amber-50"
+                    : "border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                )}
+                disabled={busy}
+                onClick={onToggleMarkDelete}
+              >
+                <Trash2 className="size-3" aria-hidden="true" />
+                <span>
+                  {isPendingDelete
+                    ? "Undo Remove"
+                    : target.kind === "ROUTE"
+                      ? "Remove Override"
+                      : "Remove Policy"}
+                </span>
+              </Button>
+            )}
+          </div>
         </div>
-      </form>
+      </div>
     </section>
   );
 }

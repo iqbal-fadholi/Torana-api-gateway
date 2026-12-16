@@ -45,7 +45,6 @@ function getUserInitials(name: string): string {
 const SECTION_LABEL_MAP: Record<NavSection, string> = {
   dashboard: "Dashboard",
   apis: "APIs",
-  policies: "Policies",
   playbooks: "Playbooks & Recipes",
   templates: "Templates",
   aliases: "Aliases",
@@ -59,7 +58,9 @@ interface ConsoleTopbarProps {
   nav: NavSection;
   apis: ApiRecord[];
   routes: RouteRecord[];
-  designerTarget: DesignerTarget;
+  selectedApi?: ApiRecord | null;
+  apiDetailTab?: "routes" | "policies";
+  designerTarget: DesignerTarget | null;
   activeRoute: RouteRecord | null;
   draftVersion: number;
   changedCount: number;
@@ -86,6 +87,8 @@ export function ConsoleTopbar({
   nav,
   apis,
   routes,
+  selectedApi = null,
+  apiDetailTab = "routes",
   designerTarget,
   activeRoute,
   draftVersion,
@@ -108,13 +111,9 @@ export function ConsoleTopbar({
   onSignOut,
 }: ConsoleTopbarProps) {
   const displayName = currentUser?.displayName || activeActor;
-  const activeApiForBreadcrumb =
-    designerTarget.kind === "API"
-      ? apis.find((a) => a.id === designerTarget.apiId) ?? null
-      : activeRoute
-        ? apis.find((a) => a.id === activeRoute.apiId) ?? null
-        : null;
+  void apis;
   void routes;
+  void designerTarget;
   void onChangeTarget;
 
   return (
@@ -124,53 +123,40 @@ export function ConsoleTopbar({
         <SidebarTrigger />
         <Separator orientation="vertical" className="h-4" />
 
-        {nav === "policies" ? (
+        {nav === "apis" && selectedApi ? (
           <Breadcrumb>
             <BreadcrumbList>
               <BreadcrumbItem className="hidden sm:inline-flex">
-                <span>Policies</span>
+                <span>APIs</span>
               </BreadcrumbItem>
               <BreadcrumbSeparator className="hidden sm:inline-flex" />
-              <BreadcrumbItem>
-                {activeRoute ? (
-                  <MethodBadge method={activeRoute.method} />
-                ) : designerTarget.kind === "API" ? (
-                  <Badge
-                    variant="outline"
-                    className="border-sky-200 bg-sky-50 font-mono text-[11px] font-semibold text-sky-700"
-                  >
-                    API
-                  </Badge>
-                ) : (
-                  <Badge
-                    variant="outline"
-                    className="border-violet-200 bg-violet-50 font-mono text-[11px] font-semibold text-violet-700"
-                  >
-                    GLOBAL
-                  </Badge>
-                )}
-              </BreadcrumbItem>
               <BreadcrumbItem className="min-w-0">
-                <BreadcrumbPage
-                  className={cn(
-                    "max-w-[260px] truncate sm:max-w-[340px]",
-                    activeRoute && "font-mono text-xs"
-                  )}
-                  title={
-                    activeRoute
-                      ? `${activeRoute.method} ${activeRoute.pathPattern}`
-                      : activeApiForBreadcrumb
-                        ? activeApiForBreadcrumb.name
-                        : "Global Gateway Defaults"
-                  }
-                >
-                  {activeRoute
-                    ? activeRoute.pathPattern
-                    : activeApiForBreadcrumb
-                      ? activeApiForBreadcrumb.name
-                      : "Global Gateway Defaults"}
+                <BreadcrumbPage className="max-w-[200px] truncate" title={selectedApi.name}>
+                  {selectedApi.name}
                 </BreadcrumbPage>
               </BreadcrumbItem>
+              {apiDetailTab === "policies" && (
+                <>
+                  <BreadcrumbSeparator />
+                  <BreadcrumbItem>
+                    {activeRoute ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <MethodBadge method={activeRoute.method} />
+                        <span className="max-w-[180px] truncate font-mono text-xs text-foreground">
+                          {activeRoute.pathPattern}
+                        </span>
+                      </span>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="border-sky-200 bg-sky-50 font-mono text-[11px] font-semibold text-sky-700"
+                      >
+                        Policy Flow
+                      </Badge>
+                    )}
+                  </BreadcrumbItem>
+                </>
+              )}
               <BreadcrumbItem className="hidden md:inline-flex">
                 <Badge variant="secondary" className="text-[11px]">
                   {env}

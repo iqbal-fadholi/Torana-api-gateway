@@ -27,16 +27,16 @@ export const STAGE_ICON_TONES: Record<number, string> = {
 
 export function scopeLabel(scopeType: PolicyScopeType | null): string {
   switch (scopeType) {
-    case "GLOBAL":
-      return "Global";
     case "METHOD":
-      return "Method Override";
+      return "Route Override";
     case "RESOURCE":
       return "Resource";
     case "API":
-      return "API";
+      return "API Default";
+    case "GLOBAL":
+      return "Legacy Global";
     default:
-      return "Default";
+      return "Best Practice";
   }
 }
 
@@ -58,18 +58,15 @@ export function matchesTarget(
   target: DesignerTarget,
   routes: RouteRecord[]
 ): boolean {
-  if (target.kind === "GLOBAL") {
-    return policy.scopeType === "GLOBAL";
+  if (policy.scopeType === "GLOBAL") {
+    return false;
   }
   if (target.kind === "API") {
-    if (policy.scopeType === "GLOBAL") return policy.scopeId === null || policy.scopeId === "";
     return policy.scopeType === "API" && policy.scopeId === target.apiId;
   }
   const route = routes.find((r) => r.id === target.routeId);
-  if (!route) return policy.scopeType === "GLOBAL";
+  if (!route) return false;
   switch (policy.scopeType) {
-    case "GLOBAL":
-      return policy.scopeId === null || policy.scopeId === "";
     case "API":
       return policy.scopeId === route.apiId;
     case "RESOURCE":
@@ -86,24 +83,14 @@ export function matchesTarget(
 }
 
 export function defaultScopeForTarget(
-  stage: number,
+  _stage: number,
   target: DesignerTarget
 ): {
   scopeType: PolicyScopeType;
   scopeId: string | null;
 } {
-  if (target.kind === "GLOBAL" || stage === 1) {
-    return { scopeType: "GLOBAL", scopeId: null };
-  }
   if (target.kind === "API") {
     return { scopeType: "API", scopeId: target.apiId };
-  }
-  const def = STAGE_DEFINITIONS.find((s) => s.stage === stage);
-  if (def?.defaultScope === "GLOBAL") {
-    return { scopeType: "GLOBAL", scopeId: null };
-  }
-  if (def?.defaultScope === "API") {
-    return { scopeType: "API", scopeId: null };
   }
   return { scopeType: "METHOD", scopeId: target.routeId };
 }
@@ -111,8 +98,7 @@ export function defaultScopeForTarget(
 export function resolveScopeId(
   scopeType: PolicyScopeType,
   target: DesignerTarget,
-  routes: RouteRecord[],
-  apis: ApiRecord[]
+  routes: RouteRecord[]
 ): string | null {
   if (scopeType === "GLOBAL") return null;
   if (target.kind === "ROUTE") {
@@ -122,23 +108,15 @@ export function resolveScopeId(
     if (scopeType === "RESOURCE") return `${route.apiId}:${route.pathPattern}`;
     return route.id;
   }
-  if (target.kind === "API") {
-    if (scopeType === "API") return target.apiId;
-    const firstRoute = routes.find((r) => r.apiId === target.apiId);
-    if (scopeType === "RESOURCE" && firstRoute) {
-      return `${target.apiId}:${firstRoute.pathPattern}`;
-    }
-    if (scopeType === "METHOD" && firstRoute) {
-      return firstRoute.id;
-    }
-    return target.apiId;
+  if (scopeType === "API") return target.apiId;
+  const firstRoute = routes.find((r) => r.apiId === target.apiId);
+  if (scopeType === "RESOURCE" && firstRoute) {
+    return `${target.apiId}:${firstRoute.pathPattern}`;
   }
-  if (scopeType === "API" && apis[0]) return apis[0].id;
-  if (scopeType === "METHOD" && routes[0]) return routes[0].id;
-  if (scopeType === "RESOURCE" && routes[0]) {
-    return `${routes[0].apiId}:${routes[0].pathPattern}`;
+  if (scopeType === "METHOD" && firstRoute) {
+    return firstRoute.id;
   }
-  return null;
+  return target.apiId;
 }
 
 export type AuthPreset = "JWT_API_KEY" | "API_KEY" | "JWT" | "OAUTH2" | "BASIC" | "IP";
@@ -427,10 +405,6 @@ export interface StageOverrideStatus {
   overriddenByChildrenLabel: string | null;
 }
 
-function isGlobalPolicy(p: PolicyRecord): boolean {
-  return p.scopeType === "GLOBAL" && (p.scopeId === null || p.scopeId === "");
-}
-
 function matchesRouteScope(policy: PolicyRecord, route: RouteRecord): boolean {
   if (policy.scopeType === "METHOD") {
     return (
@@ -459,9 +433,9 @@ function formatChildBreakdown(apiCount: number, routeCount: number): string {
 }
 
 /**
- * Computes the bidirectional 3-level (Global -> API -> Route/Method) override status for a single stage:
- * - Upward: whether the current level defines an override on top of a higher level's setting
- * - Downward: whether inner level(s) inside the current target define overrides for this stage
+ * Computes the bidirectional 2-level (API Default -> Route/Method Override) override status for a single stage:
+ * - Upward: whether the current Route target defines an override on top of the parent API's setting
+ * - Downward: whether Route(s) inside the current API define overrides for this stage
  */
 export function computeStageOverrideStatus(params: {
   stage: number;
@@ -471,89 +445,20 @@ export function computeStageOverrideStatus(params: {
   routes: RouteRecord[];
 }): StageOverrideStatus {
   const { stage, target, policies, apis, routes } = params;
-  const enabledStagePolicies = policies.filter((p) => p.stage === stage && p.enabled);
-  const globalPolicies = enabledStagePolicies.filter(isGlobalPolicy);
-  const hasExplicitGlobal = globalPolicies.length > 0;
-  const hasGlobalSetting = hasExplicitGlobal || stage === 7 || stage === 8;
+  const enabledStagePolicies = policies.filter(
+    (p) => p.stage === stage && p.enabled && p.scopeType !== "GLOBAL"
+  );
 
   const higherLevelPolicies: OverrideReference[] = [];
   const childOverrides: OverrideReference[] = [];
-
-  if (target.kind === "GLOBAL") {
-    let apiCount = 0;
-    let routeCount = 0;
-
-    for (const p of enabledStagePolicies) {
-      if (p.scopeType === "GLOBAL") continue;
-
-      if (p.scopeType === "API" && p.scopeId) {
-        const api = apis.find((a) => a.id === p.scopeId);
-        apiCount += 1;
-        childOverrides.push({
-          policyId: p.id,
-          scopeType: "API",
-          label: api ? `API · ${api.name}` : `API · ${p.scopeId}`,
-          target: { kind: "API", apiId: api?.id ?? p.scopeId },
-        });
-      } else if (p.scopeType === "METHOD" || p.scopeType === "RESOURCE") {
-        const matchedRoute = routes.find((r) => matchesRouteScope(p, r));
-        routeCount += 1;
-        if (matchedRoute) {
-          childOverrides.push({
-            policyId: p.id,
-            scopeType: p.scopeType,
-            label:
-              p.scopeType === "RESOURCE"
-                ? `Resource · ${matchedRoute.pathPattern}`
-                : `${matchedRoute.method} ${matchedRoute.pathPattern}`,
-            target: { kind: "ROUTE", routeId: matchedRoute.id },
-          });
-        } else {
-          childOverrides.push({
-            policyId: p.id,
-            scopeType: p.scopeType,
-            label: `${p.scopeType} · ${p.scopeId ?? "route"}`,
-            target: routes[0] ? { kind: "ROUTE", routeId: routes[0].id } : { kind: "GLOBAL" },
-          });
-        }
-      }
-    }
-
-    const breakdown = formatChildBreakdown(apiCount, routeCount);
-    const hasActiveSettingOverriddenByChildren = hasGlobalSetting && childOverrides.length > 0;
-    const overriddenByChildrenLabel =
-      childOverrides.length === 0
-        ? null
-        : hasGlobalSetting
-          ? `Overridden (${breakdown})`
-          : `Custom (${breakdown})`;
-
-    return {
-      overridesHigher: false,
-      overridesHigherLabel: null,
-      globalTakesPrecedence: false,
-      higherLevelPolicies,
-      childOverrides,
-      hasActiveSettingOverriddenByChildren,
-      overriddenByChildrenLabel,
-    };
-  }
 
   if (target.kind === "API") {
     const apiPolicies = enabledStagePolicies.filter(
       (p) => p.scopeType === "API" && p.scopeId === target.apiId
     );
     const hasApiSetting = apiPolicies.length > 0;
+    const hasDefaultSetting = hasApiSetting || stage === 1 || stage === 7 || stage === 8;
     const apiRoutes = routes.filter((r) => r.apiId === target.apiId);
-
-    for (const gp of globalPolicies) {
-      higherLevelPolicies.push({
-        policyId: gp.id,
-        scopeType: "GLOBAL",
-        label: "Global",
-        target: { kind: "GLOBAL" },
-      });
-    }
 
     const seenPolicyIds = new Set<string>();
     for (const p of enabledStagePolicies) {
@@ -573,23 +478,20 @@ export function computeStageOverrideStatus(params: {
       });
     }
 
-    const overridesHigher = hasApiSetting && hasExplicitGlobal;
-    const overridesHigherLabel = overridesHigher ? "Overrides Global" : null;
-    const hasHigherOrSelfSetting = hasApiSetting || hasGlobalSetting;
     const hasActiveSettingOverriddenByChildren =
-      hasHigherOrSelfSetting && childOverrides.length > 0;
+      hasDefaultSetting && childOverrides.length > 0;
     const routeBreakdown = formatChildBreakdown(0, childOverrides.length);
     const overriddenByChildrenLabel =
       childOverrides.length === 0
         ? null
-        : hasHigherOrSelfSetting
+        : hasDefaultSetting
           ? `Overridden by ${routeBreakdown}`
           : `Custom (${routeBreakdown})`;
 
     return {
-      overridesHigher,
-      overridesHigherLabel,
-      globalTakesPrecedence: overridesHigher && hasExplicitGlobal,
+      overridesHigher: false,
+      overridesHigherLabel: null,
+      globalTakesPrecedence: false,
       higherLevelPolicies,
       childOverrides,
       hasActiveSettingOverriddenByChildren,
@@ -625,36 +527,18 @@ export function computeStageOverrideStatus(params: {
       higherLevelPolicies.push({
         policyId: ap.id,
         scopeType: "API",
-        label: parentApi ? `API · ${parentApi.name}` : "API",
+        label: parentApi ? `API · ${parentApi.name}` : "API Default",
         target: { kind: "API", apiId: route.apiId },
-      });
-    }
-    for (const gp of globalPolicies) {
-      higherLevelPolicies.push({
-        policyId: gp.id,
-        scopeType: "GLOBAL",
-        label: "Global",
-        target: { kind: "GLOBAL" },
       });
     }
   }
 
   const overridesApi = hasRouteSetting && hasApiSetting;
-  const overridesGlobal = hasRouteSetting && hasExplicitGlobal;
-  const overridesHigher = overridesApi || overridesGlobal;
-  const overridesHigherLabel =
-    overridesApi && overridesGlobal
-      ? "Overrides API & Global"
-      : overridesApi
-        ? "Overrides API"
-        : overridesGlobal
-          ? "Overrides Global"
-          : null;
 
   return {
-    overridesHigher,
-    overridesHigherLabel,
-    globalTakesPrecedence: overridesGlobal,
+    overridesHigher: overridesApi,
+    overridesHigherLabel: overridesApi ? "Overrides API" : null,
+    globalTakesPrecedence: false,
     higherLevelPolicies,
     childOverrides,
     hasActiveSettingOverriddenByChildren: false,
@@ -710,18 +594,13 @@ export function describePolicyOrigin(
 ): string {
   const rec = activeRec ?? anyRec;
   if (!rec) {
-    if (stage === 7 || stage === 8) {
-      return "Gateway default active (Global)";
+    if (stage === 1 || stage === 7 || stage === 8) {
+      return "Best-practice default active — edit to customize";
     }
-    return "Not configured — click to add";
+    return "Not configured — edit or apply a preset";
   }
 
   const statePrefix = rec.enabled ? "" : "Disabled · ";
-
-  if (rec.scopeType === "GLOBAL") {
-    if (target.kind === "GLOBAL") return `${statePrefix}Defined globally (all APIs & routes)`;
-    return `${statePrefix}Inherited from Global (highest precedence)`;
-  }
 
   if (rec.scopeType === "API") {
     const api = apis.find((a) => a.id === rec.scopeId);
@@ -737,7 +616,7 @@ export function describePolicyOrigin(
     return `${statePrefix}Defined on path resource`;
   }
 
-  return `${statePrefix}Defined on this Method`;
+  return `${statePrefix}Defined on this Route`;
 }
 
 export function describeSaveScopePreview(
@@ -746,16 +625,11 @@ export function describeSaveScopePreview(
   apis: ApiRecord[],
   routes: RouteRecord[]
 ): string {
-  if (scopeType === "GLOBAL") {
-    return `All ${apis.length} APIs & ${routes.length} routes`;
-  }
   if (scopeType === "API") {
     const apiId =
       target.kind === "API"
         ? target.apiId
-        : target.kind === "ROUTE"
-          ? routes.find((r) => r.id === target.routeId)?.apiId
-          : apis[0]?.id;
+        : routes.find((r) => r.id === target.routeId)?.apiId;
     const api = apis.find((a) => a.id === apiId);
     const count = api ? routes.filter((r) => r.apiId === api.id).length : 0;
     return api
@@ -765,13 +639,8 @@ export function describeSaveScopePreview(
   const route =
     target.kind === "ROUTE"
       ? routes.find((r) => r.id === target.routeId)
-      : target.kind === "API"
-        ? routes.find((r) => r.apiId === target.apiId)
-        : routes[0];
-  if (scopeType === "RESOURCE") {
-    return route ? `All HTTP methods on ${route.pathPattern}` : "All methods on path";
-  }
-  return route ? `Only ${route.method} ${route.pathPattern}` : "Single route method";
+      : routes.find((r) => r.apiId === target.apiId);
+  return route ? `Route Override: ${route.method} ${route.pathPattern}` : "Route Override";
 }
 
 function formatByteSize(bytes: number): string {

@@ -67,6 +67,17 @@
             "type": "object",
             "required": ["transport", "routing", "error_handling"],
             "properties": {
+              "threat_protection": {
+                "type": "object",
+                "required": ["trust_x_forwarded_for", "max_body_bytes", "max_json_depth", "global_rps_limit", "ip_denylist"],
+                "properties": {
+                  "trust_x_forwarded_for": { "type": "boolean" },
+                  "max_body_bytes": { "type": "integer", "minimum": 1024 },
+                  "max_json_depth": { "type": "integer", "minimum": 1 },
+                  "global_rps_limit": { "type": "integer", "minimum": 1 },
+                  "ip_denylist": { "type": "array", "items": { "type": "string" } }
+                }
+              },
               "transport": {
                 "type": "object",
                 "required": ["require_https"],

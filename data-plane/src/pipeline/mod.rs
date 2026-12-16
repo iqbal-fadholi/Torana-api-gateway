@@ -368,7 +368,62 @@ impl ProxyHttp for GatewayProxy {
 
         let route = matched.route.clone();
         let path_params = matched.params;
-        let trust_xff = threat_policy.trust_x_forwarded_for;
+
+        // Stage 1 (Per-API / Route override): enforce route-scoped Threat Protection if configured
+        let trust_xff = if let Some(route_tp) = &route.effective_policy.threat_protection {
+            ctx.max_body_bytes = route_tp.max_body_bytes;
+            match check_request_headers(
+                route_tp,
+                xff_header,
+                peer_inet.as_ref(),
+                content_length_header,
+            ) {
+                Ok(client_ip) => {
+                    ctx.client_ip = client_ip;
+                }
+                Err(violation) => {
+                    let spec = violation
+                        .problem_spec()
+                        .with_error_policy(Some(&route.effective_policy.error_handling), None);
+                    ctx.final_status = spec.status;
+                    session.set_keepalive(None);
+                    write_problem_response(session, spec, &path, &ctx.request_id).await?;
+                    return Ok(true);
+                }
+            }
+
+            if is_json_content_type(content_type_header) {
+                ctx.json_depth_scanner = Some(JsonDepthScanner::new(route_tp.max_json_depth));
+            }
+
+            let route_rps_prefix = format!("{}:rt:{}", self.redis_key_prefix, route.route_id);
+            if let Err(outcome) =
+                enforce_global_rps_limit(&self.redis, &route_rps_prefix, route_tp.global_rps_limit)
+                    .await
+            {
+                let retry_str = outcome.retry_after_secs.to_string();
+                let spec = ProblemSpec::for_status(429)
+                    .with_error_policy(Some(&route.effective_policy.error_handling), None);
+                ctx.final_status = 429;
+                session.set_keepalive(None);
+                write_problem_response_with_headers(
+                    session,
+                    spec,
+                    &path,
+                    &ctx.request_id,
+                    &[
+                        ("Retry-After", retry_str.as_str()),
+                        ("X-RateLimit-Remaining", "0"),
+                    ],
+                )
+                .await?;
+                return Ok(true);
+            }
+
+            route_tp.trust_x_forwarded_for
+        } else {
+            threat_policy.trust_x_forwarded_for
+        };
 
         // Stage 2: Transport Enforcement (require_https / X-Forwarded-Proto)
         let transport_problem = {

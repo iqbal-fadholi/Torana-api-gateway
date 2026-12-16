@@ -2,8 +2,8 @@
 
 import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   ChevronLeft,
   ChevronRight,
   Play,
@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,11 +52,20 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import HelpTooltip from "./HelpTooltip";
+import PolicyDesigner, {
+  type PolicyFlowSaveBatch,
+  type PolicyFlowUpsertItem,
+} from "./PolicyDesigner";
 import {
   DEFAULT_UPSTREAM_URL,
   type ApiRecord,
+  type ApplicationRecord,
   type DesignerTarget,
+  type EnvName,
+  type PolicyRecord,
+  type PreviewResult,
   type RouteRecord,
+  type SnapshotRecord,
 } from "./types";
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] as const;
@@ -115,9 +125,19 @@ const SAMPLE_OPENAPI = JSON.stringify(
 );
 
 interface ApisViewProps {
+  env?: EnvName;
   apis: ApiRecord[];
   routes: RouteRecord[];
+  policies?: PolicyRecord[];
+  apps?: ApplicationRecord[];
+  preview?: PreviewResult | null;
+  latestSnapshot?: SnapshotRecord | null;
   selectedApiId: string;
+  apiDetailTab?: "routes" | "policies";
+  onChangeApiDetailTab?: (tab: "routes" | "policies") => void;
+  designerTarget?: DesignerTarget | null;
+  onChangeDesignerTarget?: (target: DesignerTarget) => void;
+  policyFocusStage?: { stage: number; token: number } | null;
   guidedMode?: boolean;
   busy: boolean;
   onSelectApi: (apiId: string) => void;
@@ -136,7 +156,13 @@ interface ApisViewProps {
   onToggleRouteMock: (route: RouteRecord) => Promise<void>;
   onDeleteRoute: (routeId: string) => Promise<void>;
   onOpenPolicyDesigner: (target: DesignerTarget) => void;
-  onOpenPlayground?: (route: RouteRecord) => void;
+  onOpenPlayground?: (route: RouteRecord | null) => void;
+  onOpenConsumers?: () => void;
+  onSavePolicy?: (params: PolicyFlowUpsertItem) => Promise<void>;
+  onSaveFlow?: (batch: PolicyFlowSaveBatch) => Promise<void>;
+  onTogglePolicy?: (policy: PolicyRecord) => Promise<void>;
+  onDeletePolicy?: (policyId: string) => Promise<void>;
+  onRefreshPreview?: () => Promise<void>;
   onResyncOpenApi?: (input: {
     apiId: string;
     specText: string;
@@ -147,9 +173,19 @@ interface ApisViewProps {
 }
 
 export default function ApisView({
+  env = "DEV",
   apis,
   routes,
+  policies = [],
+  apps = [],
+  preview = null,
+  latestSnapshot = null,
   selectedApiId,
+  apiDetailTab,
+  onChangeApiDetailTab,
+  designerTarget = null,
+  onChangeDesignerTarget,
+  policyFocusStage = null,
   guidedMode = true,
   busy,
   onSelectApi,
@@ -162,11 +198,29 @@ export default function ApisView({
   onDeleteRoute,
   onOpenPolicyDesigner,
   onOpenPlayground,
+  onOpenConsumers,
+  onSavePolicy,
+  onSaveFlow,
+  onTogglePolicy,
+  onDeletePolicy,
+  onRefreshPreview,
   onResyncOpenApi,
   onExportGitOps,
   onImportGitOps,
 }: ApisViewProps) {
   const [mode, setMode] = useState<"registry" | "openapi" | "gitops">("registry");
+  const [localDetailTab, setLocalDetailTab] = useState<"routes" | "policies">("routes");
+  const [flowDirty, setFlowDirty] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
+
+  const activeDetailTab = apiDetailTab ?? localDetailTab;
+  const setActiveDetailTab = (next: "routes" | "policies") => {
+    if (onChangeApiDetailTab) {
+      onChangeApiDetailTab(next);
+    } else {
+      setLocalDetailTab(next);
+    }
+  };
 
   // Master API table search, filters, and pagination
   const [searchQuery, setSearchQuery] = useState("");
@@ -267,14 +321,44 @@ export default function ApisView({
     });
   }, [apiRoutes, routeMethodFilter, routeSearch]);
 
-  function openApiDetail(api: ApiRecord) {
+  function openApiDetail(api: ApiRecord, initialTab: "routes" | "policies" = "routes") {
     onSelectApi(api.id);
     setResyncApiId(api.id);
     setRouteMethod("GET");
     setRoutePath(api.basePath || "/");
     setRouteSearch("");
     setRouteMethodFilter("ALL");
+    setActiveDetailTab(initialTab);
+    setPendingLeaveAction(null);
+    if (initialTab === "policies") {
+      onOpenPolicyDesigner({ kind: "API", apiId: api.id });
+    }
   }
+
+  function guardLeavePolicyFlow(action: () => void) {
+    if (activeDetailTab === "policies" && flowDirty) {
+      setPendingLeaveAction(() => action);
+      return;
+    }
+    setPendingLeaveAction(null);
+    action();
+  }
+
+  const effectiveDesignerTarget: DesignerTarget | null = useMemo(() => {
+    if (!detailApi) return null;
+    if (designerTarget) {
+      if (designerTarget.kind === "API" && designerTarget.apiId === detailApi.id) {
+        return designerTarget;
+      }
+      if (
+        designerTarget.kind === "ROUTE" &&
+        apiRoutes.some((r) => r.id === designerTarget.routeId)
+      ) {
+        return designerTarget;
+      }
+    }
+    return { kind: "API", apiId: detailApi.id };
+  }, [apiRoutes, designerTarget, detailApi]);
 
   function resetCreateForm() {
     setApiName("");
@@ -298,8 +382,15 @@ export default function ApisView({
     }
   }
 
+  const isWidePolicyFlow = Boolean(detailApi && mode === "registry" && activeDetailTab === "policies");
+
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+    <div
+      className={cn(
+        "mx-auto flex w-full flex-col gap-6 p-6",
+        isWidePolicyFlow ? "max-w-none" : "max-w-6xl"
+      )}
+    >
       <Tabs
         value={mode}
         onValueChange={(v) => setMode(v as "registry" | "openapi" | "gitops")}
@@ -691,12 +782,10 @@ export default function ApisView({
                                       type="button"
                                       size="xs"
                                       variant="outline"
-                                      onClick={() =>
-                                        onOpenPolicyDesigner({ kind: "API", apiId: api.id })
-                                      }
+                                      onClick={() => openApiDetail(api, "policies")}
                                     >
                                       <SlidersHorizontal className="size-3" aria-hidden="true" />
-                                      <span>Policies</span>
+                                      <span>Policy Flow</span>
                                     </Button>
                                     <ConfirmAlertDialog
                                       trigger={
@@ -794,55 +883,87 @@ export default function ApisView({
               </CardContent>
             </Card>
           ) : (
-            /* DETAIL VIEW: Selected API Summary + Full-width Routes Table */
-            <div className="flex flex-col gap-5">
-              <Card>
-                <CardContent className="flex flex-col gap-4 pt-6">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div className="flex flex-col gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="-ml-2 w-fit text-muted-foreground hover:text-foreground"
-                        onClick={() => onSelectApi("")}
-                      >
-                        <ArrowLeft className="size-3.5" aria-hidden="true" />
-                        <span>Back to APIs</span>
-                      </Button>
+            /* DETAIL VIEW: Compact API Summary + Integrated Overview/Routes & Policy Flow Tabs */
+            <Tabs
+              value={activeDetailTab}
+              onValueChange={(next) => {
+                const nextTab = next as "routes" | "policies";
+                if (nextTab === activeDetailTab) return;
+                if (nextTab === "routes") {
+                  guardLeavePolicyFlow(() => setActiveDetailTab("routes"));
+                } else {
+                  setActiveDetailTab("policies");
+                  onOpenPolicyDesigner(
+                    effectiveDesignerTarget ?? { kind: "API", apiId: detailApi.id }
+                  );
+                }
+              }}
+              className="gap-4"
+            >
+              <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 flex-wrap items-center gap-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        guardLeavePolicyFlow(() => {
+                          setActiveDetailTab("routes");
+                          setFlowDirty(false);
+                          onSelectApi("");
+                        })
+                      }
+                    >
+                      <ArrowLeft className="size-3.5" aria-hidden="true" />
+                      <span>Back to APIs</span>
+                    </Button>
 
+                    <Separator orientation="vertical" className="hidden h-6 sm:block" />
+
+                    <div className="flex min-w-0 flex-col gap-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                        <h2 className="text-base leading-tight font-semibold tracking-tight text-foreground">
                           {detailApi.name}
                         </h2>
                         <Badge
                           variant="outline"
                           className={cn(
-                            "font-mono text-[11px] font-semibold",
+                            "h-5 font-mono text-[10px] font-semibold",
                             PROTOCOL_BADGE_STYLES[detailApi.protocol.toUpperCase()] ??
                               PROTOCOL_BADGE_STYLES.REST
                           )}
                         >
                           {detailApi.protocol.toUpperCase()}
                         </Badge>
-                        <Badge variant={getStatusBadgeVariant(detailApi.status)}>
+                        <Badge variant={getStatusBadgeVariant(detailApi.status)} className="h-5 text-[10px]">
                           {detailApi.status}
                         </Badge>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
                         <span>
                           Slug:{" "}
                           <code className="font-mono text-foreground">{detailApi.slug}</code>
+                        </span>
+                        <span aria-hidden="true" className="text-border">
+                          ·
                         </span>
                         <span>
                           Version:{" "}
                           <code className="font-mono text-foreground">{detailApi.version}</code>
                         </span>
+                        <span aria-hidden="true" className="text-border">
+                          ·
+                        </span>
                         <span className="inline-flex items-center gap-1">
                           <span>Base Path:</span>
                           <code className="font-mono text-foreground">{detailApi.basePath}</code>
                           <HelpTooltip fieldKey="api_base_path" guidedMode={guidedMode} />
+                        </span>
+                        <span aria-hidden="true" className="text-border">
+                          ·
                         </span>
                         <span>
                           Routes:{" "}
@@ -850,70 +971,116 @@ export default function ApisView({
                         </span>
                       </div>
                     </div>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {onUpdateApiStatus && (
-                        <Select
-                          value={detailApi.status}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {onUpdateApiStatus && (
+                      <Select
+                        value={detailApi.status}
+                        disabled={busy}
+                        onValueChange={(value) => {
+                          void onUpdateApiStatus({
+                            apiId: detailApi.id,
+                            status: value as ApiStatusOption,
+                          });
+                        }}
+                      >
+                        <SelectTrigger aria-label="Change API Status" size="sm" className="h-8 w-[124px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {API_STATUSES.map((status) => (
+                            <SelectItem key={status} value={status}>
+                              {status}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+
+                    <ConfirmAlertDialog
+                      trigger={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
                           disabled={busy}
-                          onValueChange={(value) => {
-                            void onUpdateApiStatus({
-                              apiId: detailApi.id,
-                              status: value as ApiStatusOption,
-                            });
-                          }}
                         >
-                          <SelectTrigger aria-label="Change API Status" size="sm" className="w-[140px]">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {API_STATUSES.map((status) => (
-                              <SelectItem key={status} value={status}>
-                                {status}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          <span>Delete API</span>
+                        </Button>
+                      }
+                      title={`Delete API "${detailApi.name}"?`}
+                      description="All routes and policies scoped to this API will also be removed."
+                      confirmLabel="Delete API"
+                      disabled={busy}
+                      onConfirm={async () => {
+                        await onDeleteApi(detailApi.id);
+                        setFlowDirty(false);
+                        onSelectApi("");
+                      }}
+                    />
+                  </div>
+                </div>
 
+                <div className="flex items-center justify-between border-t bg-muted/25 px-4 py-1.5">
+                  <TabsList aria-label="API Detail Sections" className="h-8">
+                    <TabsTrigger value="routes" className="gap-1.5 text-xs">
+                      <Route className="size-3.5" aria-hidden="true" />
+                      <span>Overview &amp; Routes ({apiRoutes.length})</span>
+                    </TabsTrigger>
+                    <TabsTrigger value="policies" className="gap-1.5 text-xs">
+                      <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                      <span>Policy Flow</span>
+                      {flowDirty && (
+                        <Badge variant="warning" className="ml-0.5 h-4 px-1.5 py-0 text-[9px]">
+                          Unsaved
+                        </Badge>
+                      )}
+                    </TabsTrigger>
+                  </TabsList>
+                </div>
+              </div>
+
+              {pendingLeaveAction && (
+                <Alert variant="warning">
+                  <AlertTriangle className="size-4" aria-hidden="true" />
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      You have unsaved changes in <strong>Policy Flow</strong>. Save your flow first
+                      or discard changes to leave.
+                    </span>
+                    <div className="flex items-center gap-2">
                       <Button
                         type="button"
-                        size="sm"
+                        size="xs"
                         variant="outline"
-                        onClick={() => onOpenPolicyDesigner({ kind: "API", apiId: detailApi.id })}
+                        className="bg-background"
+                        onClick={() => setPendingLeaveAction(null)}
                       >
-                        <span>Open in Policy Designer</span>
-                        <ArrowRight className="size-3.5" aria-hidden="true" />
+                        Stay
                       </Button>
-
-                      <ConfirmAlertDialog
-                        trigger={
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-                            disabled={busy}
-                          >
-                            <Trash2 className="size-3.5" aria-hidden="true" />
-                            <span>Delete API</span>
-                          </Button>
-                        }
-                        title={`Delete API "${detailApi.name}"?`}
-                        description="All routes and policies scoped to this API will also be removed."
-                        confirmLabel="Delete API"
-                        disabled={busy}
-                        onConfirm={async () => {
-                          await onDeleteApi(detailApi.id);
-                          onSelectApi("");
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="destructive"
+                        onClick={() => {
+                          const fn = pendingLeaveAction;
+                          setPendingLeaveAction(null);
+                          setFlowDirty(false);
+                          fn();
                         }}
-                      />
+                      >
+                        Discard &amp; Leave
+                      </Button>
                     </div>
-                  </div>
-                </CardContent>
-              </Card>
+                  </AlertDescription>
+                </Alert>
+              )}
 
-              <Card>
+                <TabsContent value="routes" className="mt-0">
+                  <Card>
                 <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <CardTitle className="text-sm">Routes ({apiRoutes.length})</CardTitle>
@@ -1068,9 +1235,10 @@ export default function ApisView({
                                       type="button"
                                       size="xs"
                                       variant="outline"
-                                      onClick={() =>
-                                        onOpenPolicyDesigner({ kind: "ROUTE", routeId: r.id })
-                                      }
+                                      onClick={() => {
+                                        setActiveDetailTab("policies");
+                                        onOpenPolicyDesigner({ kind: "ROUTE", routeId: r.id });
+                                      }}
                                     >
                                       <SlidersHorizontal className="size-3" aria-hidden="true" />
                                       <span>Design Policies</span>
@@ -1105,7 +1273,39 @@ export default function ApisView({
                   )}
                 </CardContent>
               </Card>
-            </div>
+                </TabsContent>
+
+                <TabsContent value="policies" className="mt-0">
+                  {effectiveDesignerTarget && (
+                    <PolicyDesigner
+                      embedded
+                      env={env}
+                      apis={apis}
+                      routes={routes}
+                      policies={policies}
+                      apps={apps}
+                      target={effectiveDesignerTarget}
+                      focusStage={policyFocusStage}
+                      preview={preview}
+                      latestSnapshot={latestSnapshot}
+                      guidedMode={guidedMode}
+                      busy={busy}
+                      onSavePolicy={onSavePolicy ?? (async () => {})}
+                      onSaveFlow={onSaveFlow}
+                      onTogglePolicy={onTogglePolicy ?? (async () => {})}
+                      onDeletePolicy={onDeletePolicy ?? (async () => {})}
+                      onRefreshPreview={onRefreshPreview ?? (async () => {})}
+                      onChangeTarget={(next) => {
+                        onChangeDesignerTarget?.(next);
+                        onOpenPolicyDesigner(next);
+                      }}
+                      onOpenConsumers={onOpenConsumers}
+                      onOpenPlayground={onOpenPlayground}
+                      onDirtyChange={setFlowDirty}
+                    />
+                  )}
+                </TabsContent>
+              </Tabs>
           )}
         </TabsContent>
       </Tabs>

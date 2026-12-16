@@ -19,7 +19,7 @@ import DashboardView from "../DashboardView";
 import GlobalSearchModal from "../GlobalSearchModal";
 import OnboardingChecklist from "../OnboardingChecklist";
 import PlaybooksView from "../PlaybooksView";
-import PolicyDesigner from "../PolicyDesigner";
+import type { PolicyFlowSaveBatch } from "../PolicyDesigner";
 import PublishReviewModal from "../PublishReviewModal";
 import QuickGlossaryModal from "../QuickGlossaryModal";
 import TemplatesView from "../TemplatesView";
@@ -127,7 +127,8 @@ export default function GatewayConsole({
   const [sessionInfo, setSessionInfo] = useState<SessionInfoState | null>(null);
 
   const [selectedApiId, setSelectedApiId] = useState<string>("");
-  const [designerTarget, setDesignerTarget] = useState<DesignerTarget>({ kind: "GLOBAL" });
+  const [apiDetailTab, setApiDetailTab] = useState<"routes" | "policies">("routes");
+  const [designerTarget, setDesignerTarget] = useState<DesignerTarget | null>(null);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
 
   const refreshPreview = useCallback(
@@ -289,18 +290,14 @@ export default function GatewayConsole({
       );
 
       setDesignerTarget((prev) => {
-        if (prev.kind === "ROUTE" && loadedRoutes.some((r) => r.id === prev.routeId)) {
+        if (prev?.kind === "ROUTE" && loadedRoutes.some((r) => r.id === prev.routeId)) {
           return prev;
         }
-        if (prev.kind === "API" && loadedApis.some((a) => a.id === prev.apiId)) {
+        if (prev?.kind === "API" && loadedApis.some((a) => a.id === prev.apiId)) {
           return prev;
         }
-        if (prev.kind === "GLOBAL" && loadedRoutes.length > 0) {
-          return { kind: "ROUTE", routeId: loadedRoutes[0].id };
-        }
-        if (loadedRoutes.length > 0) return { kind: "ROUTE", routeId: loadedRoutes[0].id };
         if (loadedApis.length > 0) return { kind: "API", apiId: loadedApis[0].id };
-        return { kind: "GLOBAL" };
+        return null;
       });
 
       await refreshPreview(env, activeActor);
@@ -573,6 +570,47 @@ export default function GatewayConsole({
     }
   }
 
+  async function handleSavePolicyFlow(batch: PolicyFlowSaveBatch) {
+    try {
+      for (const policyId of batch.deletes) {
+        await apiCall(`/api/v1/policies/${policyId}`, { method: "DELETE" });
+      }
+      for (const item of batch.upserts) {
+        if (item.existingId) {
+          await apiCall(`/api/v1/policies/${item.existingId}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              scopeType: item.scopeType,
+              scopeId: item.scopeId,
+              configJson: item.configJson,
+              enabled: item.enabled,
+              priority: item.priority,
+            }),
+          });
+        } else {
+          await apiCall("/api/v1/policies", {
+            method: "POST",
+            body: JSON.stringify({
+              scopeType: item.scopeType,
+              scopeId: item.scopeId,
+              stage: item.stage,
+              policyType: item.policyType,
+              configJson: item.configJson,
+              enabled: item.enabled,
+              priority: item.priority,
+            }),
+          });
+        }
+      }
+      const total = batch.upserts.length + batch.deletes.length;
+      toast.success(`Saved policy flow (${total} ${total === 1 ? "stage" : "stages"} updated).`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }
+
   const latestSnapshot = useMemo(
     () =>
       snapshots.length > 0 ? [...snapshots].sort((a, b) => b.version - a.version)[0] : null,
@@ -595,11 +633,30 @@ export default function GatewayConsole({
 
   const activeRoute = useMemo(
     () =>
-      designerTarget.kind === "ROUTE"
+      designerTarget?.kind === "ROUTE"
         ? routes.find((r) => r.id === designerTarget.routeId) ?? null
         : null,
     [designerTarget, routes]
   );
+
+  const selectedApi = useMemo(
+    () => (selectedApiId ? apis.find((a) => a.id === selectedApiId) ?? null : null),
+    [apis, selectedApiId]
+  );
+
+  function openApiPolicyFlow(target: DesignerTarget, stage?: number) {
+    const resolvedApiId =
+      target.kind === "API"
+        ? target.apiId
+        : routes.find((r) => r.id === target.routeId)?.apiId ?? apis[0]?.id ?? "";
+    if (resolvedApiId) {
+      setSelectedApiId(resolvedApiId);
+    }
+    setDesignerTarget(target);
+    setApiDetailTab("policies");
+    setPolicyFocusStage(stage ? { stage, token: Date.now() } : null);
+    setNav("apis");
+  }
 
   const onboardingSummary = useMemo(
     () =>
@@ -624,9 +681,15 @@ export default function GatewayConsole({
 
   function handleOnboardingAction(stepId: OnboardingStepStatus["id"]) {
     if (stepId === "register_api") {
+      setSelectedApiId("");
+      setApiDetailTab("routes");
       setNav("apis");
     } else if (stepId === "apply_preset") {
-      setNav("policies");
+      if (apis[0]) {
+        openApiPolicyFlow({ kind: "API", apiId: apis[0].id });
+      } else {
+        setNav("apis");
+      }
     } else if (stepId === "publish_snapshot") {
       handleOpenPublishReview();
     } else if (stepId === "test_playground") {
@@ -687,8 +750,7 @@ export default function GatewayConsole({
         }
       }
       toast.success(`Applied recipe "${recipe.title}" (${recipe.policies.length} stages) to API.`);
-      setDesignerTarget({ kind: "API", apiId });
-      setNav("policies");
+      openApiPolicyFlow({ kind: "API", apiId });
       await loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -702,17 +764,14 @@ export default function GatewayConsole({
         break;
       case "api":
         setSelectedApiId(action.apiId);
+        setApiDetailTab("routes");
         setNav("apis");
         break;
       case "route":
-        setDesignerTarget({ kind: "ROUTE", routeId: action.routeId });
-        setPolicyFocusStage(null);
-        setNav("policies");
+        openApiPolicyFlow({ kind: "ROUTE", routeId: action.routeId });
         break;
       case "policy":
-        setDesignerTarget(action.target);
-        setPolicyFocusStage({ stage: action.stage, token: Date.now() });
-        setNav("policies");
+        openApiPolicyFlow(action.target, action.stage);
         break;
       case "consumer":
         setConsumersSubTab({ tab: action.subTab, token: Date.now() });
@@ -756,6 +815,8 @@ export default function GatewayConsole({
           nav={nav}
           apis={apis}
           routes={routes}
+          selectedApi={selectedApi}
+          apiDetailTab={apiDetailTab}
           designerTarget={designerTarget}
           activeRoute={activeRoute}
           draftVersion={draftVersion}
@@ -830,48 +891,38 @@ export default function GatewayConsole({
             />
           )}
 
-          {nav === "policies" && (
-            <PolicyDesigner
-              env={env}
-              apis={apis}
-              routes={routes}
-              policies={policies}
-              apps={apps}
-              target={designerTarget}
-              focusStage={policyFocusStage}
-              preview={preview}
-              latestSnapshot={latestSnapshot}
-              guidedMode={guidedMode}
-              busy={busy}
-              onSavePolicy={handleSavePolicy}
-              onTogglePolicy={handleTogglePolicy}
-              onDeletePolicy={handleDeletePolicy}
-              onRefreshPreview={() => refreshPreview(env, activeActor)}
-              onChangeTarget={setDesignerTarget}
-              onOpenConsumers={() => setNav("consumers")}
-              onOpenPlayground={(rt) => {
-                setPlaygroundRoute(rt);
-                setPlaygroundOpen(true);
-                setPlaygroundTested(true);
-              }}
-            />
-          )}
-
           {nav === "playbooks" && (
             <PlaybooksView apis={apis} busy={busy} onApplyRecipe={handleApplyRecipe} />
           )}
 
           {nav === "apis" && (
             <ApisView
+              env={env}
               apis={apis}
               routes={routes}
+              policies={policies}
+              apps={apps}
+              preview={preview}
+              latestSnapshot={latestSnapshot}
               selectedApiId={selectedApiId}
+              apiDetailTab={apiDetailTab}
+              onChangeApiDetailTab={setApiDetailTab}
+              designerTarget={designerTarget}
+              onChangeDesignerTarget={setDesignerTarget}
+              policyFocusStage={policyFocusStage}
               guidedMode={guidedMode}
               busy={busy}
               onSelectApi={setSelectedApiId}
+              onOpenConsumers={() => setNav("consumers")}
+              onSavePolicy={handleSavePolicy}
+              onSaveFlow={handleSavePolicyFlow}
+              onTogglePolicy={handleTogglePolicy}
+              onDeletePolicy={handleDeletePolicy}
+              onRefreshPreview={() => refreshPreview(env, activeActor)}
               onOpenPlayground={(rt) => {
                 setPlaygroundRoute(rt);
                 setPlaygroundOpen(true);
+                setPlaygroundTested(true);
               }}
               onCreateApi={async ({ name, slug, basePath, protocol, version, status }) => {
                 try {
@@ -1021,8 +1072,7 @@ export default function GatewayConsole({
                 }
               }}
               onOpenPolicyDesigner={(target) => {
-                setDesignerTarget(target);
-                setNav("policies");
+                openApiPolicyFlow(target);
               }}
             />
           )}
@@ -1466,13 +1516,15 @@ export default function GatewayConsole({
           onDiscardItem={handleDiscardDraftItem}
           onEditGlobalSecurity={() => {
             setPublishReviewOpen(false);
-            setDesignerTarget({ kind: "GLOBAL" });
-            setNav("policies");
+            if (apis[0]) {
+              openApiPolicyFlow({ kind: "API", apiId: apis[0].id }, 1);
+            } else {
+              setNav("apis");
+            }
           }}
           onEditRoute={(routeId) => {
             setPublishReviewOpen(false);
-            setDesignerTarget({ kind: "ROUTE", routeId });
-            setNav("policies");
+            openApiPolicyFlow({ kind: "ROUTE", routeId });
           }}
           onEditConsumers={() => {
             setPublishReviewOpen(false);
@@ -1480,7 +1532,11 @@ export default function GatewayConsole({
           }}
           onGoToPolicies={() => {
             setPublishReviewOpen(false);
-            setNav("policies");
+            if (apis[0]) {
+              openApiPolicyFlow({ kind: "API", apiId: apis[0].id });
+            } else {
+              setNav("apis");
+            }
           }}
           onGoToAliases={() => {
             setPublishReviewOpen(false);

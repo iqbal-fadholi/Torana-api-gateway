@@ -23,9 +23,20 @@ export const POLICY_PRESETS: PolicyPreset[] = [
   {
     id: "public-external-rest",
     name: "Public External REST",
-    summary: "HTTPS enforcement, API Key + JWT auth, IP rate limiting, CORS & security headers",
+    summary: "Edge threat limits, HTTPS enforcement, API Key + JWT auth, IP rate limiting, CORS & security headers",
     preferredScope: "API",
     policies: [
+      {
+        stage: 1,
+        policyType: "THREAT_PROTECTION",
+        configJson: {
+          trust_x_forwarded_for: true,
+          max_body_bytes: 1048576,
+          max_json_depth: 16,
+          global_rps_limit: 5000,
+          ip_denylist: [],
+        },
+      },
       {
         stage: 2,
         policyType: "TRANSPORT",
@@ -325,21 +336,14 @@ export function extractEffectiveSliceForTarget(
   const routesList = Array.isArray(snapshotLike.routes)
     ? (snapshotLike.routes as Array<Record<string, unknown>>)
     : [];
-  const globalThreat = snapshotLike.global_threat_protection ?? null;
 
   if (target.kind === "ROUTE") {
     const matched = routesList.find((r) => r.route_id === target.routeId);
     return matched ?? snapshotLike;
   }
-  if (target.kind === "API") {
-    return {
-      global_threat_protection: globalThreat,
-      routes: routesList.filter((r) => r.api_id === target.apiId),
-    };
-  }
   return {
-    global_threat_protection: globalThreat,
-    routes_count: routesList.length,
+    api_id: target.apiId,
+    routes: routesList.filter((r) => r.api_id === target.apiId),
   };
 }
 

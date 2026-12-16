@@ -146,6 +146,7 @@ describe("M11-01 Guided Mode, Contextual Guide Tab (8 Stages) & Field-Level Help
   it("omits Guided Mode toggle from header bar and renders Guide tab + Apply Safe Example in PolicyDesigner", () => {
     const consoleHtml = renderToStaticMarkup(React.createElement(GatewayConsole));
     expect(consoleHtml).not.toContain("Guided Mode:");
+    expect(consoleHtml).not.toContain(">Policies<");
 
     const policies: PolicyRecord[] = [
       {
@@ -223,6 +224,8 @@ describe("M11-01 Guided Mode, Contextual Guide Tab (8 Stages) & Field-Level Help
       })
     );
     expect(apisHtml).toContain("Help: API Base Path");
+    expect(apisHtml).toContain("Overview &amp; Routes");
+    expect(apisHtml).toContain("Policy Flow");
 
     const aliasesHtml = renderToStaticMarkup(
       React.createElement(AliasesView, {

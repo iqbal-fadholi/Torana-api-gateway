@@ -403,6 +403,8 @@ pub struct MockConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectivePolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threat_protection: Option<GlobalThreatProtection>,
     pub transport: TransportPolicy,
     pub identify_and_authorize: Option<IdentifyAndAuthorizePolicy>,
     pub request_processing: Option<RequestProcessingPolicy>,
@@ -414,6 +416,11 @@ pub struct EffectivePolicy {
 
 impl EffectivePolicy {
     fn validate(&self, route_id: &str) -> Result<(), ConfigError> {
+        if let Some(tp) = &self.threat_protection {
+            tp.validate().map_err(|err| {
+                ConfigError::Validation(format!("route '{route_id}' threat_protection: {err}"))
+            })?;
+        }
         self.routing.validate(route_id)?;
         if let Some(tm) = &self.traffic_monitoring {
             tm.validate(route_id)?;

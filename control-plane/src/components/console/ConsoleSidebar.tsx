@@ -29,7 +29,6 @@ import {
   NavConsumersIcon,
   NavDashboardIcon,
   NavPlaybooksIcon,
-  NavPoliciesIcon,
   NavSettingsIcon,
   NavTemplatesIcon,
 } from "../icons";
@@ -51,7 +50,6 @@ const PRIMARY_NAV_ITEMS: Array<{
   { id: "dashboard", label: "Dashboard", icon: NavDashboardIcon },
   { id: "consumers", label: "Consumers", icon: NavConsumersIcon },
   { id: "apis", label: "APIs", icon: NavApisIcon },
-  { id: "policies", label: "Policies", icon: NavPoliciesIcon },
   { id: "aliases", label: "Aliases", icon: NavAliasesIcon },
   { id: "playbooks", label: "Playbooks", icon: NavPlaybooksIcon },
   { id: "templates", label: "Templates", icon: NavTemplatesIcon },

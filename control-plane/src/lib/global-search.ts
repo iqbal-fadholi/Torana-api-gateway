@@ -96,14 +96,20 @@ const CONSOLE_PAGES: Array<{
   {
     nav: "apis",
     title: "APIs",
-    subtitle: "API registry, routes, OpenAPI 3.0 import/re-sync, and GitOps bundles",
-    keywords: ["api", "registry", "openapi", "swagger", "routes", "endpoints", "gitops"],
-  },
-  {
-    nav: "policies",
-    title: "Policies",
-    subtitle: "Visual 8-stage Policy Designer, scope precedence, presets, and Effective JSON",
-    keywords: ["policy", "designer", "pipeline", "stages", "security", "routing", "rate limit", "cors"],
+    subtitle: "API registry, routes, 8-stage Policy Flow, OpenAPI 3.0 import/re-sync, and GitOps bundles",
+    keywords: [
+      "api",
+      "registry",
+      "openapi",
+      "swagger",
+      "routes",
+      "endpoints",
+      "gitops",
+      "policy",
+      "designer",
+      "pipeline",
+      "stages",
+    ],
   },
   {
     nav: "playbooks",
@@ -147,13 +153,9 @@ function resolvePolicyTarget(
   policy: PolicyRecord,
   apisById: Map<string, ApiRecord>,
   routesById: Map<string, RouteRecord>
-): { target: DesignerTarget; targetLabel: string; extraKeywords: string[] } {
+): { target: DesignerTarget; targetLabel: string; extraKeywords: string[] } | null {
   if (policy.scopeType === "GLOBAL") {
-    return {
-      target: { kind: "GLOBAL" },
-      targetLabel: "Global Gateway Defaults",
-      extraKeywords: ["global", "default"],
-    };
+    return null;
   }
 
   if (policy.scopeType === "API" && policy.scopeId) {
@@ -198,9 +200,11 @@ function resolvePolicyTarget(
     }
   }
 
+  const fallbackApi = apisById.values().next().value;
+  if (!fallbackApi) return null;
   return {
-    target: { kind: "GLOBAL" },
-    targetLabel: policy.scopeId ? `${policy.scopeType} · ${policy.scopeId}` : "Global",
+    target: { kind: "API", apiId: fallbackApi.id },
+    targetLabel: `API · ${fallbackApi.name}`,
     extraKeywords: policy.scopeId ? [policy.scopeId] : [],
   };
 }
@@ -277,6 +281,7 @@ export function buildGlobalSearchIndex(data: SearchInputData): SearchIndexItem[]
     const stageDef = stagesByNum.get(policy.stage);
     const stageName = stageDef?.name ?? `Stage ${policy.stage}`;
     const resolved = resolvePolicyTarget(policy, apisById, routesById);
+    if (!resolved) continue;
     items.push({
       id: `policy:${policy.id}`,
       category: "policies",
