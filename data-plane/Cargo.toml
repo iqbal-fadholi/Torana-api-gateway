@@ -2,6 +2,8 @@
 name = "gateway-data-plane"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/iqbal-fadholi/Torana-api-gateway"
 
 [dependencies]
 arc-swap = "1.7"
