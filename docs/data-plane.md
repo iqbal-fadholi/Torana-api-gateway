@@ -20,15 +20,15 @@ data-plane/src/
 │   └── sync.rs                     # ConfigSyncService (Redis Pub/Sub + 30s HTTP polling + SHA-256 verification)
 ├── pipeline/
 │   ├── mod.rs                      # GatewayProxy (Pingora ProxyHttp trait implementation) & RequestCtx
-│   ├── threat_guard.rs             # Stage 1: XFF client IP, IPv4/IPv6 CIDR denylist, global RPS, body/JSON depth
+│   ├── threat_guard.rs             # Stage 1: XFF client IP, IPv4/IPv6 CIDR denylist & ip_allowlist, global RPS, body/JSON depth
 │   ├── transport.rs                # Stage 2: require_https (TLS / X-Forwarded-Proto) REJECT_403 / REDIRECT_308
-│   ├── auth.rs                     # Stage 3: Constant-time API Key/Basic SHA-256, IP CIDR allowlist & JWT/JWKS scopes/claims
-│   ├── request_transform.rs        # Stage 4: Header injection/stripping & API Mocking short-circuit
-│   ├── resilience.rs               # Upstream retries (exponential backoff) & lock-free ArcSwap circuit breaker
-│   ├── routing.rs                  # Stage 5: Conditional/Canary/LB routing, regex rewrite, outbound auth & WS pass-through
-│   ├── traffic.rs                  # Stage 6: Redis Lua Token Bucket, monthly quota, GET cache, analytics push
-│   ├── response_transform.rs       # Stage 7: CORS, strip_headers, recursive JSON PII masking
-│   └── error_handler.rs            # Stage 8: RFC 7807 ProblemDetails, header sanitization, 5xx masking
+│   ├── auth.rs                     # Stage 3: API Key/Basic SHA-256, IP CIDR, JWT/JWKS scopes/claims, OAuth2 RFC 7662 introspection
+│   ├── request_transform.rs        # Stage 4: Parameter & JSON payload validation, header/query transforms & conditional API Mocking
+│   ├── resilience.rs               # Retries (backoff), ArcSwap circuit breaker, atomic Least-Conn tracker & active Service Discovery
+│   ├── routing.rs                  # Stage 5: Conditional/Canary/Weighted sticky traffic split, true Least-Conn, regex rewrite, outbound auth & WS
+│   ├── traffic.rs                  # Stage 6: Redis Lua Token Bucket, adaptive throttling, monthly quota, Vary-aware GET cache, analytics push
+│   ├── response_transform.rs       # Stage 7: Auto CORS preflight, set/strip headers, recursive JSON PII body masking
+│   └── error_handler.rs            # Stage 8: RFC 7807 ProblemDetails, custom error templates, header sanitization, 5xx masking
 ├── variables/
 │   └── mod.rs                      # VariableContext & ${request.*}, ${auth.*}, ${system.*} resolver
 └── telemetry/
@@ -43,7 +43,8 @@ data-plane/src/
 3. Calls `load_initial_state(config_path)` to initialize `SharedGatewayState` (`Arc<ArcSwap<GatewayRuntimeState>>`). If no file is specified, boots with `GatewayRuntimeState::empty()` (version `0`, `0` routes).
 4. Creates and bootstraps a `pingora::server::Server`.
 5. If `CONTROL_PLANE_URL` is set (`ConfigSyncConfig::from_env()`), registers `ConfigSyncService` as a Pingora `background_service("config-sync", sync_service)`.
-6. Registers `http_proxy_service(&server.configuration, GatewayProxy::new(shared_state))`, binds TCP on `GATEWAY_LISTEN_ADDR`, and calls `server.run_forever()`.
+6. Creates a shared `GatewayMetrics` registry and `GatewayProxy::with_metrics(...)`, then registers `ServiceDiscoveryService` (`background_service("service-discovery", ...)` for periodic DNS A/AAAA & active HTTP health checks) and `AdminMetricsService` (`background_service("admin-metrics", ...)` exposing `/metrics`, `/health`, and `/admin/status` on `GATEWAY_ADMIN_ADDR`, default `127.0.0.1:9090`).
+7. Registers `http_proxy_service(&server.configuration, proxy)`, binds TCP on `GATEWAY_LISTEN_ADDR`, and calls `server.run_forever()`.
 
 ## Configuration State & Radix Router (`src/config/`)
 
@@ -54,11 +55,11 @@ data-plane/src/
 | Struct | Key Fields & Validation Invariants |
 | --- | --- |
 | `ConfigSnapshot` | `version >= 1`, `checksum` matching `sha256:<64 lowercase hex>`, non-empty `generated_at`, `global_threat_protection`, `routes`, `applications` |
-| `GlobalThreatProtection` | `trust_x_forwarded_for`, `max_body_bytes >= 1024` (default `1_048_576`), `max_json_depth >= 1` (default `16`), `global_rps_limit >= 1`, `ip_denylist` |
-| `RouteSpec` | `route_id`, `api_id`, `method` (`GET\|POST\|PUT\|PATCH\|DELETE\|OPTIONS\|HEAD`), `path_pattern` (must start with `/`), `mock` (`MockConfig`), `effective_policy` |
-| `EffectivePolicy` | `transport`, optional `identify_and_authorize`, optional `request_processing`, `routing`, optional `traffic_monitoring`, optional `response_processing`, `error_handling` |
-| `RoutingPolicy` | `strategy` (`STRAIGHT_THROUGH\|LOAD_BALANCER\|CONDITIONAL\|DYNAMIC`), optional `algorithm`, `connect_timeout_ms >= 100`, `read_timeout_ms >= 100`, optional `strip_prefix`, `upstreams` (non-empty, each `weight >= 1`) |
-| `ApplicationConfig` | `api_key_hashes`, optional `plan_rate_limit_rpm >= 1`, optional `plan_monthly_quota >= 1` |
+| `GlobalThreatProtection` | `trust_x_forwarded_for`, `max_body_bytes >= 1024` (default `1_048_576`), `max_json_depth >= 1` (default `16`), `global_rps_limit >= 1`, `ip_denylist`, optional `ip_allowlist` |
+| `RouteSpec` | `route_id`, `api_id`, optional `protocol` (`REST\|WEBSOCKET\|GRAPHQL\|GRPC`), `method` (`GET\|POST\|PUT\|PATCH\|DELETE\|OPTIONS\|HEAD`), `path_pattern` (must start with `/`), `mock` (`MockConfig` with optional `rules[]`), `effective_policy` |
+| `EffectivePolicy` | optional route `threat_protection`, `transport`, optional `identify_and_authorize`, optional `request_processing` (with `validation`), `routing`, optional `traffic_monitoring` (with `throttling`), optional `response_processing`, `error_handling` (with `custom_responses`) |
+| `RoutingPolicy` | `strategy` (`STRAIGHT_THROUGH\|LOAD_BALANCER\|CONDITIONAL\|DYNAMIC`), optional `algorithm` (`ROUND_ROBIN\|WEIGHTED_ROUND_ROBIN\|LEAST_CONN`), `connect_timeout_ms >= 100`, `read_timeout_ms >= 100`, optional `strip_prefix`, `path_rewrite`, `conditions[]`, `traffic_split`, `service_discovery`, `outbound_auth`, `retry`, `circuit_breaker`, `upstreams` (non-empty, each `weight >= 1`) |
+| `ApplicationConfig` | `api_key_hashes`, optional `api_key_entries` (for grace-period rotation with `expires_at`), optional `plan_rate_limit_rpm >= 1`, optional `plan_monthly_quota >= 1` |
 
 ### Lock-Free Runtime State (`config/state.rs`)
 
@@ -95,19 +96,20 @@ flowchart LR
 ```mermaid
 flowchart TD
   NewCtx["new_ctx()<br/>Pin Arc&lt;GatewayRuntimeState&gt; + UUID v4 X-Request-ID"] --> ReqFilter["request_filter()"]
-  ReqFilter --> S1H["Stage 1: Threat Protection &amp; Global RPS<br/>Client IP + IP Denylist (403) + Content-Length (413) + Global RPS (429)"]
-  S1H --> Match["matchit Radix Lookup<br/>404 ProblemDetails if unmatched"]
+  ReqFilter --> S1H["Stage 1: Threat Protection &amp; Global RPS<br/>Client IP + Denylist/Allowlist (403) + Content-Length (413) + Global RPS (429)"]
+  S1H --> Match["matchit Radix Lookup<br/>Auto CORS Preflight (204) / 404 ProblemDetails"]
   Match --> S2["Stage 2: Transport Enforcement<br/>require_https (TLS / X-Forwarded-Proto) &rarr; 403 / 308"]
-  S2 --> S3["Stage 3: Identify &amp; Authorize<br/>API Key (ConstantTimeEq) / JWT (JWKS)"]
-  S3 --> S6RL["Stage 6: Rate Limit &amp; Monthly Quota<br/>Redis Lua scripts (429 + Retry-After)"]
+  S2 --> S3["Stage 3: Identify &amp; Authorize<br/>API Key / Basic / IP CIDR / JWT (JWKS) / OAuth2 Introspection"]
+  S3 --> S4Val["Stage 4: Parameter Validation<br/>Headers, Query, Path &amp; Content-Type (400)"]
+  S4Val --> S6RL["Stage 6: Rate Limit, Quota &amp; Adaptive Throttling<br/>Redis Lua scripts (429 / non-blocking delay)"]
   S6RL --> S4Mock{"route.mock.enabled?"}
-  S4Mock -->|"true"| MockResp["Stage 4 Mock + Stage 7 CORS/Strip<br/>Short-circuit response"]
-  S4Mock -->|"false"| S6Cache{"GET Cache HIT?"}
+  S4Mock -->|"true"| MockResp["Stage 4 Conditional Mock + Stage 7 CORS/Strip<br/>Short-circuit response"]
+  S4Mock -->|"false"| S6Cache{"GET Vary Cache HIT?"}
   S6Cache -->|"HIT"| CacheResp["Serve cached body + X-Cache: HIT"]
-  S6Cache -->|"MISS"| BodyFilter["request_body_filter()<br/>Streaming max_body_bytes (413) &amp; JsonDepthScanner (400)"]
-  BodyFilter --> S5["upstream_peer() — Stage 5 Routing<br/>Weighted Round-Robin + Connect/Read Timeouts"]
-  S5 --> S4Up["upstream_request_filter() — Stage 4<br/>strip/set headers + ${var} + strip_prefix + X-Request-ID"]
-  S4Up --> S7S8["response_filter() — Stage 7 &amp; 8<br/>5xx masking (502/504), strip Server/X-Powered-By, CORS, X-Cache: MISS"]
+  S6Cache -->|"MISS"| BodyFilter["request_body_filter()<br/>Streaming max_body_bytes (413), JsonDepthScanner &amp; JSON Body Validation (400)"]
+  BodyFilter --> S5["upstream_peer() — Stage 5 Routing<br/>Conditional / Sticky Split / Service Discovery / Least-Conn / Circuit Breaker"]
+  S5 --> S4Up["upstream_request_filter() — Stage 4<br/>strip/set headers &amp; query + ${var} + regex rewrite + outbound auth + X-Request-ID"]
+  S4Up --> S7S8["response_filter() — Stage 7 &amp; 8<br/>5xx masking (502/504), strip/set headers, CORS, X-Cache / X-Traffic-Split / X-Throttle-Delay-Ms"]
   S7S8 --> RespBody["response_body_filter()<br/>Buffer GET 2xx body (&le; 1 MiB) for cache"]
   RespBody --> Log["logging()<br/>Redis cache SETEX + Masked JSON Access Log + Redis Analytics LPUSH"]
   S4Up -.->|"Upstream / Timeout Error"| Fail["fail_to_proxy() — Stage 8<br/>RFC 7807 ProblemDetails (502 / 504)"]
@@ -116,7 +118,7 @@ flowchart TD
 ### Stage 1: Threat Protection (`pipeline/threat_guard.rs`)
 
 - **Client IP Resolution (`resolve_client_ip`)**: When `global_threat_protection.trust_x_forwarded_for` is `true`, takes the left-most valid IP/socket token from `X-Forwarded-For`; otherwise uses the TCP peer address. IPv4-mapped IPv6 addresses (`::ffff:1.2.3.4`) are normalized to IPv4.
-- **IP Denylist (`is_ip_denied`)**: Supports exact IPv4/IPv6 addresses and CIDR subnets (`10.0.0.0/8`, `2001:db8::/32`). Matches return **HTTP 403** (`https://custom-api-gateway.internal/errors/ip-denied`).
+- **IP Denylist & Whitelist Verification (`is_ip_denied`, `ip_allowlist`)**: Supports exact IPv4/IPv6 addresses and CIDR subnets (`10.0.0.0/8`, `2001:db8::/32`). Denylist matches return **HTTP 403** (`ip-denied`) and always take precedence; when `ip_allowlist` is non-empty, any client IP outside the allowlist is rejected early with **HTTP 403** (`ip-not-allowed`). Route-level `effective_policy.threat_protection` overrides global settings per API/route.
 - **Payload Size Enforcement**:
   - Header check (`parse_content_length`) rejects invalid `Content-Length` with **HTTP 400** and oversized `Content-Length > max_body_bytes` with **HTTP 413**.
   - Streaming check in `request_body_filter` tracks `body_bytes_received` across chunks (protecting chunked transfer requests without `Content-Length`) and aborts with **HTTP 413** (`ErrorType::HTTPStatus(413)`) if exceeded.
@@ -141,7 +143,9 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 | **HTTP Basic (`BASIC`)** | Decodes `Authorization: Basic <base64(user:pass)>`, computes `sha256:<64 hex>` of the password, and checks `policy.basic_users` with `constant_time_hash_matches` (`subtle::ConstantTimeEq`). |
 | **IP Allowlist (`IP` / `allowed_ips`)** | Evaluates `ctx.client_ip` against per-route IPv4/IPv6 CIDR rules in `policy.allowed_ips` via `threat_guard::is_ip_in_cidrs`, returning **HTTP 403** (`ip-not-allowed`) when outside the allowlist. |
 | **JWT (`JWT`) & Scopes/Claims** | Extracts `Authorization: Bearer <token>`. Accepts `RS256` and `ES256` only, validating via `JwksCache`. Enforces optional `required_scopes[]` (against `scope` / `scp` claims) and `required_claims{}` (including nested dot-paths and array membership), returning **HTTP 403** (`insufficient-scope`) when unmet. |
-| **`JwksCache`** | Backed by `ArcSwap<HashMap<String, CachedJwks>>` (`300s` TTL) + `tokio::sync::Mutex<()>` single-flight refresh lock + `5s` HTTP timeout. If a token header specifies an unknown `kid`, forces a single refresh to handle key rotation seamlessly. Enforces `exp` (zero leeway), optional `jwt_issuer`, and optional `jwt_audience`. |
+| **OAuth2 Introspection (`OAUTH2` / RFC 7662)** | When `policy.introspection_uri` is configured (or opaque Bearer token falls back from JWT decode), POSTs `token=<token>` (with optional `introspection_auth_header`) to the IDP introspection endpoint, caches `{ active, claims }` lock-free in `JwksCache` (`introspection_cache_ttl_secs`, default `30s`, bounded by `exp`), and validates `iss`, `aud`, `lookup_mode`, `required_scopes`, and `required_claims`. |
+| **Invalid Token Status (`invalid_token_status`)** | Optional `401` *(default)* or `403` override (`AuthError::problem_spec_for_policy`) so strict APIs can return RFC 7807 **HTTP 403 Forbidden** when an access token is invalid, revoked, or expired. |
+| **`JwksCache`** | Backed by `ArcSwap<HashMap<String, CachedJwks>>` (`300s` TTL) + lock-free introspection cache (`ArcSwap`, capped at 2,048 entries) + `tokio::sync::Mutex<()>` single-flight refresh lock + `5s` HTTP timeout. If a token header specifies an unknown `kid`, forces a single refresh to handle key rotation seamlessly. Enforces `exp` (zero leeway), optional `jwt_issuer`, and optional `jwt_audience`. |
 | **Lookup Modes** | `REGISTERED_APPS`: requires the resolved `application_id` (or JWT `client_id` / `azp` / `sub`) to exist in `policy.allowed_app_ids` (else **HTTP 403** `forbidden-application`).<br/>`GLOBAL_APPS`: accepts any valid application in `snapshot.applications` (or authenticated JWT principal).<br/>`DEFAULT_APP`: permits anonymous fallback as `"default"` when credentials are omitted. |
 
 ### Stage 4: Request Processing & API Mocking (`pipeline/request_transform.rs` & `variables/mod.rs`)
@@ -150,16 +154,20 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
   - `${request.headers.<name>}`, `${request.query.<name>}`, `${request.path.<param>}`, `${request.client_ip}`
   - `${auth.application_id}`, `${auth.consumer_name}`, `${auth.jwt.claims.<claim>}` (supports nested dot-paths like `${auth.jwt.claims.org.tier}`)
   - `${system.request_id}`, `${system.timestamp}` (UTC RFC 3339 formatted via Howard Hinnant's civil-from-days algorithm)
+- **Parameter & Payload Validation (`validate_request_parameters`, `validate_json_body_fields`)**: Evaluates optional `request_processing.validation` before forwarding upstream, rejecting violations with RFC 7807 **HTTP 400** (`https://custom-api-gateway.internal/errors/parameter-validation-failed`):
+  - `required_headers` (case-insensitive) & `required_query` (URL-decoded)
+  - `header_params`, `query_params`, and `path_params` rules validating `param_type` (`string` | `integer` | `number` | `boolean`), `pattern` (regex pre-validated at snapshot load), `enum_values`, and `min` / `max` bounds (numeric value or string character length)
+  - `body_allowed_content_types` media-type check and buffered JSON `body_required_fields` (supporting dot-separated paths like `customer.email`) validated in `request_body_filter` before flushing to upstream
 - **Header & Query Manipulation (`apply_request_processing`, `apply_query_processing`)**: Runs in `upstream_request_filter` — removes headers listed in `strip_headers`, inserts `set_headers` with `${...}` variable interpolation, strips query parameters listed in `strip_query`, and sets/overwrites query parameters in `set_query` with `${...}` interpolation and RFC 3986 percent-encoding before forwarding upstream.
 - **API Mocking (`build_mock_response`, `send_mock_response`)**: If `route.mock.enabled` is `true`, Stage 4 short-circuits in `request_filter` before contacting any upstream: evaluates `mock.rules[]` in order against request headers, query params, or JWT claims via `evaluate_predicate` before falling back to top-level `mock`, interpolates `${...}` in headers and string bodies, applies Stage 7 `response_processing` (CORS, `strip_headers`, `set_headers`, and optional `mask_response_body`), injects `Content-Length` and `X-Request-ID`, and writes the response directly to `session`.
 
 ### Stage 5: Routing (`pipeline/routing.rs`)
 
-- **Strategy, Conditional & Canary Routing (`select_upstream_for_request`)**:
-  - Evaluates `routing.conditions[]` in order before falling back to `routing.upstreams`:
-    - Predicate `match`: matches `HEADER` (`request.headers.<name>`), `QUERY` (`request.query.<name>`), or `JWT_CLAIM` (`${auth.jwt.claims.<path>}`) with `EQUALS`, `PREFIX`, `REGEX`, or `EXISTS` operators.
-    - Canary split `canary_percent` (`1..=100`): uses `(sequence % 100) < canary_percent` against the lock-free `AtomicUsize` sequence counter.
-  - Selects from the winning upstream pool (or default `upstreams`) via `STRAIGHT_THROUGH` (`pool[0]`), `ROUND_ROBIN` (`sequence % len`), or `WEIGHTED_ROUND_ROBIN`.
+- **Strategy, Conditional, Weighted Traffic Splitting & True Least-Connections (`build_http_peer_resilient_full`)**:
+  - Evaluates `routing.conditions[]` first (`HEADER`, `QUERY`, `JWT_CLAIM` with `EQUALS`/`PREFIX`/`REGEX`/`EXISTS`, and `canary_percent`).
+  - Next evaluates `routing.traffic_split` (`select_traffic_split`): divides traffic across named weighted variants (`v1`, `v2`, `v3`) using deterministic FNV-1a 64-bit hashing when `sticky_by` is `HEADER` (`sticky_header`), `CONSUMER`, or `IP` (or weighted sequence when `NONE`), injecting `X-Traffic-Split: <variant>` onto responses.
+  - Next checks lock-free `ServiceDiscoveryRegistry` when `routing.service_discovery` is configured (`DNS_A` periodic hostname resolution or `ACTIVE_HEALTH` HTTP probe loop executed by `ServiceDiscoveryService` in background without blocking the hot path).
+  - Selects from the winning healthy upstream pool via `STRAIGHT_THROUGH` (`pool[0]`), `ROUND_ROBIN`, `WEIGHTED_ROUND_ROBIN`, or true **`LEAST_CONN`** (`select_least_connections` backed by lock-free atomic `UpstreamConnectionTracker` + RAII `InFlightGuard` minimizing `in_flight / weight`).
 - **Peer & Timeouts (`build_http_peer_for_request`)**: Parses `http://` / `https://` target URLs (`parse_upstream_url`), resolves socket addresses, sets TLS SNI when `https://`, and applies `connect_timeout_ms` (`connection_timeout` & `total_connection_timeout`) and `read_timeout_ms` (`read_timeout` & `write_timeout`).
 - **Path Rewriting (`rewrite_upstream_path_full`)**: Strips `routing.strip_prefix` (segment-boundary safe), applies optional regex `routing.path_rewrite` (`pattern` -> `replacement` with `$1` capture groups, pre-validated at snapshot load), prepends any upstream `base_path`, preserves query strings, and sets `Host` and `X-Request-ID`.
 - **Outbound Upstream Auth (`apply_outbound_auth`)**: Injects `routing.outbound_auth` (`BEARER`, `API_KEY`, `BASIC`, or `HEADER`, resolved from `${alias.*}` by the Control Plane) onto outgoing `upstream_request` headers. Custom `Debug` redaction and automatic inclusion of `outbound_auth` header names in `sanitize_logged_headers` prevent secret leakage into logs.
@@ -177,8 +185,11 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
    - Evaluates a 60-second Token Bucket on `{prefix}:rl:plan:{app_id}`.
    - Evaluates an atomic `INCR` + `EXPIRE` (32-day TTL) counter via `MONTHLY_QUOTA_LUA` on `{prefix}:quota:{app_id}:current`.
    - Any limit breach immediately rejects the request with **HTTP 429**, `Retry-After: <secs>`, and `X-RateLimit-Remaining: 0`. Otherwise injects the minimum `X-RateLimit-Remaining` header onto the response.
-3. **Service Result Cache (GET)**: When `route.method == GET` and `traffic_monitoring.cache.enabled` (`ttl_secs > 0`):
-   - Checks `{prefix}:cache:{route_id}:{path_and_query}` in `request_filter`. On hit, sends the cached status, headers, and body immediately with `X-Cache: HIT` and `X-Request-ID`.
+3. **Adaptive Throttling (`THROTTLE_COUNTER_LUA`, `evaluate_throttling`)**: When `traffic_monitoring.throttling` is configured (`key_by`, `soft_limit`, `window_secs`, `delay_ms`, `max_delay_ms`), increments an atomic fixed-window Redis counter (`{prefix}:throttle:{route_id}:{dimension}`). Requests above `soft_limit` incur a non-blocking progressive `tokio::time::sleep` delay capped at `max_delay_ms` (default `5000ms`) and include `X-Throttle-Delay-Ms: <ms>` on proxied, mocked, and cached responses.
+4. **Service Result Cache (GET)**: When `route.method == GET` and `traffic_monitoring.cache.enabled` (`ttl_secs > 0`):
+   - Builds a deterministic key via `build_cache_key_with_vary` incorporating sorted `cache.vary_headers` (e.g. `Accept-Language`, `Accept-Encoding`).
+   - When `cache.respect_cache_control` is `true`, honors request `Cache-Control: no-cache | no-store | max-age=0` and upstream response `Cache-Control: no-store | no-cache | private`.
+   - Checks Redis in `request_filter`. On hit, sends the cached status, headers, and body immediately with `X-Cache: HIT`, `X-Request-ID`, and optional `X-Throttle-Delay-Ms`.
    - On miss, adds `X-Cache: MISS` in `response_filter`, buffers `2xx` response bodies up to `1_048_576` bytes (`MAX_CACHEABLE_BODY_BYTES`) in `response_body_filter`, and writes `SETEX` in `logging()`.
 
 ### Stage 7: Response Processing (`pipeline/response_transform.rs`)
@@ -220,8 +231,9 @@ Supports `API_KEY`, `JWT`, `BASIC`, and `IP` authentication methods with three a
 | `{prefix}:rl:{route_id}:ip:{client_ip}` | Hash (Lua) | Route-level per-IP Token Bucket |
 | `{prefix}:rl:{route_id}:global` | Hash (Lua) | Route-level global Token Bucket |
 | `{prefix}:rl:plan:{app_id}` | Hash (Lua) | Subscription plan RPM Token Bucket |
+| `{prefix}:throttle:{route_id}:{app\|ip\|global}:...` | String (Lua) | Stage 6 Adaptive Throttling fixed-window counter (`INCR` + `EXPIRE`) |
 | `{prefix}:quota:{app_id}:current` | String (Lua) | Subscription plan monthly request counter (`32d` TTL) |
-| `{prefix}:cache:{route_id}:{path_and_query}` | String (JSON) | GET Service Result Cache (`SETEX ttl_secs`, `<= 1 MiB` body) |
+| `{prefix}:cache:{route_id}:{path_and_query}[:vary\|...]` | String (JSON) | GET Service Result Cache (`SETEX ttl_secs`, optional `vary_headers`, `<= 1 MiB` body) |
 | `{prefix}:analytics:events` | List (JSON) | Capped (`0..4999`) stream of `AnalyticsEvent` records |
 
 ## Verification & Tests (`cargo test`)
@@ -235,15 +247,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Module test suites cover:
+Module test suites (**64 tests**) cover:
 - `config::state::tests` & `config::sync::tests`: `matchit` static/dynamic/catch-all routing, checksum validation, corrupt snapshot rejection, and live Redis Pub/Sub hot-reload.
-- `pipeline::threat_guard::tests`: XFF trust toggle, IPv4/IPv6 CIDR denylist (`403`), streaming chunked body limit (`413`), and chunk-split `JsonDepthScanner` (`400`).
+- `pipeline::threat_guard::tests`: XFF trust toggle, IPv4/IPv6 CIDR denylist & Stage 1 `ip_allowlist` whitelist verification (`403`), streaming chunked body limit (`413`), and chunk-split `JsonDepthScanner` (`400`).
 - `pipeline::transport::transport_and_global_rps`: Stage 2 `require_https` (`403` / `308` redirect / trusted vs untrusted `X-Forwarded-Proto`) and Stage 1 Redis `global_rps_limit` pre-route enforcement (`429` + `Retry-After`).
-- `pipeline::auth::tests`: Constant-time API key & HTTP Basic auth, per-route IPv4/IPv6 CIDR allowlist (`403` `ip-not-allowed`), RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, `required_scopes[]` / `required_claims{}` enforcement (`403` `insufficient-scope`), and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
-- `pipeline::request_transform::tests`: `${request.*}`, `${auth.*}`, `${system.*}` header injection, `strip_prefix`, and API Mock short-circuiting.
-- `pipeline::resilience::tests` & `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin, conditional/canary routing (`HEADER`, `QUERY`, `JWT_CLAIM`, 10% canary split), regex `path_rewrite`, `outbound_auth` with log/Debug redaction, idempotent retries with exponential backoff, lock-free circuit breaker (`Closed` -> `Open` -> `HalfOpen` -> `Closed`), WebSocket `101` duplex pass-through, URL `base_path` rewrite, and `404`/`504` handling.
-- `pipeline::traffic::tests`: Atomic Lua Token Bucket `429` + `Retry-After`, plan RPM/monthly quota enforcement, and GET cache hit/miss.
-- `pipeline::response_transform::tests`, `pipeline::error_handler::tests`, `variables::tests`, `telemetry::tests`: CORS, recursive PII masking, RFC 7807 `502`/`504` sanitization, and masked JSON access logging.
+- `pipeline::auth::tests`: Constant-time API key (with multi-key grace period expiry) & HTTP Basic auth, per-route IPv4/IPv6 CIDR allowlist (`403` `ip-not-allowed`), RS256/ES256 JWT validation against live mock JWKS with `kid` key rotation, OAuth2 RFC 7662 Token Introspection with lock-free TTL cache & `invalid_token_status` (`403`), `required_scopes[]` / `required_claims{}` enforcement (`403` `insufficient-scope`), and `REGISTERED_APPS`/`GLOBAL_APPS`/`DEFAULT_APP`.
+- `pipeline::request_transform::tests`: Stage 4 parameter & JSON payload validation (`required_headers`, `required_query`, regex/type/min/max, Content-Type, nested `body_required_fields` -> `400`), `${request.*}`/`${auth.*}`/`${system.*}` header & query transforms, `strip_prefix`, and conditional API Mock short-circuiting.
+- `pipeline::resilience::tests` & `pipeline::routing::tests`: Straight-Through, Weighted Round-Robin, true atomic `LEAST_CONN`, conditional/canary routing, sticky weighted `traffic_split` (`X-Traffic-Split`), active HTTP health-check `ServiceDiscoveryRegistry`, regex `path_rewrite`, `outbound_auth` with log/Debug redaction, idempotent retries with exponential backoff, lock-free circuit breaker (`Closed` -> `Open` -> `HalfOpen` -> `Closed`), WebSocket `101` duplex pass-through, URL `base_path` rewrite, and `404`/`504` handling.
+- `pipeline::traffic::tests`: Atomic Lua Token Bucket `429` + `Retry-After`, adaptive throttling progressive delay + `X-Throttle-Delay-Ms`, plan RPM/monthly quota enforcement, and Vary/Cache-Control GET cache hit/miss.
+- `pipeline::response_transform::tests`, `pipeline::error_handler::tests`, `variables::tests`, `telemetry::tests`, `telemetry::metrics::tests`: Auto CORS preflight, response `set_headers`, recursive JSON body PII masking, custom RFC 7807 `502`/`504` sanitization, masked JSON access logging, and live Prometheus `/metrics` + `/admin/status` endpoints.
 
 ---
 

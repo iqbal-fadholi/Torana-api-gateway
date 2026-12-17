@@ -52,7 +52,7 @@ pnpm lint
 pnpm build
 ```
 
-All PostgreSQL tables (`apis`, `routes`, `policies`, `policy_templates`, `aliases`, `applications`, `packages`, `plans`, `subscriptions`, `teams`, `team_members`, `config_snapshots`, `audit_logs`) and the built-in `team_platform_admin` team are automatically initialized via `ensureDatabaseSchema()`. Equivalent SQL migrations are stored in [`control-plane/drizzle/`](../control-plane/drizzle/0000_init.sql).
+All 14 PostgreSQL tables (`users`, `apis`, `routes`, `policies`, `policy_templates`, `aliases`, `applications`, `packages`, `plans`, `subscriptions`, `teams`, `team_members`, `config_snapshots`, `audit_logs`) and the built-in `team_platform_admin` team are automatically initialized via `ensureDatabaseSchema()`. Equivalent SQL migrations are stored in [`control-plane/drizzle/`](../control-plane/drizzle/0000_init.sql).
 
 ### 3. Compile & Test the Rust Data Plane
 
@@ -86,6 +86,8 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 | `CONTROL_PLANE_SESSION_SECRET` | *Derived from `ALIAS_ENCRYPTION_KEY`* | Secret used to sign HMAC-SHA256 `gw_session` cookies and Bearer tokens |
 | `CONTROL_PLANE_ADMIN_PASSWORD` | `admin123` (non-prod only) | Password verified by `POST /api/v1/auth/login` when signing into Control Plane sessions |
 | `DEV_ACTOR_SWITCHER` | `true` (when `NODE_ENV != production`) | Set to `false` to enforce signed session cookies/Bearer tokens on all `/api/v1/*` routes |
+| `GATEWAY_OAUTH_PRIVATE_KEY_PEM` | *Ephemeral RSA-2048 key* | Optional PEM private key for signing built-in OAuth2 `client_credentials` RS256 JWTs (`POST /api/v1/oauth/token` & `GET /.well-known/jwks.json`) |
+| `GATEWAY_OAUTH_ISSUER` | *Request origin URL* | Optional `iss` claim override for built-in OAuth2 access tokens |
 
 > [!WARNING]
 > Always override `ALIAS_ENCRYPTION_KEY` and set `INTERNAL_CONFIG_TOKEN` before deploying outside local development.
@@ -181,15 +183,17 @@ curl -i http://127.0.0.1:8080/orders
 curl -i -H "X-API-Key: <YOUR_API_KEY>" http://127.0.0.1:8080/orders
 ```
 
+7. Verify live observability in **Prometheus** (`http://127.0.0.1:9091/targets`) and **Grafana** (`http://127.0.0.1:3001`, default `admin` / `admin` — auto-lands on **Custom API Gateway — Data Plane Overview**).
+
 ## Verification Gates
 
 [`harness/verify.sh`](../harness/verify.sh) validates architectural invariants and runs per-milestone checks:
 
 ```bash
-./harness/verify.sh M1   # Monorepo structure + Rust cargo check + Next.js lint/build
+./harness/verify.sh M1   # Monorepo structure + invariants/links + Rust cargo check + Next.js lint/build
 ./harness/verify.sh M4   # Full Rust Data Plane fmt, clippy (-D warnings), and cargo test
-./harness/verify.sh M6   # Full Rust + Next.js Control Plane lint, Vitest integration tests, and build
-./harness/verify.sh all  # Run everything across M1-M6
+./harness/verify.sh M12  # Full Rust + Next.js Control Plane lint, Vitest integration tests, and build
+./harness/verify.sh all  # Run everything across M1-M12
 ```
 
 ---

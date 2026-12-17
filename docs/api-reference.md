@@ -66,10 +66,26 @@ Control Plane browser sessions authenticate via **per-user PostgreSQL accounts (
 
 > Note: `GET` endpoints across `/api/v1/*` require at least one valid team privilege (`ALL_FUNCTIONAL_PRIVILEGES`). Common PostgreSQL errors map to `409 Conflict` (unique constraint `23505`) and `400 Bad Request` (missing foreign key `23503`).
 
-## API Key Issuance & Rotation
+## API Key Issuance, Rotation & Built-in OAuth2 `client_credentials` Flow
 
 - On `POST /api/v1/applications`, the Control Plane returns the created record plus the plaintext `apiKey` (`gw_live_<48 hex>`) **once** in the HTTP `201` response while storing only `sha256:<64 hex>` in `applications.api_key_hash`.
-- On `PATCH /api/v1/applications/[id]` with `{ "rotateApiKey": true }`, a new `gw_live_...` key is generated, hashed, persisted, and returned in the response `data.apiKey`.
+- On `PATCH /api/v1/applications/[id]` with `{ "rotateApiKey": true, "gracePeriodHours": 24 }`, a new `gw_live_...` key is generated, hashed, persisted alongside active `api_key_entries` with optional `expiresAt` for zero-downtime migration, and returned in `data.apiKey`.
+- **Built-in OAuth2 `client_credentials` IDP (`POST /api/v1/oauth/token` & `GET /.well-known/jwks.json`)**:
+  1. Consumer Application exchanges `grant_type=client_credentials`, `client_id` (matching `application.id` or `oauthClientId`), and `client_secret` (its active API key, via form-urlencoded, JSON, or HTTP Basic) at `POST /api/v1/oauth/token`.
+  2. Control Plane verifies the secret in constant time (`crypto.timingSafeEqual`) and mints an RS256 Bearer JWT (`access_token`, `expires_in`, `scope`, `issuer`, `jwks_uri`).
+  3. Consumer invokes the Rust Data Plane with `Authorization: Bearer <access_token>`.
+  4. Data Plane Stage 3 fetches and caches public keys from `GET /.well-known/jwks.json` (lock-free `ArcSwap`), validates signature/claims/`required_scopes`, and returns `401` (or `403` when `invalid_token_status: 403`) if invalid.
+
+## Runtime Gateway Headers Emitted by Data Plane
+
+| Header | Stage | Description |
+| --- | --- | --- |
+| `X-Request-ID` | All / Stage 8 | UUID v4 correlation ID propagated upstream and returned on every response (including errors, mocks, prefights, and cache hits) |
+| `X-RateLimit-Remaining` | Stage 6 | Remaining tokens in the tightest matching Redis Token Bucket (`0` on `429`) |
+| `Retry-After` | Stage 1 / Stage 6 | Seconds until token bucket refill on `HTTP 429` |
+| `X-Throttle-Delay-Ms` | Stage 6 | Non-blocking progressive delay (ms) applied by Adaptive Throttling when caller exceeds `soft_limit` |
+| `X-Cache` | Stage 6 | `HIT` (served from Redis GET cache) or `MISS` (proxied to upstream) |
+| `X-Traffic-Split` | Stage 5 | Chosen variant label (e.g. `v1`, `v2`, `canary`) when `routing.traffic_split` is active |
 
 ## Monetization Quota Synchronization
 

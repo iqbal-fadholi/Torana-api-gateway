@@ -11,17 +11,21 @@ flowchart TB
     P --> U["Upstream Services (:9000+)"]
   end
 
-  subgraph Shared["Shared Distributed State"]
-    R["Redis 7 (:6379)<br/>Pub/Sub (gateway:config:updated)<br/>Lua Token Bucket &middot; Monthly Quotas &middot; GET Cache &middot; Analytics List"]
+  subgraph Shared["Shared Distributed State & Monitoring"]
+    R["Redis 7 (:6379)<br/>Pub/Sub (gateway:config:updated)<br/>Lua Token Bucket &middot; Throttling &middot; Quotas &middot; GET Cache &middot; Analytics"]
+    Prom["Prometheus (:9091)<br/>Scrapes /metrics (:9090) every 5s"]
+    Graf["Grafana (:3001)<br/>Auto-Provisioned 11-Panel Dashboard"]
+    Graf --> Prom
   end
 
   subgraph Orchestration["Management & Compiler Plane (Next.js 15)"]
-    CP["Next.js Control Plane (:3000)<br/>Admin Console UI &middot; OpenAPI 3.0 Importer &middot; Policy Compiler &middot; RBAC"]
-    DB["PostgreSQL 16 (:5432)<br/>13 Tables: APIs &middot; Routes &middot; Policies &middot; Plans &middot; Snapshots &middot; Audit Logs"]
+    CP["Next.js Control Plane (:3000)<br/>Admin Console UI &middot; OpenAPI 3.0 Importer &middot; Policy Compiler &middot; OAuth2 IDP &middot; RBAC"]
+    DB["PostgreSQL 16 (:5432)<br/>14 Tables: Users &middot; APIs &middot; Routes &middot; Policies &middot; Plans &middot; Snapshots &middot; Audit Logs"]
     CP <--> DB
   end
 
   P <--> R
+  Prom -.->|"GET /metrics"| P
   CP -->|"Publish Snapshot Event {version}"| R
   P -.->|"GET /internal/config/snapshot"| CP
 ```
@@ -42,32 +46,33 @@ custom-api-gateway-m1-starter/
 ├── AGENTS.md                            # Mandatory agent rules & harness loop
 ├── README.md                            # Project overview & quick start
 ├── docs/
-│   ├── README.md                        # Documentation hub & M1-M6 wrap-up
-│   ├── installation.md                  # Local setup, env vars, smoke test
+│   ├── README.md                        # Documentation hub & M1-M12 wrap-up
+│   ├── installation.md                  # Local setup, env vars, smoke test, monitoring
 │   ├── architecture.md                  # This file
 │   ├── data-plane.md                    # Rust Pingora Data Plane deep dive
 │   ├── control-plane.md                 # Next.js Control Plane & UI deep dive
-│   ├── api-reference.md                 # REST endpoints, Zod schemas, RBAC & RFC 7807
-│   └── api-gateway-knowledge-base.md    # Original full design spec (Indonesian)
+│   ├── api-reference.md                 # REST endpoints, OAuth2 IDP, Zod, RBAC & RFC 7807
+│   ├── phase-2-enhancement-plan.md      # Phase 2 enhancement plan (M7-M11)
+│   └── api-gateway-knowledge-base.md    # Original specification & M1-M12 knowledge base
 ├── shared/schemas/
 │   ├── config-snapshot.schema.json      # JSON Schema Draft 2020-12 contract
 │   └── sample-snapshot.json
 ├── data-plane/                          # Rust Pingora crate (gateway-data-plane)
 │   └── src/
-│       ├── main.rs                      # Pingora server + ConfigSyncService
+│       ├── main.rs                      # Pingora server, ConfigSync, ServiceDiscovery & AdminMetrics
 │       ├── config/                      # mod.rs, state.rs (ArcSwap/matchit), sync.rs
-│       ├── pipeline/                    # ProxyHttp + Stage 1..8 modules
+│       ├── pipeline/                    # ProxyHttp + Stage 1..8 & resilience modules
 │       ├── variables/mod.rs             # ${request.*}, ${auth.*}, ${system.*}
-│       └── telemetry/mod.rs             # Structured JSON access logs & masking
+│       └── telemetry/                   # Structured JSON access logs & Prometheus /metrics
 ├── control-plane/                       # Next.js 15 App Router + TypeScript + Drizzle
 │   ├── drizzle/                         # SQL migrations (0000..0002)
 │   └── src/
-│       ├── app/                         # /api/health, /api/v1/*, /internal/config/snapshot
+│       ├── app/                         # /api/health, /api/v1/*, /.well-known/jwks.json, /internal/*
 │       ├── compiler/                    # 4-level policy compiler & SHA-256 checksum
-│       ├── components/                  # GatewayConsole & 7 modular Admin UI views
-│       ├── db/                          # Drizzle schema & ensureDatabaseSchema()
-│       ├── lib/                         # OpenAPI parser, crypto, Redis, RBAC, Analytics, Zod
-│       └── __tests__/                   # Vitest unit, compiler, RBAC, monetization & E2E tests
+│       ├── components/                  # GatewayConsole, PolicyDesigner, Dashboard & Admin UI views
+│       ├── db/                          # 14-table Drizzle schema & ensureDatabaseSchema()
+│       ├── lib/                         # OpenAPI, crypto, OAuth2 IDP, Redis, RBAC, Analytics, GitOps, Zod
+│       └── __tests__/                   # 22 Vitest unit, compiler, OAuth2, RBAC, monetization & E2E suites
 ├── infra/
 │   ├── docker-compose.yml               # postgres:16, redis:7, mock-upstream
 │   ├── docker-compose.gateway.yml       # control-plane, data-plane, prometheus, grafana
@@ -86,9 +91,9 @@ The boundary between Control Plane and Data Plane is defined in [`shared/schemas
 
 - `version` (`u64 >= 1`) & `generated_at` (ISO-8601)
 - `checksum` (`sha256:<64 hex>`, computed over canonical key-sorted JSON with `"checksum": ""`)
-- `global_threat_protection`: `trust_x_forwarded_for`, `max_body_bytes`, `max_json_depth`, `global_rps_limit`, `ip_denylist`
-- `routes[]`: `route_id`, `api_id`, `method`, `path_pattern`, `mock`, and compiled `effective_policy`
-- `applications`: map of `app_id -> { api_key_hashes, plan_rate_limit_rpm?, plan_monthly_quota? }`
+- `global_threat_protection`: `trust_x_forwarded_for`, `max_body_bytes`, `max_json_depth`, `global_rps_limit`, `ip_denylist`, optional `ip_allowlist`
+- `routes[]`: `route_id`, `api_id`, optional `protocol` (`REST|WEBSOCKET|GRAPHQL|GRPC`), `method`, `path_pattern`, `mock` (with optional conditional `rules[]`), and compiled `effective_policy` (optional route `threat_protection`, `transport`, `identify_and_authorize` with JWKS/OAuth2 introspection/scopes/claims/Basic/IP, `request_processing` with header/query transforms & `validation`, `routing` with `conditions[]`, `traffic_split`, `service_discovery`, `path_rewrite`, `outbound_auth`, `retry`, `circuit_breaker`, `traffic_monitoring` with `rate_limits`, `throttling`, `cache.vary_headers` / `respect_cache_control`, `response_processing`, and `error_handling` with `custom_responses`)
+- `applications`: map of `app_id -> { api_key_hashes, api_key_entries?, plan_rate_limit_rpm?, plan_monthly_quota? }`
 
 ## 8-Stage Policy Pipeline
 

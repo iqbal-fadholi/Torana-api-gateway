@@ -380,3 +380,32 @@ Agen eksekutor harus mengerjakan proyek secara berurutan dari **M1 hingga M6**. 
 11. [GitHub — matchit (Zero-Copy Radix Tree URL Router)](https://github.com/ibraheemdev/matchit)
 
 12. [Docs.rs — Tower (Modular Service & Middleware Abstraction)](https://docs.rs/tower)
+
+## 8. Ekstensi Phase 2 & Phase 3 (M7–M12) — Referensi Industri & Monitoring Stack
+
+Setelah **M1–M6** lulus penuh, sistem diperluas hingga **M12 (39 fitur terverifikasi di `harness/feature-list.json`)** agar mencakup seluruh konsep arsitektur API Gateway modern (**16 API Gateway Concepts** & **ByteByteGo API Gateway Cheatsheet**) sambil tetap menjaga seluruh *Hard Invariants* (zero DB di hot path, lock-free `ArcSwap`, RFC 7807 zero leakage, constant-time secret verification):
+
+### Matriks Cakupan Konsep Referensi (`M1–M12`)
+
+| Konsep API Gateway | Stage / Layer | Implementasi Aktual |
+| --- | --- | --- |
+| **Single Entry Point** | Data Plane (`:8080`) | Cloudflare Pingora `ProxyHttp` + per-method `matchit` radix router |
+| **Parameter Validations** | Stage 4 (`M12-01`) | `request_processing.validation`: `required_headers`, `required_query`, tipe/regex/enum/min/max pada header/query/path, `body_allowed_content_types`, dan buffered JSON `body_required_fields` (RFC 7807 `400 parameter-validation-failed`) |
+| **Whitelist Verification** | Stage 1 & Stage 3 (`M8-01`, `M12-01`) | `ip_allowlist` (IPv4/IPv6 CIDR pada Stage 1; `ip_denylist` tetap menang) & `allowed_ips` per route pada Stage 3 (`403 ip-not-allowed`) |
+| **Authentication & Authorization** | Stage 3 (`M3-02`, `M8-01`, `M12-04`) | API Key (constant-time SHA-256 + multi-key grace period `api_key_entries`), HTTP Basic, IP CIDR, JWT (`RS256`/`ES256` + `JwksCache`), `required_scopes`/`required_claims`, OAuth2 RFC 7662 Token Introspection (lock-free TTL cache), `invalid_token_status` (`401`/`403`), serta built-in Control Plane `POST /api/v1/oauth/token` (`client_credentials`) & `GET /.well-known/jwks.json` |
+| **Rate Limits** | Stage 1 & Stage 6 (`M4-02`, `M6-01`, `M7-01`) | Redis Lua Token Bucket (`global_rps_limit`, route `rate_limits`, monetization `plan_rate_limit_rpm` & `plan_monthly_quota`) -> `429` + `Retry-After` + `X-RateLimit-Remaining` |
+| **Throttling (Slow Heavy Users)** | Stage 6 (`M12-02`) | `traffic_monitoring.throttling` via Redis Lua `THROTTLE_COUNTER_LUA`: memperlambat heavy caller secara progresif & non-blocking (`tokio::time::sleep`) dengan header `X-Throttle-Delay-Ms` |
+| **Routing & Traffic Splitting** | Stage 5 (`M2-02`, `M7-02`, `M12-03`) | Straight-Through, Conditional (`HEADER`/`QUERY`/`JWT_CLAIM`), Canary %, dan `routing.traffic_split` multi-versi berbobot (`v1`/`v2`/`v3`) dengan sticky FNV-1a (`HEADER`/`CONSUMER`/`IP`) + header `X-Traffic-Split`, regex `path_rewrite`, `outbound_auth`, WebSocket pass-through |
+| **Load Balancing** | Stage 5 (`M2-02`, `M12-03`) | `ROUND_ROBIN`, `WEIGHTED_ROUND_ROBIN`, dan true lock-free atomic `LEAST_CONN` (`UpstreamConnectionTracker` + RAII `InFlightGuard`) |
+| **Service Discovery** | Stage 5 (`M12-03`) | `routing.service_discovery` (`DNS_A` periodik & `ACTIVE_HEALTH` HTTP probe) via background `ServiceDiscoveryService` + lock-free `ArcSwap` `ServiceDiscoveryRegistry` |
+| **Request & Response Transformation** | Stage 4 & Stage 7 (`M4-01`, `M8-02`) | Header & query injection/stripping dengan Variable Framework (`${request.*}`, `${auth.*}`, `${system.*}`), auto CORS `OPTIONS` preflight, response `set_headers`/`strip_headers`, dan recursive JSON body PII masking |
+| **Caching** | Stage 6 (`M4-02`, `M12-02`) | Redis GET Service Result Cache dengan `vary_headers` dalam cache key & `respect_cache_control` (`no-cache`/`no-store`/`private`) + header `X-Cache: HIT/MISS` |
+| **Circuit Breakers, Timeouts & Retries** | Stage 5 (`M2-02`, `M7-03`) | Connect/read/write timeouts (`504`), idempotent exponential-backoff retries dengan failover, dan lock-free `CircuitBreakerRegistry` (`Closed` → `Open` → `HalfOpen`) |
+| **Error Handling** | Stage 8 (`M3-03`, `M8-03`) | RFC 7807 (`application/problem+json`) + `X-Request-ID`, custom per-status templates (`custom_responses`), header sanitization, dan upstream 5xx masking |
+| **Logging & Monitoring** | Telemetry & Infra (`M4-03`, `M6-03`, `M10-03`, `M10-04`, `M12-05`) | Structured JSON access log + PII masking, Redis analytics (`p50`/`p95`/`p99`, time-series), `GET /admin/status` + System Dashboard, Prometheus `/metrics` (`:9090`), serta container **Prometheus (`gw-prometheus`, `:9091`)** dan **Grafana (`gw-grafana`, `:3001`)** dengan dashboard 11 panel auto-provisioned |
+
+### Perubahan Skema & Operasional (`M7–M12`)
+
+- **PostgreSQL (14 Tabel):** Ditambahkan tabel `users` (autentikasi per-user salted `scrypt`, first-run `/setup`, lockout 5x `HTTP 423`, `/change-password`), kolom `applications.api_key_entries` (rotasi multi-key dengan *grace period*), dan kolom `config_snapshots.source_state_json` (mendukung *Snapshot Diff*, *1-Click Rollback*, *Cross-Env Promotion*, dan *Draft Discard*).
+- **Kontrak `ConfigSnapshot` Backward-Compatible:** Seluruh field tambahan M7–M12 di `shared/schemas/config-snapshot.schema.json` bersifat opsional (`#[serde(default)]` di Rust dan `?` di TypeScript) agar tetap kompatibel dengan snapshot lama.
+- **Unified Lifecycle (`./gateway.sh`):** Mengelola seluruh 7 container (`gw-postgres`, `gw-redis`, `gw-mock-upstream`, `gw-control-plane`, `gw-data-plane`, `gw-prometheus`, `gw-grafana`) dengan satu perintah (`./gateway.sh start|status|logs|stop|down`).
