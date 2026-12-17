@@ -15,7 +15,7 @@ This guide walks through setting up local container dependencies, installing and
 
 ### 1. Start Local Infrastructure
 
-[`infra/docker-compose.yml`](../infra/docker-compose.yml) defines three infrastructure services with persistent named volumes (`gw_postgres_data`, `gw_redis_data`): PostgreSQL 16 (`gw-postgres`, port `5432`), Redis 7 (`gw-redis`, port `6379`), and a Node 20 echo mock upstream (`gw-mock-upstream`, port `9000`). [`infra/docker-compose.gateway.yml`](../infra/docker-compose.gateway.yml) overlays the containerized production Control Plane (`gw-control-plane`, port `3000`) and Rust Data Plane (`gw-data-plane`, ports `8080`/`9090`) on top of the same Compose network.
+[`infra/docker-compose.yml`](../infra/docker-compose.yml) defines three infrastructure services with persistent named volumes (`gw_postgres_data`, `gw_redis_data`): PostgreSQL 16 (`gw-postgres`, port `5432`), Redis 7 (`gw-redis`, port `6379`), and a Node 20 echo mock upstream (`gw-mock-upstream`, port `9000`). [`infra/docker-compose.gateway.yml`](../infra/docker-compose.gateway.yml) overlays the containerized production Control Plane (`gw-control-plane`, port `3000`), Rust Data Plane (`gw-data-plane`, ports `8080`/`9090`), Prometheus (`gw-prometheus`, port `9091`), and Grafana (`gw-grafana`, port `3001`, auto-provisioned with Prometheus datasource & Data Plane dashboard) on top of the same Compose network.
 
 <details open>
 <summary><strong>Option A: Podman Compose</strong></summary>
@@ -103,6 +103,15 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 | `CONFIG_PUBSUB_CHANNEL` | `gateway:config:updated` | Redis Pub/Sub channel carrying `{ "version": N }` notifications |
 | `CONFIG_POLL_INTERVAL_SECS` | `30` | Fallback HTTP snapshot polling cadence in seconds |
 
+### Monitoring (`infra/docker-compose.gateway.yml`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PROMETHEUS_PORT` | `9091` | Host port mapped to Prometheus UI & API (`:9090` inside container, avoids colliding with Data Plane admin `:9090`) |
+| `GRAFANA_PORT` | `3001` | Host port mapped to Grafana UI (`:3000` inside container, avoids colliding with Control Plane `:3000`) |
+| `GRAFANA_ADMIN_USER` | `admin` | Initial Grafana administrator username |
+| `GRAFANA_ADMIN_PASSWORD` | `admin` | Initial Grafana administrator password |
+
 ## Running Both Services
 
 ### Option 1: Unified Lifecycle Script (`./gateway.sh`)
@@ -110,15 +119,16 @@ Run all invariants, Rust formatting/lint/test gates, and Next.js lint/Vitest/bui
 Use [`gateway.sh`](../gateway.sh) at the repository root to run the entire stack inside containers by default (`NODE_ENV=production`, `DEV_ACTOR_SWITCHER=false`, Rust `--release`) via [`infra/docker-compose.yml`](../infra/docker-compose.yml) + [`infra/docker-compose.gateway.yml`](../infra/docker-compose.gateway.yml):
 
 ```bash
-./gateway.sh start                # Starts all 5 containers (auto-builds missing images)
+./gateway.sh start                # Starts all 7 containers (auto-builds missing images)
 ./gateway.sh start --build        # Rebuilds Control Plane & Data Plane images before starting
+./gateway.sh start monitoring     # Starts Prometheus (:9091) and Grafana (:3001) containers
 ./gateway.sh start --foreground   # Streams attached container logs (Ctrl+C stops)
 ./gateway.sh build [target]       # Explicitly build control-plane / data-plane / all images
-./gateway.sh status               # Checks live health & container/host status of all 5 services
-./gateway.sh logs -f [target]     # Streams container logs (all | infra | control-plane | data-plane)
-./gateway.sh stop [target]        # Stops all 5 containers (or a single target); named volumes preserved
+./gateway.sh status               # Checks live health & container/host status of all 7 services
+./gateway.sh logs -f [target]     # Streams container logs (all | infra | control-plane | data-plane | monitoring)
+./gateway.sh stop [target]        # Stops all 7 containers (or a single target); named volumes preserved
 ./gateway.sh down                 # Stops & removes containers + compose network (named volumes preserved)
-./gateway.sh restart data-plane   # Restart a single component (infra | control-plane | data-plane | all)
+./gateway.sh restart data-plane   # Restart a single component (infra | control-plane | data-plane | monitoring | all)
 ```
 
 Need to run Control Plane and Data Plane natively on your host instead (for local debugging with PID files)? Pass `--host`:

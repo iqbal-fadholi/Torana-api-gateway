@@ -20,6 +20,8 @@ CP_IMAGE="custom-api-gateway-control-plane:latest"
 DP_IMAGE="custom-api-gateway-data-plane:latest"
 CP_CONTAINER="gw-control-plane"
 DP_CONTAINER="gw-data-plane"
+PROM_CONTAINER="gw-prometheus"
+GRAFANA_CONTAINER="gw-grafana"
 
 mkdir -p "$RUN_DIR"
 
@@ -51,7 +53,7 @@ Pass --host to run Control Plane & Data Plane natively on the host instead.
 
 Commands:
   start   [target]   Start services in background (container mode auto-builds missing images)
-  stop    [target]   Stop services (container mode stops all 5 containers; --host keeps infra unless --with-infra)
+  stop    [target]   Stop services (container mode stops all 7 containers; --host keeps infra unless --with-infra)
   down               Stop & remove all containers and compose network (named volumes preserved)
   build   [target]   Build container images (or local prod/release artifacts with --host)
   restart [target]   Restart selected services
@@ -60,10 +62,13 @@ Commands:
   help               Show this help message
 
 Targets (optional, default: all):
-  all                Infra + Control Plane + Rust Data Plane
+  all                Infra + Control Plane + Rust Data Plane + Monitoring (Prometheus & Grafana)
   infra              PostgreSQL 16, Redis 7, Mock Upstream (infra/docker-compose.yml)
   control-plane      Next.js Control Plane (:3000)
   data-plane         Rust Pingora Data Plane (:8080 proxy, :9090 admin)
+  monitoring         Prometheus (:9091) + Grafana (:3001)
+  prometheus         Prometheus (:9091)
+  grafana            Grafana (:3001)
 
 Options:
   --host             Run Control Plane & Data Plane natively on the host (legacy PID mode)
@@ -206,6 +211,10 @@ EOF
   export GATEWAY_ADMIN_URL="${GATEWAY_ADMIN_URL:-http://127.0.0.1:9090}"
   export CONFIG_PUBSUB_CHANNEL="${CONFIG_PUBSUB_CHANNEL:-gateway:config:updated}"
   export CONFIG_POLL_INTERVAL_SECS="${CONFIG_POLL_INTERVAL_SECS:-30}"
+  export PROMETHEUS_PORT="${PROMETHEUS_PORT:-9091}"
+  export GRAFANA_PORT="${GRAFANA_PORT:-3001}"
+  export GRAFANA_ADMIN_USER="${GRAFANA_ADMIN_USER:-admin}"
+  export GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-admin}"
 
   if [[ "$DEV_ACTOR_SWITCHER" == "false" ]] && [[ -z "${CONTROL_PLANE_ADMIN_PASSWORD:-}" ]]; then
     die "DEV_ACTOR_SWITCHER=false but CONTROL_PLANE_ADMIN_PASSWORD is empty in $ENV_FILE."
@@ -339,6 +348,16 @@ build_containers() {
       ok "Infra images ready."
       return 0
       ;;
+    monitoring|prometheus|grafana)
+      log "Monitoring services use prebuilt upstream images (prometheus, grafana); pulling if needed..."
+      if [[ "$target" == "monitoring" ]]; then
+        run_full_compose pull prometheus grafana
+      else
+        run_full_compose pull "$target"
+      fi
+      ok "Monitoring images ready."
+      return 0
+      ;;
   esac
 
   log "Building container image(s) via $COMPOSE_BIN compose: ${services[*]}..."
@@ -426,6 +445,48 @@ start_data_plane_container() {
   fi
 }
 
+start_prometheus_container() {
+  local force_recreate="$1"
+  if ! container_exists "$PROM_CONTAINER"; then
+    check_port_free "$PROMETHEUS_PORT" "Prometheus container"
+  fi
+  local up_flags=("-d" "--no-deps")
+  if [[ "$force_recreate" == "true" ]]; then
+    up_flags+=("--force-recreate")
+  fi
+
+  log "Starting Prometheus container ($PROM_CONTAINER, :$PROMETHEUS_PORT)..."
+  run_full_compose up "${up_flags[@]}" prometheus
+
+  if wait_for_http "Prometheus" "http://127.0.0.1:${PROMETHEUS_PORT}/-/ready" 45 "" "$PROM_CONTAINER"; then
+    ok "Prometheus container ONLINE at http://127.0.0.1:${PROMETHEUS_PORT} ($PROM_CONTAINER)"
+  else
+    run_full_compose logs --tail=40 prometheus >&2 || true
+    die "Prometheus container failed to start."
+  fi
+}
+
+start_grafana_container() {
+  local force_recreate="$1"
+  if ! container_exists "$GRAFANA_CONTAINER"; then
+    check_port_free "$GRAFANA_PORT" "Grafana container"
+  fi
+  local up_flags=("-d" "--no-deps")
+  if [[ "$force_recreate" == "true" ]]; then
+    up_flags+=("--force-recreate")
+  fi
+
+  log "Starting Grafana container ($GRAFANA_CONTAINER, :$GRAFANA_PORT)..."
+  run_full_compose up "${up_flags[@]}" grafana
+
+  if wait_for_http "Grafana" "http://127.0.0.1:${GRAFANA_PORT}/api/health" 45 "" "$GRAFANA_CONTAINER"; then
+    ok "Grafana container ONLINE at http://127.0.0.1:${GRAFANA_PORT} (user: ${GRAFANA_ADMIN_USER}, $GRAFANA_CONTAINER)"
+  else
+    run_full_compose logs --tail=40 grafana >&2 || true
+    die "Grafana container failed to start."
+  fi
+}
+
 start_containers_bg() {
   local target="$1"
   local force_build="$2"
@@ -442,6 +503,12 @@ start_containers_bg() {
   fi
   if [[ "$target" == "all" || "$target" == "data-plane" ]]; then
     start_data_plane_container "$force_build"
+  fi
+  if [[ "$target" == "all" || "$target" == "monitoring" || "$target" == "prometheus" ]]; then
+    start_prometheus_container "$force_build"
+  fi
+  if [[ "$target" == "all" || "$target" == "monitoring" || "$target" == "grafana" ]]; then
+    start_grafana_container "$force_build"
   fi
 }
 
@@ -466,9 +533,12 @@ run_containers_foreground() {
   local services=()
   case "$target" in
     all)
-      services=("control-plane" "data-plane")
+      services=("control-plane" "data-plane" "prometheus" "grafana")
       ;;
-    control-plane|data-plane)
+    monitoring)
+      services=("prometheus" "grafana")
+      ;;
+    control-plane|data-plane|prometheus|grafana)
       services=("$target")
       ;;
   esac
@@ -495,14 +565,19 @@ stop_containers() {
 
   case "$target" in
     all)
-      log "Stopping all gateway containers (infra + control-plane + data-plane, preserving volumes)..."
+      log "Stopping all gateway containers (infra + control-plane + data-plane + monitoring, preserving volumes)..."
       run_full_compose stop
       ok "All containers stopped."
       ;;
     infra)
       stop_infra
       ;;
-    control-plane|data-plane)
+    monitoring)
+      log "Stopping monitoring containers (prometheus + grafana)..."
+      run_full_compose stop prometheus grafana
+      ok "Monitoring containers stopped."
+      ;;
+    control-plane|data-plane|prometheus|grafana)
       log "Stopping $target container..."
       run_full_compose stop "$target"
       ok "$target container stopped."
@@ -520,7 +595,7 @@ down_containers() {
   fi
   log "Stopping and removing all gateway containers (named volumes preserved)..."
   run_full_compose down
-  ok "All containers removed (named volumes gw_postgres_data & gw_redis_data preserved)."
+  ok "All containers removed (named volumes gw_postgres_data, gw_redis_data, gw_prometheus_data & gw_grafana_data preserved)."
 }
 
 # --- Host Mode Helpers (--host) ---
@@ -784,6 +859,20 @@ print_status() {
     printf "  %-16s ${C_RED}OFFLINE${C_RESET}   (proxy http://%s, admin http://%s)\n" \
       "Rust Data Plane" "$GATEWAY_LISTEN_ADDR" "$GATEWAY_ADMIN_ADDR"
   fi
+
+  if is_container_running "$PROM_CONTAINER" && curl -fsS --max-time 2 "http://127.0.0.1:${PROMETHEUS_PORT}/-/ready" >/dev/null 2>&1; then
+    printf "  %-16s ${C_GREEN}ONLINE${C_RESET}    (http://127.0.0.1:%s, container: %s)\n" \
+      "Prometheus" "$PROMETHEUS_PORT" "$PROM_CONTAINER"
+  else
+    printf "  %-16s ${C_YELLOW}OFFLINE${C_RESET}   (http://127.0.0.1:%s)\n" "Prometheus" "$PROMETHEUS_PORT"
+  fi
+
+  if is_container_running "$GRAFANA_CONTAINER" && curl -fsS --max-time 2 "http://127.0.0.1:${GRAFANA_PORT}/api/health" >/dev/null 2>&1; then
+    printf "  %-16s ${C_GREEN}ONLINE${C_RESET}    (http://127.0.0.1:%s, container: %s)\n" \
+      "Grafana" "$GRAFANA_PORT" "$GRAFANA_CONTAINER"
+  else
+    printf "  %-16s ${C_YELLOW}OFFLINE${C_RESET}   (http://127.0.0.1:%s)\n" "Grafana" "$GRAFANA_PORT"
+  fi
   echo ""
 }
 
@@ -808,7 +897,10 @@ show_logs() {
       infra)
         run_infra_compose logs "${log_args[@]}"
         ;;
-      control-plane|data-plane)
+      monitoring)
+        run_full_compose logs "${log_args[@]}" prometheus grafana
+        ;;
+      control-plane|data-plane|prometheus|grafana)
         run_full_compose logs "${log_args[@]}" "$target"
         ;;
     esac
@@ -862,7 +954,7 @@ FOLLOW="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    all|infra|control-plane|data-plane)
+    all|infra|control-plane|data-plane|monitoring|prometheus|grafana)
       TARGET="$1"
       ;;
     --host)
@@ -911,6 +1003,14 @@ case "$CMD" in
       if [[ "$TARGET" == "all" || "$TARGET" == "data-plane" ]]; then
         start_data_plane_host_bg "$SKIP_BUILD"
       fi
+      if [[ "$TARGET" == "monitoring" || "$TARGET" == "prometheus" ]]; then
+        detect_compose
+        start_prometheus_container "$FORCE_BUILD"
+      fi
+      if [[ "$TARGET" == "monitoring" || "$TARGET" == "grafana" ]]; then
+        detect_compose
+        start_grafana_container "$FORCE_BUILD"
+      fi
       print_status
     else
       if [[ "$FOREGROUND" == "true" ]]; then
@@ -925,6 +1025,10 @@ case "$CMD" in
     if [[ "$HOST_MODE" == "true" ]]; then
       if [[ "$TARGET" == "infra" ]]; then
         stop_infra
+        exit 0
+      fi
+      if [[ "$TARGET" == "monitoring" || "$TARGET" == "prometheus" || "$TARGET" == "grafana" ]]; then
+        stop_containers "$TARGET"
         exit 0
       fi
       if [[ "$TARGET" == "all" || "$TARGET" == "data-plane" ]]; then

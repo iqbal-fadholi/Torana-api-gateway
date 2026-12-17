@@ -70,6 +70,9 @@ custom-api-gateway-m1-starter/
 │       └── __tests__/                   # Vitest unit, compiler, RBAC, monetization & E2E tests
 ├── infra/
 │   ├── docker-compose.yml               # postgres:16, redis:7, mock-upstream
+│   ├── docker-compose.gateway.yml       # control-plane, data-plane, prometheus, grafana
+│   ├── prometheus/prometheus.yml        # Scrapes data-plane:9090/metrics every 5s
+│   ├── grafana/                         # Auto-provisioned datasource & Data Plane dashboard
 │   └── mock-upstream/server.mjs
 └── harness/
     ├── ANTIGRAVITY_PROMPT.md

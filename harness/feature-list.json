@@ -670,6 +670,24 @@
       "status": "verified",
       "verified_at": "2026-12-16T23:47:30+07:00",
       "notes": "Implemented Stage 3 OAuth2 RFC 7662 Token Introspection with lock-free ArcSwap TTL cache and configurable invalid_token_status (401/403), built-in Control Plane OAuth2 client_credentials token endpoint (POST /api/v1/oauth/token) + RS256 public JWKS endpoint (GET /.well-known/jwks.json), Stage 3 Policy Designer UI controls, Quick Glossary entries, and synced README.md, docs/architecture.md, and docs/api-reference.md. Verified cleanly via ./harness/verify.sh all (64 Rust tests + 71 Control Plane tests across 22 files)."
+    },
+    {
+      "id": "M12-05",
+      "milestone": "M12",
+      "title": "Containerized Prometheus & Grafana Monitoring Stack with Auto-Provisioned Dashboard",
+      "owner_layer": "infra",
+      "dependencies": [
+        "M10-03"
+      ],
+      "acceptance_criteria": [
+        "infra/docker-compose.gateway.yml menjalankan container gw-prometheus (:9091) dan gw-grafana (:3001) dengan named volumes dan healthcheck",
+        "Prometheus secara otomatis men-scrape endpoint /metrics Data Plane Rust (data-plane:9090) dengan status target UP",
+        "Grafana auto-provision Prometheus datasource dan dashboard 'Custom API Gateway — Data Plane Overview' (throughput, p50/p95/p99 latency, 5xx rate, cache hits, upstream errors, snapshot version, active routes) serta terintegrasi penuh di ./gateway.sh"
+      ],
+      "verification_command": "curl -fsS http://127.0.0.1:9091/-/ready && curl -fsS http://127.0.0.1:3001/api/health",
+      "status": "verified",
+      "verified_at": "2026-12-18T00:02:00+07:00",
+      "notes": "Added gw-prometheus (prom/prometheus:v2.55.1, :9091 -> :9090) scraping data-plane:9090/metrics every 5s and gw-grafana (grafana/grafana:11.4.0, :3001 -> :3000) with auto-provisioned Prometheus datasource and 11-panel 'Custom API Gateway — Data Plane Overview' home dashboard. Integrated monitoring/prometheus/grafana targets into ./gateway.sh and verified both containers healthy with live scrape UP and Grafana datasource OK."
     }
   ],
   "phase_2_plan": "docs/phase-2-enhancement-plan.md"

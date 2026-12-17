@@ -15,6 +15,8 @@ flowchart LR
   CP["Control Plane (Next.js 15 :3000)"] -->|"Publish Snapshot Event (Pub/Sub)"| Redis
   DP -.->|"Fetch Signed Snapshot (/internal/config/snapshot)"| CP
   CP <-->|"Drizzle ORM &middot; Schemas &middot; Snapshots &middot; Audit Logs"| PG["PostgreSQL 16 (:5432)"]
+  Prom["Prometheus (:9091)"] -.->|"Scrape /metrics (:9090)"| DP
+  Graf["Grafana (:3001)"] -->|"PromQL Dashboard"| Prom
 ```
 
 ## Key Capabilities
@@ -29,21 +31,21 @@ flowchart LR
 
 ### One-Command Lifecycle Script (`./gateway.sh`)
 
-Start the entire stack inside containers (`postgres`, `redis`, `mock-upstream`, production `control-plane` `:3000`, and release `data-plane` `:8080`/`:9090`) via Docker/Podman Compose ([`infra/docker-compose.yml`](./infra/docker-compose.yml) + [`infra/docker-compose.gateway.yml`](./infra/docker-compose.gateway.yml)):
+Start the entire stack inside containers (`postgres`, `redis`, `mock-upstream`, production `control-plane` `:3000`, release `data-plane` `:8080`/`:9090`, `prometheus` `:9091`, and `grafana` `:3001`) via Docker/Podman Compose ([`infra/docker-compose.yml`](./infra/docker-compose.yml) + [`infra/docker-compose.gateway.yml`](./infra/docker-compose.gateway.yml)):
 
 ```bash
-./gateway.sh start               # Auto-generates .env on first run, builds missing images, starts all 5 containers
+./gateway.sh start               # Auto-generates .env on first run, builds missing images, starts all 7 containers
 ./gateway.sh status              # Check live health & container/PID status across all components
-./gateway.sh logs -f             # Stream container logs (or target: infra | control-plane | data-plane)
+./gateway.sh logs -f             # Stream container logs (or target: infra | control-plane | data-plane | monitoring)
 ./gateway.sh build               # Rebuild Control Plane & Data Plane container images
-./gateway.sh stop                # Stop all 5 containers (named volumes preserved)
+./gateway.sh stop                # Stop all 7 containers (named volumes preserved)
 ./gateway.sh down                # Stop & remove containers and network (named volumes preserved)
 ```
 
-Optional flags: `--build` (force image rebuild on `start`/`restart`), `--foreground` (attach logs; Ctrl+C stops), `--host` (run Control Plane & Data Plane natively on the host with PID files; supports `--skip-build` and `--with-infra`), or component target (`infra | control-plane | data-plane`).
+Optional flags: `--build` (force image rebuild on `start`/`restart`), `--foreground` (attach logs; Ctrl+C stops), `--host` (run Control Plane & Data Plane natively on the host with PID files; supports `--skip-build` and `--with-infra`), or component target (`infra | control-plane | data-plane | monitoring | prometheus | grafana`).
 
 > [!TIP]
-> When running in container mode, the Control Plane UI defaults sample upstreams to `http://mock-upstream:9000`. To route to a backend service running directly on your host machine, point the upstream URL to `http://host.docker.internal:<PORT>`.
+> Prometheus scrapes `data-plane:9090/metrics` automatically at `http://127.0.0.1:9091`, and Grafana opens at `http://127.0.0.1:3001` (default `admin` / `admin`) with a pre-provisioned **Custom API Gateway — Data Plane Overview** dashboard. When running in container mode, the Control Plane UI defaults sample upstreams to `http://mock-upstream:9000`; to route to a backend service on your host machine, point the upstream URL to `http://host.docker.internal:<PORT>`.
 
 ### Manual Component Setup
 
