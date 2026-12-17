@@ -1,8 +1,17 @@
-# Torana : API Gateway
+<p align="center">
+  <img src="./docs/assets/torana-logo.png" alt="Torana : API Gateway" width="220" />
+</p>
 
-**Stateless Rust / Cloudflare Pingora Data Plane + Next.js 15 & PostgreSQL Control Plane + Prometheus & Grafana Observability** — featuring lock-free `< 1s` hot reload, an 8-stage policy pipeline, built-in OAuth2 `client_credentials` IDP, consumer monetization, team RBAC, and GitOps portability.
+<h1 align="center">Torana : API Gateway</h1>
 
-`Rust 2021` &middot; `Cloudflare Pingora 0.9` &middot; `Next.js 15` &middot; `PostgreSQL 16` &middot; `Redis 7` &middot; `Prometheus` &middot; `Grafana` &middot; [`MIT License`](./LICENSE)
+<p align="center">
+  <strong>Stateless Rust / Cloudflare Pingora Data Plane + Next.js 15 &amp; PostgreSQL Control Plane + Prometheus &amp; Grafana Observability</strong><br/>
+  Lock-free <code>&lt; 1s</code> hot reload &middot; 8-stage policy pipeline &middot; Built-in OAuth2 <code>client_credentials</code> IDP &middot; Consumer monetization &middot; Team RBAC &middot; GitOps portability
+</p>
+
+<p align="center">
+  <code>Rust 2021</code> &middot; <code>Cloudflare Pingora 0.9</code> &middot; <code>Next.js 15</code> &middot; <code>PostgreSQL 16</code> &middot; <code>Redis 7</code> &middot; <code>Prometheus</code> &middot; <code>Grafana</code> &middot; <a href="./LICENSE"><code>MIT License</code></a>
+</p>
 
 > [!NOTE]
 > Complete technical documentation lives in [`docs/`](./docs/README.md). For step-by-step setup, environment variables, and verification gates, see the [Installation Guide](./docs/installation.md).
